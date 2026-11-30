@@ -505,12 +505,13 @@ def _collect(directory, config, stop, duration):
             except Exception:
                 counters['write_errors'] += 1
                 failure.append('StorageCloseError')
-        metadata.update(status='interrupted' if failure else 'closed', ended_at=time.time(),
-                        counters=counters, errors=failure)
-        atomic_json(directory / 'session.json', metadata)
         atomic_json(directory / 'status.json', dict(counters, profile=active[0].id,
                     gps=gps.snapshot(), radio=radio.diagnostics if radio else {},
                     elapsed_seconds=round(time.monotonic()-start)))
+        # Readers use the terminal manifest as the signal that session files are complete.
+        metadata.update(status='interrupted' if failure else 'closed', ended_at=time.time(),
+                        counters=counters, errors=failure)
+        atomic_json(directory / 'session.json', metadata)
     return 1 if failure else 0
 
 

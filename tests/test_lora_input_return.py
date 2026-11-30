@@ -6,6 +6,7 @@ import io
 import os
 from pathlib import Path
 import runpy
+import select
 import shutil
 import signal
 import socket
@@ -253,9 +254,12 @@ class LauncherHandoffTest(unittest.TestCase):
                 if case == "background" and config.load()["last_session"]:
                     directory = Path(config.load()["last_session"])
                     data = session.status(directory)
-                    if data["status"] in ("starting", "capturing") and data["worker_identity"] == session.process_identity(data["pid"]):
-                        os.kill(data["pid"], signal.SIGTERM)
-                        deadline = time.monotonic() + 5
-                        while session.status(directory)["status"] in ("starting", "capturing") and time.monotonic() < deadline:
-                            time.sleep(.02)
+                    if data["status"] in ("starting", "capturing"):
+                        fd = os.pidfd_open(data["pid"])
+                        try:
+                            self.assertEqual(data["worker_identity"], session.process_identity(data["pid"]))
+                            signal.pidfd_send_signal(fd, signal.SIGTERM)
+                            self.assertTrue(select.select([fd], [], [], 5)[0], "recorder did not exit")
+                        finally:
+                            os.close(fd)
                         self.assertEqual(session.status(directory)["status"], "closed")

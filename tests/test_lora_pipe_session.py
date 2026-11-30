@@ -49,9 +49,12 @@ class SessionTests(unittest.TestCase):
             radio.diagnostics = {}
             radio.receive.side_effect = lambda timeout: receive(cap.call_args.args[0])
             path = create_session(tmp)
-            with patch.object(GPS, "run", lambda gps, stop: stop.wait(2)):
+            with patch.object(GPS, "run", lambda gps, stop: stop.wait(2)), \
+                 patch.object(session, "atomic_json", wraps=session.atomic_json) as writes:
                 result = session._collect(path, {"backend": "cap", "region": "US"}, stopped, None)
             self.assertEqual(result, 0)
+            self.assertEqual([call.args[0].name for call in writes.call_args_list[-2:]],
+                             ["status.json", "session.json"])
             radio.close.assert_called_once()
             self.assertEqual(session.status(path)["saved"], 1)
             record = json.loads((path/"observations.jsonl").read_text())
