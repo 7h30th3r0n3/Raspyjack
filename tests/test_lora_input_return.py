@@ -1,10 +1,11 @@
 """Test held-key recovery and the launcher -> recorder -> menu input handoff."""
 import ast
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
 import importlib.util
 import io
 import os
 from pathlib import Path
+import runpy
 import shutil
 import signal
 import socket
@@ -98,14 +99,45 @@ class PhysicalInputTest(unittest.TestCase):
         second.close.assert_called_once()
 
 
-def launcher_functions(env):
+def launcher_functions(env, required=None):
     # raspyjack.py initializes the actual panel/network at import. Execute its
     # normal launcher and menu polling functions against injected peripherals.
     path = ROOT / "raspyjack.py"
     tree = ast.parse(path.read_text(encoding="utf-8"))
-    required = {"exec_payload", "_restore_payload_menu", "_set_last_button", "getButton"}
+    if required is None:
+        required = {"exec_payload", "_restore_payload_menu", "_set_last_button", "getButton"}
     tree.body = [f for f in tree.body if isinstance(f, ast.FunctionDef) and f.name in required]
     exec(compile(tree, str(path), "exec"), env)
+
+
+class MenuEntryTest(unittest.TestCase):
+    def test_both_categories_launch_the_same_session_action(self):
+        from evil_lora_tunnel import session
+
+        payloads = ROOT / "payloads"
+        env = {"default": types.SimpleNamespace(payload_path=str(payloads)), "os": os, "_flat_payload_map": {}}
+        launcher_functions(env, {"list_payloads", "list_payloads_by_category", "_build_flat_payload_list"})
+        categories = env["list_payloads_by_category"]()
+        label = " Evil-LORA-Tunnel"
+        self.assertEqual(env["_build_flat_payload_list"]().count(label), 1)
+        self.assertEqual(env["_flat_payload_map"][label], os.path.normpath(PAYLOAD))
+        for category in ("reconnaissance", "hardware"):
+            with self.subTest(category=category):
+                route = Path(category) / "Evil-LORA-Tunnel.py"
+                self.assertIn(str(route), categories[category])
+                # Exercise the real CLI without claiming the radio or changing a session.
+                output = io.StringIO()
+                args = [str(payloads / route), "--session-action", "sample", "wifi_csv", "relative.csv"]
+                with (
+                    patch.object(sys, "argv", args), redirect_stdout(output),
+                    patch.object(session, "session_lock", return_value=nullcontext()),
+                    patch.object(session, "attach", wraps=session.attach) as attach,
+                    self.assertRaises(SystemExit) as stopped,
+                ):
+                    runpy.run_path(str(payloads / route), run_name="__main__")
+                attach.assert_called_once_with(Path("sample"), "wifi_csv", "relative.csv")
+                self.assertEqual(stopped.exception.code, 1)
+                self.assertIn("Native capture must be an existing absolute file path", output.getvalue())
 
 
 @unittest.skipUnless(sys.platform == "linux" and importlib.util.find_spec("PIL"), "Linux AF_UNIX and Pillow")

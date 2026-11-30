@@ -112,7 +112,7 @@ Check the WIKI for more ! https://github.com/7h30th3r0n3/Raspyjack/wiki
   </tr>
   <tr>
     <td><strong>M5Stack Cap LoRa-1262 with GNSS</strong></td>
-    <td>Record Meshtastic and MeshCore packets with receiver GPS on CardputerZero. Open Payload → hardware → Evil-LORA-Tunnel.</td>
+    <td>Record Meshtastic and MeshCore packets with receiver GPS on CardputerZero. Open Evil-LORA-Tunnel from the reconnaissance or hardware payload menu.</td>
     <td><a href="docs/evil-lora-tunnel.md">Recorder guide</a></td>
   </tr>
    <tr>

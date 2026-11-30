@@ -585,6 +585,11 @@ def _build_flat_payload_list():
     """Build a flat list of all payload labels + exec mappings for global search."""
     global _flat_payload_list, _flat_payload_map
     all_payloads = list_payloads()
+    # Category menus expose both recorder routes; global search only needs one.
+    recorder = os.path.join("hardware", "Evil-LORA-Tunnel.py")
+    alias = os.path.join("reconnaissance", "Evil-LORA-Tunnel.py")
+    if recorder in all_payloads and alias in all_payloads:
+        all_payloads.remove(alias)
     labels = []
     _flat_payload_map.clear()
     for rel_path in all_payloads:

@@ -6,7 +6,7 @@ Evil-LORA-Tunnel brings the Pineapple Pager's receive-only LoRa recorder to Rasp
 
 ## Record a session
 
-1. With the Zero powered down, fit the cap and attach its antenna. Boot RaspyJack and open **Payload → hardware → Evil-LORA-Tunnel**.
+1. With the Zero powered down, fit the cap and attach its antenna. Boot RaspyJack and open **Payload → reconnaissance → Evil-LORA-Tunnel** or **Payload → hardware → Evil-LORA-Tunnel**. Both entries open the same recorder and share settings, sessions and background captures.
 2. In **Radio settings**, choose the region for your location and module (US/Canada, EU868, or Australia/New Zealand). Choose **Meshtastic**, **MeshCore**, or **Both**. The cap is the default receiver. For a separate LoRaPipe receiver choose its USB serial port.
 3. Choose **Start capture**. **Status** shows the active profile, GPS state, received and saved packets, queue drops, and storage errors. **Observations** shows recent packets and device summaries. The recorder saves raw bytes even when it cannot decode the payload.
 4. Choose **Stop capture** to flush the session. **KEY3** exits the foreground payload. To keep recording while you use RaspyJack, explicitly choose **Record in background** and confirm. Reopen Evil-LORA-Tunnel to see the running recorder and stop it.
