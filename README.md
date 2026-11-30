@@ -111,8 +111,8 @@ Check the WIKI for more ! https://github.com/7h30th3r0n3/Raspyjack/wiki
     <td><a href="https://shop.m5stack.com/products/m5stack-cardputer-zero?ref=7h30th3r0n3">Buy</a></td>
   </tr>
   <tr>
-    <td><strong>M5Stack Cap LoRa-1262 with GNSS</strong></td>
-    <td>Record Meshtastic and MeshCore packets with receiver GPS on CardputerZero. Open Evil-LORA-Tunnel from the reconnaissance or hardware payload menu.</td>
+    <td><strong>LoRa and GPS receivers</strong></td>
+    <td>Record Meshtastic and MeshCore packets with an Elecrow MeshStick SX1262, MeshToad E22, USB LoRaPipe, or the CardputerZero LoRa/GPS cap. A separate USB GPS works on CardputerZero and Waveshare DIY. Open Evil-LORA-Tunnel from the reconnaissance or hardware payload menu.</td>
     <td><a href="docs/evil-lora-tunnel.md">Recorder guide</a></td>
   </tr>
    <tr>

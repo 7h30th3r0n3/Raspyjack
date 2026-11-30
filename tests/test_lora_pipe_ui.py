@@ -34,6 +34,36 @@ class MenuTests(unittest.TestCase):
         worker.assert_not_called()
         self.assertFalse(ui.SESSIONS.exists())
 
+    def test_choose_usb_radio_by_board_and_port(self):
+        for board, label in ui.USB_PROFILES.items():
+            with self.subTest(board=board), patch.object(ui, "list_bridges", return_value=["1-1.2", "1-1.3"]):
+                self.screen.choose.side_effect = [label, "1-1.3"]
+                self.app.choose_receiver(ui.config.load())
+                self.assertEqual(ui.config.get_value("backend"), board)
+                self.assertEqual(ui.config.get_value("usb_port"), "1-1.3")
+                self.screen.choose.side_effect = [label, None]
+                self.app.choose_receiver(ui.config.load())
+                self.assertEqual(ui.config.get_value("usb_port"), "1-1.3")
+        previous = ui.config.load()
+        with self.assertRaises(ui.config.ConfigError):
+            ui.config.set_values({"backend": "cap", "usb_port": "/dev/ttyUSB0"})
+        self.assertEqual(ui.config.load(), previous)
+
+    def test_gps_selection_keeps_receiver_and_gps_separate(self):
+        radio, gps = "/dev/ttyUSB0", "/dev/serial/by-id/usb-receiver"
+        ui.config.set_values({"backend": "lorapipe", "serial_device": radio})
+        with patch.object(ui.gnss, "usb_gps_devices", return_value=[gps]) as ports:
+            self.screen.choose.side_effect = [gps, "9600"]
+            self.app.choose_gps(ui.config.load())
+            ports.assert_called_once_with(exclude=radio)
+            self.assertEqual(ui.config.get_value("gps_device"), gps)
+            self.assertEqual(ui.config.get_value("gps_baud"), "9600")
+            self.screen.choose.side_effect = ["Enter USB port"]
+            self.screen.text_input.return_value = radio
+            with self.assertRaisesRegex(ValueError, "different serial ports"):
+                self.app.choose_gps(ui.config.load())
+            self.assertEqual(ui.config.get_value("gps_device"), gps)
+
     def test_failed_spawn_and_immediate_stop_leave_readable_final_status(self):
         ui.config.set_value("region", "US")
         with patch.object(ui.subprocess, "Popen", side_effect=OSError("test launch error")), self.assertRaises(OSError):

@@ -7,11 +7,14 @@ from pathlib import Path
 import stat
 import tempfile
 
+from .gnss import GPS_BAUD_CHOICES, valid_usb_path
+
 
 MAX_CONFIG_BYTES = 32768
 DEFAULTS = {
+    "gps_device": "", "gps_baud": "auto",
     "region": "", "mode": "meshtastic", "backend": "cap",
-    "serial_device": "", "last_session": "",
+    "usb_port": "", "serial_device": "", "last_session": "",
     "uploads": {
         "wigle": {"enabled": False, "auto": False, "donate": False,
                   "api_name": "", "api_token": ""},
@@ -61,9 +64,17 @@ def _validate_value(key, value):
         raise ConfigError("Credentials must be at most 512 printable ASCII characters without spaces")
     choices = {"region": {"", "US", "EU_868", "ANZ"},
                "mode": {"meshtastic", "meshcore", "both"},
-               "backend": {"cap", "lorapipe"}}
+               "backend": {"cap", "lorapipe", "meshstick", "meshtoad"}}
     if key in choices and value not in choices[key]:
         raise ConfigError("Unsupported configuration choice")
+    if key == "gps_device" and value and not valid_usb_path(value):
+        raise ConfigError("Choose a USB serial GPS under /dev/ttyUSB*, /dev/ttyACM*, or /dev/serial/")
+    if key == "gps_baud" and value not in GPS_BAUD_CHOICES:
+        raise ConfigError("Unsupported USB GPS baud rate")
+    if key == "usb_port" and value:
+        from .usb_sx1262 import valid_port
+        if not valid_port(value):
+            raise ConfigError("Select a USB port from the receiver list")
     if key == "serial_device" and value:
         if not value.startswith("/dev/") or ".." in Path(value).parts:
             raise ConfigError("Serial device must be an absolute path under /dev")
@@ -158,7 +169,12 @@ def parse_value(key, text):
 
 
 def set_value(key, value, path=None):
-    value = _validate_value(key, value)
+    set_values({key: value}, path)
+
+
+def set_values(changes, path=None):
+    """Save related settings together, such as a receiver model and its physical port."""
+    changes = {key: _validate_value(key, value) for key, value in changes.items()}
     path = _safe_path(path if path is not None else config_path())
     try:
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -168,18 +184,19 @@ def set_value(key, value, path=None):
             directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
             try:
                 fcntl.flock(directory, fcntl.LOCK_EX)
-                _save_value(key, value, path)
+                _save_values(changes, path)
             finally:
                 os.close(directory)
         else:
-            _save_value(key, value, path)
+            _save_values(changes, path)
     except OSError as exc:
         raise ConfigError("Cannot save private configuration") from exc
 
 
-def _save_value(key, value, path):
+def _save_values(changes, path):
     data = load(path)
-    _put(data, key, value)
+    for key, value in changes.items():
+        _put(data, key, value)
     encoded = (json.dumps(data, indent=2, ensure_ascii=True) + "\n").encode("utf-8")
     if len(encoded) > MAX_CONFIG_BYTES:
         raise ConfigError("Configuration file is too large")

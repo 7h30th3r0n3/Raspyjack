@@ -102,7 +102,9 @@ class _GpioV2:
         self.lines.set_value(_RESET, gpiod.line.Value.ACTIVE)
 
 
-class CapRadio:
+class SX1262Radio:
+    """Common receive-only modem for transports that provide SPI and input pins."""
+
     def __init__(self, profile):
         self.profile = validate_profile(profile)
         self.diagnostics = dict(received=0, timeouts=0, header_errors=0,
@@ -112,64 +114,16 @@ class CapRadio:
     def open(self):
         if self._resources is not None:
             return self
-        if not _EXT_POWER.is_file():
-            raise RadioError("CardputerZero cap 5 V rail is unavailable on this device")
-        try:
-            import gpiod
-            import spidev
-            try:
-                from smbus import SMBus
-            except ImportError:
-                from smbus2 import SMBus
-        except ImportError as exc:
-            raise RadioError("Cap needs python3-spidev, python3-smbus and python3-libgpiod") from exc
-
-        # Reserve all GPIOs before touching power, mux or SPI.
-        # In particular the optional NFC overlay can already own BCM22.
         with ExitStack() as stack:
-            try:
-                gpio_api = _GpioV2 if hasattr(gpiod, "request_lines") else _GpioV1
-                self._gpio = gpio_api(gpiod, stack)
-            except OSError as exc:
-                if exc.errno == errno.EBUSY:
-                    raise RadioError("Cap GPIO busy: close the other radio app or check the GPIO22 NFC overlay") from exc
-                raise RadioError("Cannot claim the CardputerZero cap GPIO lines") from exc
-            try:
-                spi = spidev.SpiDev()
-                stack.callback(spi.close)
-                spi.open(0, 1)  # CE0 is the display.
-                spi.mode = 0
-                spi.max_speed_hz = 1_000_000
-            except OSError as exc:
-                raise RadioError("Cannot open the cap SPI device /dev/spidev0.1") from exc
-            try:
-                _set_led(_EXT_POWER, "1", stack)
-                time.sleep(0.15)
-            except OSError as exc:
-                raise RadioError("Cannot enable the CardputerZero cap 5 V rail") from exc
-            try:
-                bus = SMBus(1)
-                stack.callback(bus.close)
-                _enable_antenna(bus, stack)
-            except OSError as exc:
-                raise RadioError("Cannot reach the Cap LoRa-1262 antenna switch on I2C1 at 0x43") from exc
-            # The factory image exposes the mux as an LED. GPIO is the
-            # board's default when a mux control is unavailable.
-            if _EXT_MUX.exists():
-                try:
-                    _set_led(_EXT_MUX, "0", stack)
-                except OSError as exc:
-                    raise RadioError("Cannot select the cap GPIO pins on the HAT mux") from exc
-            self._spi = spi
-            self._gpio.pulse_reset(stack)
+            self._open_bus(stack)
             time.sleep(0.010)
             self._command(0x80, b"\x00")  # STDBY_RC
-            self._command(0x97, b"\x06\x00\x01\x40")  # DIO3 TCXO: 3.0 V, 5 ms
+            self._command(0x97, bytes([self.tcxo_voltage, 0, 1, 0x40]))  # DIO3 TCXO, 5 ms
             self._command(0x89, b"\x7f")  # calibrate
             self._command(0x96, b"\x01")  # DC-DC regulator
             self._command(0x8A, b"\x01")  # LoRa
             if self._command(0x11, read=1) != b"\x01":
-                raise RadioError("SX1262 did not confirm LoRa mode on SPI0 CE1")
+                raise RadioError("SX1262 did not confirm LoRa packet mode")
             stack.callback(self._command, 0x80, b"\x00")
             self._command(0x9D, b"\x01")  # DIO2 RF switch
             self._command(0x8F, b"\x00\x00")  # FIFO base addresses
@@ -181,7 +135,7 @@ class CapRadio:
         if opcode not in _RX_COMMANDS:
             raise RadioError("Unsupported receive operation")
         deadline = time.monotonic() + 0.5
-        while self._gpio.active(_BUSY):
+        while self._gpio.active(self.busy_pin):
             if time.monotonic() >= deadline:
                 raise RadioError("SX1262 BUSY did not clear")
             time.sleep(0.001)
@@ -201,7 +155,7 @@ class CapRadio:
 
     def tune(self, profile):
         if self._resources is None:
-            raise RadioError("Cap radio is closed")
+            raise RadioError("SX1262 radio is closed")
         self._tune(validate_profile(profile))
 
     def _tune(self, profile):
@@ -222,15 +176,18 @@ class CapRadio:
         self._write_register(0x08D8, bytes([self._read_register(0x08D8)[0] | 0x1E]))
         self._command(0x08, struct.pack(">HHHH", _IRQ_MASK, _IRQ_MASK, 0, 0))
         self._command(0x02, b"\xff\xff")
-        self._command(0x82, b"\xff\xff\xff")  # continuous RX
+        self._start_rx()
         self.profile = profile
         self.diagnostics["retunes"] += 1
 
+    def _start_rx(self):
+        self._command(0x82, b"\xff\xff\xff")  # continuous RX
+
     def receive(self, timeout=0.25):
         if self._resources is None:
-            raise RadioError("Cap radio is closed")
+            raise RadioError("SX1262 radio is closed")
         deadline = time.monotonic() + min(2, max(0, timeout))
-        while not self._gpio.active(_IRQ):
+        while not self._gpio.active(self.irq_pin):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
@@ -263,3 +220,59 @@ class CapRadio:
 
     def __exit__(self, *_):
         self.close()
+
+
+class CapRadio(SX1262Radio):
+    busy_pin, irq_pin = _BUSY, _IRQ
+    tcxo_voltage = 0x06  # 3.0 V
+
+    def _open_bus(self, stack):
+        if not _EXT_POWER.is_file():
+            raise RadioError("CardputerZero cap 5 V rail is unavailable on this device")
+        try:
+            import gpiod
+            import spidev
+            try:
+                from smbus import SMBus
+            except ImportError:
+                from smbus2 import SMBus
+        except ImportError as exc:
+            raise RadioError("Cap needs python3-spidev, python3-smbus and python3-libgpiod") from exc
+
+        # Reserve all GPIOs before touching power, mux or SPI.
+        # In particular the optional NFC overlay can already own BCM22.
+        try:
+            gpio_api = _GpioV2 if hasattr(gpiod, "request_lines") else _GpioV1
+            self._gpio = gpio_api(gpiod, stack)
+        except OSError as exc:
+            if exc.errno == errno.EBUSY:
+                raise RadioError("Cap GPIO busy: close the other radio app or check the GPIO22 NFC overlay") from exc
+            raise RadioError("Cannot claim the CardputerZero cap GPIO lines") from exc
+        try:
+            spi = spidev.SpiDev()
+            stack.callback(spi.close)
+            spi.open(0, 1)  # CE0 is the display.
+            spi.mode = 0
+            spi.max_speed_hz = 1_000_000
+        except OSError as exc:
+            raise RadioError("Cannot open the cap SPI device /dev/spidev0.1") from exc
+        try:
+            _set_led(_EXT_POWER, "1", stack)
+            time.sleep(0.15)
+        except OSError as exc:
+            raise RadioError("Cannot enable the CardputerZero cap 5 V rail") from exc
+        try:
+            bus = SMBus(1)
+            stack.callback(bus.close)
+            _enable_antenna(bus, stack)
+        except OSError as exc:
+            raise RadioError("Cannot reach the Cap LoRa-1262 antenna switch on I2C1 at 0x43") from exc
+        # The factory image exposes the mux as an LED. GPIO is the
+        # board's default when a mux control is unavailable.
+        if _EXT_MUX.exists():
+            try:
+                _set_led(_EXT_MUX, "0", stack)
+            except OSError as exc:
+                raise RadioError("Cannot select the cap GPIO pins on the HAT mux") from exc
+        self._spi = spi
+        self._gpio.pulse_reset(stack)

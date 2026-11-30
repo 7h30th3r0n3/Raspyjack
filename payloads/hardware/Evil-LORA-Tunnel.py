@@ -15,7 +15,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 
-from evil_lora_tunnel import config, session, uploads
+from evil_lora_tunnel import config, gnss, session, uploads
+from evil_lora_tunnel.usb_sx1262 import USB_PROFILES, bridge_label, list_bridges
 
 TITLE = "Evil-LORA-Tunnel"
 LOOT = ROOT / "loot"
@@ -23,6 +24,7 @@ SESSIONS = LOOT / "evil-lora-tunnel"
 SERVICES = {"WiGLE": "wigle", "Wardrift": "wardrift", "WDGWars": "wdgwars"}
 REGIONS = {"US / Canada": "US", "Europe 868 MHz": "EU_868", "Australia / New Zealand": "ANZ"}
 MODES = {"Meshtastic": "meshtastic", "MeshCore": "meshcore", "Both (alternating)": "both"}
+RECEIVERS = {"cap": "LoRa/GPS cap", "lorapipe": "LoRaPipe USB serial", **USB_PROFILES}
 PINS = {"UP": 6, "DOWN": 19, "LEFT": 5, "RIGHT": 26, "OK": 13, "KEY1": 21, "KEY2": 20, "KEY3": 16}
 
 
@@ -321,6 +323,8 @@ class Recorder:
             config.set_value("region", REGIONS[region])
         if settings["backend"] == "lorapipe" and not settings["serial_device"]:
             raise ValueError("Set the USB serial device in Radio settings first.")
+        if settings["backend"] in USB_PROFILES and not settings["usb_port"]:
+            raise ValueError("Select the receiver's USB port in Radio settings.")
         self.directory = session.create_session(SESSIONS)
         try:
             config.set_value("last_session", str(self.directory))
@@ -356,7 +360,7 @@ class Recorder:
         # Confirm kernel support before leaving a worker for a new UI to control.
         os.close(os.pidfd_open(self.worker.pid))
         if action == "LoRa + native Wi-Fi":
-            self.ui.paint("Sharing GPS", ["Releasing the GPS UART for native Wardriving…"])
+            self.ui.paint("Sharing GPS", ["Releasing the GPS port for native Wardriving…"])
             session.share_gps(self.directory)
         if session.status(self.directory).get("worker_identity") != recorder_id(self.worker.pid, self.directory):
             raise ValueError("Recorder is starting. Check Status before returning to RaspyJack.")
@@ -368,8 +372,9 @@ class Recorder:
     def status(self):
         if not self.directory:
             settings = config.load()
-            return ["Ready to capture", f"Radio: {settings['backend']}", f"Region: {settings['region'] or 'choose on start'}",
-                    f"Mode: {settings['mode']}"]
+            return ["Ready to capture", f"Radio: {RECEIVERS[settings['backend']]}",
+                    f"GPS fallback: {settings['gps_device'] or 'default'}",
+                    f"Region: {settings['region'] or 'choose on start'}", f"Mode: {settings['mode']}"]
         if self.worker is not None and self.worker.poll() is not None:
             session.interrupt_start(self.directory, "Recorder exited before initialization finished.")
         data = session.status(self.directory)
@@ -378,8 +383,12 @@ class Recorder:
         if self.worker is not None and self.worker.poll() is not None and state in ("created", "starting", "capturing"):
             state = "interrupted"
             errors.append("Receiver process exited before closing this session.")
+        gps = data.get("gps", {})
+        gps_state = gps.get("status", "waiting").replace("_", " ")
+        if gps.get("source"):
+            gps_state += " (" + gps["source"] + ")"
         rows = [state.capitalize(), *errors, f"Received {data.get('received', 0)}   Saved {data.get('saved', 0)}",
-                f"GPS: {data.get('gps', {}).get('status', 'waiting').replace('_', ' ')}",
+                f"GPS: {gps_state}",
                 f"Profile: {data.get('profile') or 'waiting'}", f"Queue drops: {data.get('queue_drops', 0)}",
                 f"Write errors: {data.get('write_errors', 0)}", self.directory.name]
         return rows
@@ -406,7 +415,8 @@ class Recorder:
             raise ValueError("Stop capture before changing radio settings.")
         current = config.load()
         options = [f"Region: {current['region'] or 'unset'}", f"Mode: {current['mode']}",
-                   "Radio: " + ("LoRa/GPS cap" if current["backend"] == "cap" else "LoRaPipe USB")]
+                   "Radio: " + RECEIVERS[current["backend"]],
+                   "GPS fallback: " + (Path(current["gps_device"]).name or "default")]
         choice = self.ui.choose("Radio settings", options)
         if choice == options[0] or choice == options[1]:
             regions = choice == options[0]
@@ -415,14 +425,53 @@ class Recorder:
             if value:
                 config.set_value("region" if regions else "mode", choices[value])
         elif choice == options[2]:
-            value = self.ui.choose("Receive hardware", ["LoRa/GPS cap", "LoRaPipe USB"])
-            if value == "LoRaPipe USB":
-                port = self.ui.text_input("Serial device", current["serial_device"] or "/dev/ttyUSB0", 256)
-                if not port:
-                    return
-                config.set_value("serial_device", port)
-            if value:
-                config.set_value("backend", "cap" if value == "LoRa/GPS cap" else "lorapipe")
+            self.choose_receiver(current)
+        elif choice == options[3]:
+            self.choose_gps(current)
+
+    def choose_receiver(self, current):
+        label = self.ui.choose("Receive hardware", RECEIVERS.values())
+        if not label:
+            return
+        backend = next(key for key, name in RECEIVERS.items() if name == label)
+        changes = {"backend": backend}
+        if backend in USB_PROFILES:
+            ports = list_bridges()
+            if not ports:
+                raise ValueError("No CH341 USB-SPI bridge found. Connect the selected radio and try again.")
+            choices = {bridge_label(port): port for port in ports}
+            selected = self.ui.choose("Select radio USB port", choices)
+            if not selected:
+                return
+            changes["usb_port"] = choices[selected]
+        elif backend == "lorapipe":
+            port = self.ui.text_input("LoRaPipe serial device", current["serial_device"], 256)
+            if not port:
+                return
+            if current["gps_device"] and gnss.same_device(port, current["gps_device"]):
+                raise ValueError("The GPS and LoRaPipe need different serial ports.")
+            changes["serial_device"] = port
+        config.set_values(changes)
+
+    def choose_gps(self, current):
+        exclude = current["serial_device"] if current["backend"] == "lorapipe" else ""
+        ports = gnss.usb_gps_devices(exclude=exclude)
+        default = "Default (gpsd / cap)" if current["backend"] == "cap" else "Default (gpsd)"
+        manual = "Enter USB port"
+        port = self.ui.choose("GPS if gpsd unavailable", [default, *ports, manual])
+        if port == default:
+            config.set_value("gps_device", "")
+            return
+        if port == manual:
+            port = self.ui.text_input("USB GPS device", current["gps_device"], 256)
+        if not port:
+            return
+        if exclude and gnss.same_device(port, exclude):
+            raise ValueError("The GPS and LoRaPipe need different serial ports.")
+        speeds = gnss.GPS_BAUD_CHOICES
+        baud = self.ui.choose("USB GPS baud", speeds, initial=speeds.index(current["gps_baud"]))
+        if baud:
+            config.set_values({"gps_device": port, "gps_baud": baud})
 
     def select_session(self):
         if self.running():

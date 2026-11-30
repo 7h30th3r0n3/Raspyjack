@@ -107,11 +107,12 @@ class SessionTests(unittest.TestCase):
             opened.set()
             return port
 
-        def read_until(delimiter, size):
+        def read(size):
             stopped.wait(0.01)
             return b""
 
-        port.read_until.side_effect = read_until
+        port.in_waiting = 0
+        port.read.side_effect = read
         port.__enter__.side_effect = enter
         port.__exit__.side_effect = lambda *args: closed.set()
         with tempfile.TemporaryDirectory() as tmp, patch.dict(sys.modules, {"serial": serial}), \

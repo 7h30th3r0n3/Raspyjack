@@ -216,7 +216,7 @@ fi
 # ───── 2 ▸ install / upgrade required APT packages ───────────
 PACKAGES=(
   python3 python3-pip python3-dev \
-  python3-scapy python3-netifaces python3-pyudev python3-serial \
+  python3-scapy python3-netifaces python3-pyudev python3-serial python3-usb \
   python3-smbus python3-rpi.gpio python3-spidev python3-pil python3-qrcode python3-numpy \
   python3-setuptools python3-cryptography python3-requests python3-websockets \
   python3-evdev python3-pyte python3-libgpiod \
