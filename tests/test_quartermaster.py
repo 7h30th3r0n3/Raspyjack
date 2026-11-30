@@ -17,10 +17,67 @@ from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-import quartermaster_launcher as launcher
+from payloads.reconnaissance import Quartermaster as launcher
+
+
+def menu_functions(names, **namespace):
+    # Importing the whole module starts RaspyJack's hardware UI.
+    tree = ast.parse((ROOT / "raspyjack.py").read_text(encoding="utf-8"))
+    body = [node for node in tree.body if getattr(node, "name", None) in names]
+    exec(compile(ast.Module(body, []), "raspyjack.py", "exec"), namespace)
+    return namespace
 
 
 class QuartermasterTests(unittest.TestCase):
+    def test_discovery_and_normal_dispatch_restore_payload_status(self):
+        state, launch = Mock(), Mock()
+        menu = menu_functions({"list_payloads", "list_payloads_by_category", "exec_payload"},
+                              os=os, default=SimpleNamespace(payload_path=str(ROOT / "payloads")),
+                              _write_payload_state=state, launch_quartermaster=launch)
+        path = "reconnaissance/Quartermaster.py"
+        categories = menu["list_payloads_by_category"]()
+        self.assertEqual([p for p in categories["reconnaissance"] if "quartermaster" in p.lower()], [path])
+        menu["exec_payload"](path)
+        launch.assert_called_once_with()
+        self.assertEqual([entry.args for entry in state.call_args_list], [(True, path), (False,)])
+        launch.side_effect = RuntimeError("child interrupted")
+        with self.assertRaises(RuntimeError):
+            menu["exec_payload"](path[:-3])
+        self.assertEqual(state.call_args.args, (False,))
+
+    def test_first_launch_cancellation_install_failure_and_retry(self):
+        for target, display in (("cardputer", "CARDPUTER_320"), ("pi", "ST7735_128"), ("pi", "ST7789_240")):
+            for answer, install_error in ((False, None), (True, launcher.LaunchError("Setup failed.")), (True, None)):
+                with self.subTest(display=display, consent=answer, error=install_error):
+                    run, error_dialog = Mock(return_value=SimpleNamespace(returncode=0)), Mock()
+                    menu = menu_functions({"launch_quartermaster"},
+                                          LCD=SimpleNamespace(display_type=display),
+                                          LCD_Config=SimpleNamespace(quartermaster_display=lambda pins: contextlib.nullcontext()),
+                                          PINS={}, default=SimpleNamespace(payload_log="/tmp/payload.log"),
+                                          subprocess=SimpleNamespace(run=run, SubprocessError=subprocess.SubprocessError),
+                                          YNDialog=Mock(return_value=answer), Dialog_info=Mock(), Dialog=error_dialog,
+                                          screen_lock=threading.Event(), draw_lock=threading.Lock(),
+                                          _setup_gpio=Mock(), rj_input=SimpleNamespace(flush=Mock()),
+                                          _wait_for_button_release=Mock(), _mark_user_activity=Mock(),
+                                          RenderCurrentMenuOnce=Mock(), mark_display_dirty=Mock())
+                    prepared = [launcher.SetupNeeded(target), (["quartermaster"], {"cwd": "/home/pi"})]
+                    with patch.object(launcher, "prepare", side_effect=prepared) as prepare, \
+                         patch.object(launcher, "install", side_effect=install_error) as install:
+                        menu["launch_quartermaster"]()
+                    if answer:
+                        install.assert_called_once_with(target, "/tmp/payload.log")
+                    else:
+                        install.assert_not_called()
+                    if answer and not install_error:
+                        self.assertEqual(prepare.call_count, 2)
+                        run.assert_called_once_with(["quartermaster"], cwd="/home/pi")
+                        menu["RenderCurrentMenuOnce"].assert_called_once_with()
+                    else:
+                        self.assertEqual(prepare.call_count, 1)
+                        run.assert_not_called()
+                    if install_error:
+                        error_dialog.assert_called_once_with("Setup failed.")
+
     def test_platform_launchers_keep_home_groups_and_drop_the_root_environment(self):
         user = SimpleNamespace(pw_name="builder", pw_uid=1010, pw_gid=1011, pw_dir="/home/builder",
                                pw_shell="/bin/bash")
@@ -64,8 +121,11 @@ class QuartermasterTests(unittest.TestCase):
             self.assertTrue(launcher.already_running(proc))
             task.write_bytes(task.read_bytes() + b"--probe\0")
             self.assertFalse(launcher.already_running(proc))
-        with patch.object(os, "access", return_value=False), self.assertRaisesRegex(launcher.LaunchError, "WARD"):
-            launcher.prepare("CARDPUTER_320", "/dev/fb1")
+        for display, expected in (("CARDPUTER_320", "cardputer"), ("ST7735_128", "pi"), ("ST7789_240", "pi")):
+            with patch.object(os, "access", return_value=False), patch.object(launcher, "login_user"), \
+                 patch.object(launcher, "already_running", return_value=False), self.assertRaises(launcher.SetupNeeded) as caught:
+                launcher.prepare(display, "/dev/fb1")
+            self.assertEqual(caught.exception.target, expected)
         with (patch.object(os, "access", return_value=True), patch.object(launcher, "already_running", return_value=True),
               self.assertRaisesRegex(launcher.LaunchError, "already running")):
             launcher.prepare("ST7735_128", None)
@@ -136,9 +196,6 @@ class QuartermasterTests(unittest.TestCase):
             self.assertEqual(json.loads(result.read_text()), [uid, gid, [gid], str(home), str(home), None])
 
     def test_parent_waits_with_display_locked_then_restores_menu_on_error(self):
-        # Importing raspyjack.py starts its root-only LCD UI. Exercise the actual menu callback in isolation.
-        tree = ast.parse((ROOT / "raspyjack.py").read_text(encoding="utf-8"))
-        callback = next(node for node in tree.body if getattr(node, "name", "") == "launch_quartermaster")
         lock, drawing = threading.Event(), threading.Lock()
         events = []
 
@@ -164,7 +221,7 @@ class QuartermasterTests(unittest.TestCase):
                          _setup_gpio=track("reinit"), rj_input=SimpleNamespace(flush=track("flush")),
                          _wait_for_button_release=track("release keys"), _mark_user_activity=track("activity"),
                          RenderCurrentMenuOnce=track("menu"), mark_display_dirty=track("refresh"), Dialog=track("dialog"))
-        exec(compile(ast.Module([callback], []), "raspyjack.py", "exec"), namespace)
+        namespace = menu_functions({"launch_quartermaster"}, **namespace)
         with patch.object(launcher, "prepare", return_value=([launcher.CARDPUTER], {})):
             namespace["launch_quartermaster"]()
         self.assertFalse(lock.is_set() or drawing.locked())

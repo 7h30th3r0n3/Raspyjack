@@ -4144,12 +4144,23 @@ def launch_webui():
 
 
 def launch_quartermaster():
-    """Give the local display to the independently installed Quartermaster app."""
-    import quartermaster_launcher
+    """Hand the local display to Quartermaster until its user quits."""
+    from payloads.reconnaissance import Quartermaster
 
     try:
-        command, options = quartermaster_launcher.prepare(LCD.display_type, getattr(LCD_Config, "FB_DEVICE", None))
-    except quartermaster_launcher.LaunchError as exc:
+        display = LCD.display_type
+        framebuffer = getattr(LCD_Config, "FB_DEVICE", None)
+        try:
+            command, options = Quartermaster.prepare(display, framebuffer)
+        except Quartermaster.SetupNeeded as setup:
+            Dialog_info("Setup gives local\nusers hardware and\nradio access and\nenables the radio\nsocket. Press a key.")
+            _wait_for_button_release()
+            if not YNDialog("Install", b="Quartermaster?"):
+                return
+            Dialog_info("Installing\nQuartermaster…", wait=False)
+            Quartermaster.install(setup.target, default.payload_log)
+            command, options = Quartermaster.prepare(display, framebuffer)
+    except Quartermaster.LaunchError as exc:
         Dialog(str(exc))
         return
     except OSError as exc:
@@ -4183,6 +4194,7 @@ def launch_quartermaster():
     mark_display_dirty()
     if problem:
         Dialog(problem)
+
 
 def quick_wifi_toggle():
     """FAST toggle between wlan0 and wlan1 - immediate switching."""
@@ -4330,6 +4342,15 @@ def exec_payload(filename: str, *args) -> None:
     if not os.path.isfile(full):
         print(f"[PAYLOAD] ✗ File not found: {full}")
         return                                       # nothing to launch
+
+    # The separate app needs exclusive ownership of the HAT's joystick and SPI.
+    if os.path.relpath(full, default.payload_path) == "reconnaissance/Quartermaster.py":
+        _write_payload_state(True, filename)
+        try:
+            launch_quartermaster()
+        finally:
+            _write_payload_state(False)
+        return
 
     print(f"[PAYLOAD] ► Starting: {filename}")
     _write_payload_state(True, filename)
@@ -4661,8 +4682,6 @@ class DisposableMenu:
             # Add root files directly to category menu
             for p in root_files:
                 cat_items.append([f" {os.path.splitext(os.path.basename(p))[0]}", partial(exec_payload, p)])
-            if cat == "reconnaissance":
-                cat_items.append([" Quartermaster", launch_quartermaster])
 
             # Add subdirectories as expandable folders
             for subdir in sorted(subdirs.keys()):

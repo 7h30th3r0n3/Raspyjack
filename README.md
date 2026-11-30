@@ -216,45 +216,25 @@ reboot
 
 After reboot, RaspyJack should be available on-device.
 
-### Optional Quartermaster wardriving app
+### Quartermaster wardriving
 
-**Payload → Reconnaissance → Quartermaster** opens the installed Quartermaster app on the handheld.
-Use its GPS, radio dashboard and WiGLE logs, then quit from its home screen to return to RaspyJack.
-The original **wardriving** and **wardriving_replay** payloads are still available.
+Open **Payload → reconnaissance → Quartermaster** to use the full Quartermaster app on the handheld. It records geolocated Wi-Fi and Bluetooth observations, shows nearby devices and writes WiGLE-compatible logs. Plug in a GNSS receiver for position and time. The DIY build supports both Waveshare joystick HATs used by RaspyJack, the 1.44-inch ST7735S (128×128) and the 1.3-inch ST7789 (240×240). CardputerZero uses its own framebuffer and keyboard.
 
-- **CardputerZero.** Install **Quartermaster** using App Store share code **WARD**. Open it once under your normal
-  login and quit before launching it from RaspyJack. The launcher uses the same framebuffer RaspyJack detected.
-- **Raspberry Pi with a Waveshare joystick HAT.** The DIY package supports Raspberry Pi OS Bookworm and Trixie with the
-  standard Raspberry Pi repositories. Use the 1.44-inch ST7735S (128×128) or the 1.3-inch ST7789 (240×240).
-  The build guide includes the parts, display settings and first-drive checks. [Quartermaster DIY build guide](https://github.com/valleytechsolutions/Quartermaster/blob/main/docs/diy.md)
+![Quartermaster menu on the 128-pixel Waveshare HAT](vendor/quartermaster/docs/screens/diy/128/menu.png)
+![Quartermaster wardriving screen on the 240-pixel Waveshare HAT](vendor/quartermaster/docs/screens/diy/240/wardrive.png)
 
-On the Pi, run these commands as your login user. RaspyJack supplies its current HAT profile at launch.
+On first launch, choose **Yes** to install Quartermaster if prompted. RaspyJack builds the matching Debian package from the included 1.3.1 source. APT may need network access to fetch dependencies from the configured Raspberry Pi OS or CardputerZero repositories. Setup grants regular local users the package's hardware and radio groups and enables its radio-helper socket. RaspyJack continues to start normally at boot. An existing Quartermaster installation opens directly. If another Quartermaster session owns the screen, quit it first.
 
-```sh
-wget https://github.com/valleytechsolutions/Quartermaster/releases/download/pi-v1.2.5/quartermaster-pi_1.2.5_all.deb
-sudo apt update
-sudo raspi-config nonint do_spi 0
-sudo apt install ./quartermaster-pi_1.2.5_all.deb
-sudo reboot
-```
+On a Waveshare HAT, use the joystick to move, K1 to select, K2 to go back and K3 for actions. From the Quartermaster home screen press **K2** or **Esc** and confirm **Quit** to return the screen and buttons to RaspyJack. The app keeps its settings, credentials and logs under the device owner's account. Recordings are in `~/quartermaster/logs/`.
 
-Leave the standalone Quartermaster display service off when booting into RaspyJack. If you previously enabled it,
-run `sudo systemctl disable --now "quartermaster@$USER.service"` from your normal login. The display and buttons
-belong to Quartermaster until you exit. On the HAT, the joystick and K1 select, K2 goes back and K3 opens actions.
-A USB keyboard also works. From the Quartermaster home screen, press K2 or Esc and confirm **Quit**.
-
-Quartermaster runs as the user who started RaspyJack with sudo, or the Pi's sole regular login when RaspyJack
-runs as a service. Its settings, upload credentials and logs use that user's home directory. Logs are in
-`~/quartermaster/logs/`. For a machine with multiple regular logins, run `sudo systemctl edit raspyjack.service`,
-set the account you normally use for Quartermaster as shown below, and restart RaspyJack when ready.
+When launched with sudo, RaspyJack uses the invoking user's account. A service installation with one regular login uses that account automatically. On a multi-user system, specify the Quartermaster account with `sudo systemctl edit raspyjack.service` and restart the service when ready.
 
 ```ini
 [Service]
 Environment=RJ_QUARTERMASTER_USER=your-login
 ```
 
-The launcher opens the local screen. The RaspyJack WebUI and payloads do not receive Quartermaster's input or logs.
-The [Quartermaster project](https://github.com/valleytechsolutions/Quartermaster) maintains the app and its updates.
+The bundled source includes the package builder, node firmware and license notices. [Source and rebuild instructions](vendor/quartermaster/PROVENANCE.md) · [Quartermaster DIY hardware and controls](https://github.com/valleytechsolutions/Quartermaster/blob/pi-v1.3.1/docs/diy.md)
 
 ---
 
