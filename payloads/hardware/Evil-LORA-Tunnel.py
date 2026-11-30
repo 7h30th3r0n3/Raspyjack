@@ -9,6 +9,7 @@ import sqlite3
 import subprocess
 import sys
 import time
+from contextlib import ExitStack
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -518,45 +519,43 @@ class Recorder:
 
 def main():
     import LCD_1in44
-    import RPi.GPIO as GPIO
+    if os.environ.get("RJ_GPIO_BACKEND") == "evdev" or getattr(LCD_1in44, "_DISPLAY_TYPE", "") == "CARDPUTER_320":
+        import gpio_shim as GPIO
+    else:
+        import RPi.GPIO as GPIO
     from payloads._display_helper import scaled_font
     from payloads._input_helper import get_button
     from payloads._keyboard_helper import lcd_keyboard
-
-    GPIO.setmode(GPIO.BCM)
-    for pin in PINS.values():
-        GPIO.setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_UP)
-    lcd = LCD_1in44.LCD()
-    lcd.LCD_Init(LCD_1in44.SCAN_DIR_DFT)
-    font = scaled_font()
-    ui = Screen(lcd, lambda: get_button(PINS, GPIO),
-                lambda title, value, limit, masked=False: lcd_keyboard(
-                    lcd, font, PINS, GPIO, title, value, max_len=limit, masked=masked))
-    app = None
 
     def exit_on_signal(signum, frame):
         raise KeyboardInterrupt
 
     signal.signal(signal.SIGTERM, exit_on_signal)
     try:
-        try:
-            app = Recorder(ui)
+        with ExitStack() as cleanup:
+            GPIO.setmode(GPIO.BCM)
+            cleanup.callback(GPIO.cleanup)
+            for pin in PINS.values():
+                GPIO.setup(pin, GPIO.IN, pull_up_down=GPIO.PUD_UP)
+            lcd = LCD_1in44.LCD()
+            cleanup.callback(lcd.LCD_Clear)
+            lcd.LCD_Init(LCD_1in44.SCAN_DIR_DFT)
+            font = scaled_font()
+            ui = Screen(lcd, lambda: get_button(PINS, GPIO),
+                        lambda title, value, limit, masked=False: lcd_keyboard(
+                            lcd, font, PINS, GPIO, title, value, max_len=limit, masked=masked))
             try:
-                app.run()
-            except ExitPayload:
-                pass
-            app.stop()
-        except (RuntimeError, ValueError, OSError) as error:
-            ui.report("Recorder unavailable", [str(error)])
+                app = Recorder(ui)
+                cleanup.callback(app.stop, automatic=False)
+                try:
+                    app.run()
+                except ExitPayload:
+                    pass
+                app.stop()
+            except (RuntimeError, ValueError, OSError) as error:
+                ui.report("Recorder unavailable", [str(error)])
     except (ExitPayload, KeyboardInterrupt):
         pass
-    finally:
-        try:
-            if app:
-                app.stop(automatic=False)
-        finally:
-            lcd.LCD_Clear()
-            GPIO.cleanup()
 
 
 if __name__ == "__main__":

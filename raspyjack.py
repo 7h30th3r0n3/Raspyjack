@@ -4292,42 +4292,51 @@ def exec_payload(filename: str, *args) -> None:
     print(f"[PAYLOAD] ► Starting: {filename}")
     _write_payload_state(True, filename)
     screen_lock.set()                # stop _stats_loop & _display_loop
-    LCD.LCD_Clear()                  # give the payload a clean canvas
-
-    log = open(default.payload_log, "ab", buffering=0)
+    failed = False
     try:
+        LCD.LCD_Clear()
+        rj_input.stop_listener()     # the foreground payload now owns WebUI input
         # Ensure payloads can import RaspyJack modules reliably
         env = os.environ.copy()
         env["PYTHONPATH"] = default.install_path + os.pathsep + env.get("PYTHONPATH", "")
         cmd = ["python3", full]
         if args:
             cmd.extend(args)
-        result = subprocess.run(
-            cmd,
-            cwd=default.install_path,  # same PYTHONPATH as RaspyJack
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-        )
-        if log and log.tell() is not None:
-            log.flush()
+        with open(default.payload_log, "ab", buffering=0) as log:
+            result = subprocess.run(
+                cmd,
+                cwd=default.install_path,  # same PYTHONPATH as RaspyJack
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+            )
         if result.returncode == 0:
             print("[PAYLOAD]   • Finished without error.")
         else:
             print(f"[PAYLOAD]   • ERROR: exit code {result.returncode}")
-            Dialog_info("Payload error\nCheck payload.log", wait=True)
+            failed = True
     except Exception as exc:
         print(f"[PAYLOAD]   • ERROR: {exc!r}")
+        failed = True
+    finally:
+        try:
+            _restore_payload_menu()
+        finally:
+            screen_lock.clear()
+
+    if failed:
         Dialog_info("Payload error\nCheck payload.log", wait=True)
 
-    # ---- restore RaspyJack ----------------------------------------------
-    print("[PAYLOAD] ◄ Restoring LCD & GPIO…")
+
+def _restore_payload_menu():
+    """Reclaim inputs and redraw, including when the child failed to launch."""
     _write_payload_state(False, None)
+    rj_input.restart_listener()
+    if _HAS_EVDEV:
+        _evdev.reclaim_after_payload()
+    _prev_key_state.clear()
+    _set_last_button(None, time.time())
     _setup_gpio()                                  # SPI/DC/RST/CS back
-    try:
-        rj_input.restart_listener()                # ensure virtual input socket is back
-    except AttributeError:
-        pass
 
     # Force a clean full-screen redraw to avoid leftover artifacts/border loss
     try:
@@ -4353,7 +4362,6 @@ def exec_payload(filename: str, *args) -> None:
     while any(GPIO.input(p) == 0 for p in PINS.values()) and time.time() - t0 < .3:
         time.sleep(.03)
 
-    screen_lock.clear()                            # threads can run again
     print("[PAYLOAD] ✔ Menu ready – you can navigate again.")
 
 

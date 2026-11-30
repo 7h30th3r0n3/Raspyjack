@@ -40,49 +40,43 @@ _held: set = set()  # currently held buttons (for continuous input like games)
 _held_lock = threading.Lock()
 _sock: Optional[socket.socket] = None
 _listener_thread: Optional[threading.Thread] = None
+_stop = threading.Event()
+_bound_path = None
 
 
-def _cleanup():
-    global _sock
-    try:
-        if _sock is not None:
-            _sock.close()
-    except Exception:
-        pass
-    try:
-        if os.path.exists(_SOCK_PATH):
-            os.unlink(_SOCK_PATH)
-    except Exception:
-        pass
-    _sock = None
-
-
-def _listen():
-    global _sock
-    # Ensure no stale socket file remains
-    try:
-        if os.path.exists(_SOCK_PATH):
-            os.unlink(_SOCK_PATH)
-    except Exception:
-        pass
-
-    _sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
-    # Allow other processes to send without special perms
-    _sock.bind(_SOCK_PATH)
-    try:
-        os.chmod(_SOCK_PATH, 0o666)
-    except Exception:
-        pass
-
-    while True:
+def stop_listener():
+    """Return ownership of the WebUI socket and discard this UI's pending input."""
+    global _sock, _listener_thread, _bound_path
+    _stop.set()
+    if _listener_thread is not None:
+        _listener_thread.join()
+        _listener_thread = None
+    if _sock is not None:
+        _sock.close()
+    if _bound_path is not None:
         try:
-            data, _addr = _sock.recvfrom(4096)
-        except Exception:
-            # Socket closed or transient error → exit thread
+            if os.path.samestat(_bound_path, os.lstat(_SOCK_PATH)):
+                os.unlink(_SOCK_PATH)
+        except FileNotFoundError:
+            pass
+    _sock = None
+    _bound_path = None
+    flush()
+
+
+def _listen(sock):
+    while not _stop.is_set():
+        try:
+            data, _addr = sock.recvfrom(4096)
+        except socket.timeout:
+            continue
+        except OSError:
             break
         try:
             msg = json.loads(data.decode("utf-8", "ignore"))
         except Exception:
+            continue
+        if not isinstance(msg, dict):
             continue
         msg_type = str(msg.get("type", ""))
         if msg_type == "input":
@@ -164,10 +158,26 @@ def flush():
 
 
 def _ensure_started():
-    global _listener_thread
-    if _listener_thread is None or not _listener_thread.is_alive():
-        _listener_thread = threading.Thread(target=_listen, daemon=True)
-        _listener_thread.start()
+    global _sock, _bound_path, _listener_thread
+    if _listener_thread is not None and _listener_thread.is_alive():
+        return
+    try:
+        _sock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
+        try:
+            os.unlink(_SOCK_PATH)
+        except FileNotFoundError:
+            pass
+        _sock.bind(_SOCK_PATH)
+        _bound_path = os.lstat(_SOCK_PATH)
+        os.chmod(_SOCK_PATH, 0o666)
+        _sock.settimeout(0.15)
+    except (AttributeError, OSError) as exc:
+        stop_listener()
+        print(f"[rj_input] WebUI input unavailable: {exc}")
+        return
+    _stop.clear()
+    _listener_thread = threading.Thread(target=_listen, args=(_sock,), daemon=True)
+    _listener_thread.start()
 
 
 def restart_listener():
@@ -175,12 +185,10 @@ def restart_listener():
     Recreate the Unix socket listener.
     Call this after external processes may have removed the socket file.
     """
-    global _listener_thread
-    _cleanup()
-    _listener_thread = None
+    stop_listener()
     _ensure_started()
 
 
 # Start on import and register cleanup
 _ensure_started()
-atexit.register(_cleanup)
+atexit.register(stop_listener)

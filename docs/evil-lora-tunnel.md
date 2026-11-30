@@ -11,6 +11,8 @@ Evil-LORA-Tunnel brings the Pineapple Pager's receive-only LoRa recorder to Rasp
 3. Choose **Start capture**. **Status** shows the active profile, GPS state, received and saved packets, queue drops, and storage errors. **Observations** shows recent packets and device summaries. The recorder saves raw bytes even when it cannot decode the payload.
 4. Choose **Stop capture** to flush the session. **KEY3** exits the foreground payload. To keep recording while you use RaspyJack, explicitly choose **Record in background** and confirm. Reopen Evil-LORA-Tunnel to see the running recorder and stop it.
 
+On the CardputerZero's default keyboard layout, **Esc** or **Tab** sends KEY3. With the 180° flip enabled, **Space** sends KEY3 instead. Release the key when the RaspyJack menu returns. To check the handoff on a handheld, select **examples → example_show_buttons**, then press **Down** and confirm that the button appears on screen. Repeat after leaving a recording in the background, then reopen the recorder to stop it.
+
 Both mode alternates between two region-specific modem configurations every 30 seconds. One SX1262 hears one configuration at a time. Traffic on the other profile is missed until the next dwell. Meshtastic uses LongFast. MeshCore uses a regional narrowband preset. A local mesh using other radio settings may be silent on these presets.
 
 On a serial LoRaPipe, switching or renewing a temporary profile takes about two seconds. The firmware reverts to its saved settings within five minutes of the last change. Its serial interface reports RSSI, SNR and raw bytes; per-packet CRC and preamble are recorded as unknown. The cap driver configures the preamble directly and reads the SX1262's CRC status.
