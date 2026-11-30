@@ -10,12 +10,46 @@ import time
 
 
 UART = Path("/dev/ttyS0")
+CAP_GPS = "cap"
+CAP_POWER = Path("/sys/class/leds/ext_5v_out/brightness")
 SHARED_GPS = ".shared-gpsd"
 UART_LOCK = ".cap-uart.lock"
 USB_BAUDS = (9600, 115200, 38400, 4800, 19200, 57600, 230400, 460800)
 GPS_BAUD_CHOICES = ("auto", *(str(baud) for baud in sorted(USB_BAUDS)))
 USB_TTY = re.compile(r"tty(?:ACM|USB)[0-9]+")
 USB_PROBE_SECONDS = 3
+
+
+def cap_gps_available():
+    """The CardputerZero exposes its cap rail and a dedicated GNSS UART."""
+    return CAP_POWER.is_file() and UART.exists()
+
+
+def _release_cap_power():
+    # gpsd can keep using this rail after the recorder gives up its UART.
+    try:
+        if uart_available(UART) and int(CAP_POWER.read_text().strip()) > 0:
+            CAP_POWER.write_text("0")
+    except (OSError, ValueError):
+        pass
+
+
+def prepare_cap_gps(resources, stopped, radio_device):
+    """Keep an explicitly requested cap powered across a handoff to gpsd."""
+    if not cap_gps_available() or same_device(UART, radio_device):
+        return False
+    try:
+        brightness = int(CAP_POWER.read_text().strip())
+        if brightness > 0:
+            return True
+        if brightness != 0 or not uart_available(UART) or stopped.is_set():
+            return False
+        CAP_POWER.write_text("1")
+        resources.callback(_release_cap_power)
+        stopped.wait(0.15)
+        return True
+    except (OSError, ValueError):
+        return False
 
 
 def valid_usb_path(value):

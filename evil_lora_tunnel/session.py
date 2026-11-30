@@ -13,11 +13,11 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 
 from . import RadioError
-from .gnss import read_direct, share_gps
+from .gnss import CAP_GPS, prepare_cap_gps, read_direct, share_gps
 
 SCHEMA_VERSION = 1
 LOCK_PATH = Path('/run/lock/evil-lora-tunnel.lock')
@@ -129,7 +129,7 @@ class GPS:
     """Use shared gpsd before trying the selected direct receiver."""
     def __init__(self, cap_directory=None, usb_device="", baud="auto", radio_device=""):
         self.directory = cap_directory
-        self.usb_device = usb_device
+        self.gps_device = usb_device
         self.baud = baud
         self.radio_device = radio_device
         self._fix = {}
@@ -180,7 +180,13 @@ class GPS:
         return fix
 
     def run(self, stopped):
+        with ExitStack() as resources:
+            self._run(stopped, resources)
+
+    def _run(self, stopped, resources):
         while not stopped.is_set():
+            cap_selected = self.gps_device == CAP_GPS
+            direct_ready = not cap_selected or prepare_cap_gps(resources, stopped, self.radio_device)
             try:
                 with socket.create_connection(('127.0.0.1', 2947), 2) as sock:
                     sock.settimeout(1)
@@ -212,8 +218,9 @@ class GPS:
                                 continue
             except (OSError, ValueError):
                 pass
-            if self.directory is not None and not stopped.is_set():
-                read_direct(stopped, self.update, self.directory, self.usb_device, self.baud, self.radio_device)
+            if direct_ready and self.directory is not None and not stopped.is_set():
+                usb_device = "" if cap_selected else self.gps_device
+                read_direct(stopped, self.update, self.directory, usb_device, self.baud, self.radio_device)
             stopped.wait(2)
 
 
@@ -377,8 +384,8 @@ def _collect(directory, config, stop, duration):
         raise ValueError('Start a new session; completed logs cannot be overwritten')
     profiles = select_profiles(config.get('region'), config.get('mode', 'meshtastic'))
     backend = config['backend']
-    usb_gps = config.get('gps_device', '')
-    gps = GPS(directory if usb_gps or backend == 'cap' else None, usb_gps, config.get('gps_baud', 'auto'),
+    gps_device = config.get('gps_device', '')
+    gps = GPS(directory if gps_device or backend == 'cap' else None, gps_device, config.get('gps_baud', 'auto'),
               config.get('serial_device', '') if backend == 'lorapipe' else '')
     packets = queue.Queue(maxsize=256)
     counters = {'received': 0, 'saved': 0, 'queue_drops': 0, 'decode_errors': 0, 'write_errors': 0}

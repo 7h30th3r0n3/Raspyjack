@@ -64,6 +64,24 @@ class MenuTests(unittest.TestCase):
                 self.app.choose_gps(ui.config.load())
             self.assertEqual(ui.config.get_value("gps_device"), gps)
 
+    def test_cap_gps_picker_on_cardputer_preserves_usb_radio_and_hides_on_diy(self):
+        current = dict(ui.config.DEFAULTS, backend="meshstick", usb_port="1-1.2", gps_baud="4800")
+        with patch.object(ui.gnss, "usb_gps_devices", return_value=[]), \
+             patch.object(ui.gnss, "cap_gps_available") as present, \
+             patch.object(ui.config, "set_value") as save:
+            present.return_value = True
+            self.screen.choose.return_value = "Cap GPS UART"
+            self.app.choose_gps(current)
+            self.assertIn("Cap GPS UART", self.screen.choose.call_args.args[1])
+            save.assert_called_once_with("gps_device", ui.gnss.CAP_GPS)
+            self.screen.choose.assert_called_once()
+            save.reset_mock()
+            present.return_value = False
+            self.screen.choose.return_value = None
+            self.app.choose_gps(current)
+            self.assertNotIn("Cap GPS UART", self.screen.choose.call_args.args[1])
+            save.assert_not_called()
+
     def test_failed_spawn_and_immediate_stop_leave_readable_final_status(self):
         ui.config.set_value("region", "US")
         with patch.object(ui.subprocess, "Popen", side_effect=OSError("test launch error")), self.assertRaises(OSError):

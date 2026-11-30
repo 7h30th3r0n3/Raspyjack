@@ -6,6 +6,7 @@ import tempfile
 import threading
 import time
 import unittest
+from contextlib import ExitStack
 from unittest.mock import MagicMock, Mock, patch
 
 from evil_lora_tunnel import config, gnss, session
@@ -32,7 +33,7 @@ class USBGPSTests(unittest.TestCase):
             path.chmod(0o600)
             values = config.load(path)
             self.assertEqual((values["gps_device"], values["gps_baud"]), ("", "auto"))
-            for port in (USB, "/dev/serial/by-path/platform-port:1.0", "/dev/ttyACM12", "/dev/ttyUSB0"):
+            for port in (gnss.CAP_GPS, USB, "/dev/serial/by-path/platform-port:1.0", "/dev/ttyACM12", "/dev/ttyUSB0"):
                 config.set_value("gps_device", port, path)
                 self.assertEqual(config.load(path)["gps_device"], port)
             for port in ("/dev/ttyS0", "/dev/input/event3", "/dev/serial/by-id/../x", "/dev/ttyUSB", "ttyUSB0"):
@@ -160,15 +161,92 @@ class USBGPSTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             directory = session.create_session(tmp)
             for backend in ("cap", "lorapipe", "meshstick", "meshtoad"):
-                for selected in ("", USB):
+                for selected in ("", USB, gnss.CAP_GPS):
                     settings = {"backend": backend, "region": "US", "serial_device": "/dev/ttyUSB3",
                                 "gps_device": selected, "gps_baud": "9600"}
-                    with self.subTest(backend=backend, usb=bool(selected)), \
+                    with self.subTest(backend=backend, gps=selected), \
                          patch.object(session, "GPS", side_effect=StopIteration) as gps, \
                          self.assertRaises(StopIteration):
                         session._collect(directory, settings, threading.Event(), None)
                     gps.assert_called_once_with(directory if selected or backend == "cap" else None, selected,
                                                 "9600", "/dev/ttyUSB3" if backend == "lorapipe" else "")
+
+    def test_explicit_cap_uses_fixed_baud_and_reports_nmea_from_its_own_uart(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as patches:
+            directory = Path(tmp)
+            rail, uart = directory / "brightness", directory / "ttyS0"
+            rail.write_text("0")
+            uart.touch()
+            stopped = threading.Event()
+            gps = session.GPS(directory, gnss.CAP_GPS, "4800")
+            serial = MagicMock()
+            port = serial.Serial.return_value.__enter__.return_value
+            port.in_waiting = len(RMC)
+            def read(size):
+                self.assertEqual(rail.read_text(), "1")
+                stopped.set()
+                return RMC
+            port.read.side_effect = read
+            modules = {"serial": serial}
+            if os.name != "posix":
+                modules["fcntl"] = MagicMock()
+            patches.enter_context(patch.dict(sys.modules, modules))
+            patches.enter_context(patch.object(gnss, "CAP_POWER", rail))
+            patches.enter_context(patch.object(gnss, "UART", uart))
+            patches.enter_context(patch.object(gnss, "uart_available", return_value=True))
+            patches.enter_context(patch.object(session.socket, "create_connection", side_effect=OSError))
+            gps.run(stopped)
+            serial.Serial.assert_called_once_with(str(uart), 115200, timeout=0.5, exclusive=True)
+            self.assertEqual((gps.snapshot()["source"], gps.snapshot()["status"]), ("cap", "fix"))
+            self.assertEqual(rail.read_text(), "0")
+
+    def test_selected_cap_supply_survives_uart_handoff_and_preserves_existing_owners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            rail, uart = Path(tmp) / "brightness", Path(tmp) / "ttyS0"
+            uart.touch()
+            for initial, free_at_exit, expected in (("0", True, "0"), ("0", False, "255"), ("255", True, "255")):
+                with self.subTest(initial=initial, free_at_exit=free_at_exit):
+                    rail.write_text(initial)
+                    stopped = threading.Event()
+                    gps = session.GPS(Path(tmp), gnss.CAP_GPS)
+                    sock = MagicMock()
+                    sock.__enter__.return_value = sock
+                    available = Mock(return_value=True)
+                    def handoff(*args):
+                        self.assertIn(rail.read_text(), ("1", "255"))
+                        # CardputerZero's LED class reports full brightness for any positive write.
+                        rail.write_text("255")
+                    def shared_report(size):
+                        self.assertEqual(rail.read_text(), "255")
+                        available.return_value = free_at_exit
+                        stopped.set()
+                        return b'{"class":"TPV","mode":1}\n'
+                    sock.recv.side_effect = shared_report
+                    with patch.object(gnss, "CAP_POWER", rail), patch.object(gnss, "UART", uart), \
+                         patch.object(gnss, "uart_available", available), patch.object(stopped, "wait"), \
+                         patch.object(session, "read_direct", side_effect=handoff) as direct, \
+                         patch.object(session.socket, "create_connection", side_effect=[OSError(), sock]):
+                        gps.run(stopped)
+                    direct.assert_called_once()
+                    self.assertEqual(gps.snapshot()["source"], "gpsd")
+                    self.assertEqual(rail.read_text(), expected)
+
+    def test_cap_rail_is_untouched_for_missing_carrier_busy_uart_or_radio_alias(self):
+        with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+            rail, uart = Path(tmp) / "brightness", Path(tmp) / "ttyS0"
+            uart.touch()
+            stack.enter_context(patch.object(gnss, "CAP_POWER", rail))
+            stack.enter_context(patch.object(gnss, "UART", uart))
+            busy = stack.enter_context(patch.object(gnss, "uart_available", return_value=False))
+            self.assertFalse(gnss.prepare_cap_gps(stack, threading.Event(), ""))
+            busy.assert_not_called()
+            self.assertFalse(rail.exists())
+            rail.write_text("0")
+            self.assertFalse(gnss.prepare_cap_gps(stack, threading.Event(), str(uart)))
+            busy.assert_not_called()
+            self.assertFalse(gnss.prepare_cap_gps(stack, threading.Event(), ""))
+            busy.assert_called_once_with(uart)
+            self.assertEqual(rail.read_text(), "0")
 
     @unittest.skipUnless(sys.platform == "linux", "needs Linux PTY, pyserial and flock")
     def test_selected_usb_pty_closes_before_paired_capture(self):

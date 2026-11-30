@@ -7,7 +7,7 @@ from pathlib import Path
 import stat
 import tempfile
 
-from .gnss import GPS_BAUD_CHOICES, valid_usb_path
+from .gnss import CAP_GPS, GPS_BAUD_CHOICES, valid_usb_path
 
 
 MAX_CONFIG_BYTES = 32768
@@ -67,8 +67,8 @@ def _validate_value(key, value):
                "backend": {"cap", "lorapipe", "meshstick", "meshtoad"}}
     if key in choices and value not in choices[key]:
         raise ConfigError("Unsupported configuration choice")
-    if key == "gps_device" and value and not valid_usb_path(value):
-        raise ConfigError("Choose a USB serial GPS under /dev/ttyUSB*, /dev/ttyACM*, or /dev/serial/")
+    if key == "gps_device" and value not in ("", CAP_GPS) and not valid_usb_path(value):
+        raise ConfigError("Choose the cap GPS or a USB serial GPS under /dev/ttyUSB*, /dev/ttyACM*, or /dev/serial/")
     if key == "gps_baud" and value not in GPS_BAUD_CHOICES:
         raise ConfigError("Unsupported USB GPS baud rate")
     if key == "usb_port" and value:
