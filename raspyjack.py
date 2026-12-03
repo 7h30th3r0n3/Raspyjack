@@ -4147,6 +4147,60 @@ def launch_webui():
     Dialog_info("Loading WebUI...", wait=True)
     exec_payload("utilities/webui.py")
 
+
+def launch_quartermaster():
+    """Hand the local display to Quartermaster until its user quits."""
+    from payloads.reconnaissance import Quartermaster
+
+    try:
+        display = LCD.display_type
+        framebuffer = getattr(LCD_Config, "FB_DEVICE", None)
+        try:
+            command, options = Quartermaster.prepare(display, framebuffer)
+        except Quartermaster.SetupNeeded as setup:
+            Dialog_info("Setup gives local\nusers hardware and\nradio access and\nenables the radio\nsocket. Press a key.")
+            _wait_for_button_release()
+            if not YNDialog("Install", b="Quartermaster?"):
+                return
+            Dialog_info("Installing\nQuartermaster…", wait=False)
+            Quartermaster.install(setup.target, default.payload_log)
+            command, options = Quartermaster.prepare(display, framebuffer)
+    except Quartermaster.LaunchError as exc:
+        Dialog(str(exc))
+        return
+    except OSError as exc:
+        print(f"[Quartermaster] {exc}", flush=True)
+        Dialog("Cannot start app.\nCheck system journal.")
+        return
+
+    _wait_for_button_release()
+    screen_lock.set()
+    problem = ""
+    try:
+        # A refresh may already be writing a frame when screen_lock is set.
+        with draw_lock:
+            try:
+                with LCD_Config.quartermaster_display(PINS.values()):
+                    result = subprocess.run(command, **options)
+                if result.returncode:
+                    problem = f"App exit {result.returncode}\nCheck system journal."
+            except (OSError, subprocess.SubprocessError) as exc:
+                print(f"[Quartermaster] {exc}", flush=True)
+                problem = "Cannot start app.\nCheck system journal."
+            finally:
+                _setup_gpio()
+    finally:
+        screen_lock.clear()
+    # evdev delivers separate events to each reader. No RaspyJack menu polls during the child.
+    rj_input.flush()
+    _wait_for_button_release()
+    _mark_user_activity()
+    RenderCurrentMenuOnce()
+    mark_display_dirty()
+    if problem:
+        Dialog(problem)
+
+
 def quick_wifi_toggle():
     """FAST toggle between wlan0 and wlan1 - immediate switching."""
     if not WIFI_AVAILABLE:
@@ -4293,6 +4347,15 @@ def exec_payload(filename: str, *args) -> None:
     if not os.path.isfile(full):
         print(f"[PAYLOAD] ✗ File not found: {full}")
         return                                       # nothing to launch
+
+    # The separate app needs exclusive ownership of the HAT's joystick and SPI.
+    if os.path.relpath(full, default.payload_path) == "reconnaissance/Quartermaster.py":
+        _write_payload_state(True, filename)
+        try:
+            launch_quartermaster()
+        finally:
+            _write_payload_state(False)
+        return
 
     print(f"[PAYLOAD] ► Starting: {filename}")
     _write_payload_state(True, filename)

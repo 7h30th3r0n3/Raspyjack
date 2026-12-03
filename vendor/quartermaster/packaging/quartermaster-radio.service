@@ -1,0 +1,35 @@
+[Unit]
+Description=Quartermaster radio helper (Deep scan, direct scans, radio tuning)
+Requires=quartermaster-radio.socket
+
+[Service]
+Type=simple
+DynamicUser=yes
+User=quartermaster-radiod
+ExecStart=/usr/bin/python3 -I /usr/lib/quartermaster/radiod.py
+RuntimeDirectory=quartermaster-radiod
+RuntimeDirectoryPreserve=yes
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+BindPaths=-/dev/bus/usb
+DeviceAllow=char-usb_device rw
+SupplementaryGroups=quartermaster-usbreset
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_NETLINK AF_PACKET
+IPAddressDeny=any

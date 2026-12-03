@@ -1,0 +1,12 @@
+[Unit]
+Description=Quartermaster Waveshare handheld for %i
+After=NetworkManager.service bluetooth.service
+
+[Service]
+User=%i
+ExecStart=/usr/bin/quartermaster
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

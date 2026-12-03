@@ -221,6 +221,26 @@ reboot
 
 After reboot, RaspyJack should be available on-device.
 
+### Quartermaster wardriving
+
+Open **Payload → reconnaissance → Quartermaster** to use the full Quartermaster app on the handheld. It records geolocated Wi-Fi and Bluetooth observations, shows nearby devices and writes WiGLE-compatible logs. Plug in a GNSS receiver for position and time. The DIY build supports both Waveshare joystick HATs used by RaspyJack, the 1.44-inch ST7735S (128×128) and the 1.3-inch ST7789 (240×240). CardputerZero uses its own framebuffer and keyboard.
+
+![Quartermaster menu on the 128-pixel Waveshare HAT](vendor/quartermaster/docs/screens/diy/128/menu.png)
+![Quartermaster wardriving screen on the 240-pixel Waveshare HAT](vendor/quartermaster/docs/screens/diy/240/wardrive.png)
+
+On first launch, choose **Yes** to install Quartermaster if prompted. RaspyJack builds the matching Debian package from the included 1.3.1 source. APT may need network access to fetch dependencies from the configured Raspberry Pi OS or CardputerZero repositories. Setup grants regular local users the package's hardware and radio groups and enables its radio-helper socket. RaspyJack continues to start normally at boot. An existing Quartermaster installation opens directly. If another Quartermaster session owns the screen, quit it first.
+
+On a Waveshare HAT, use the joystick to move, K1 to select, K2 to go back and K3 for actions. From the Quartermaster home screen press **K2** or **Esc** and confirm **Quit** to return the screen and buttons to RaspyJack. The app keeps its settings, credentials and logs under the device owner's account. Recordings are in `~/quartermaster/logs/`.
+
+When launched with sudo, RaspyJack uses the invoking user's account. A service installation with one regular login uses that account automatically. On a multi-user system, specify the Quartermaster account with `sudo systemctl edit raspyjack.service` and restart the service when ready.
+
+```ini
+[Service]
+Environment=RJ_QUARTERMASTER_USER=your-login
+```
+
+The bundled source includes the package builder, node firmware and license notices. [Source and rebuild instructions](vendor/quartermaster/PROVENANCE.md) · [Quartermaster DIY hardware and controls](https://github.com/valleytechsolutions/Quartermaster/blob/pi-v1.3.1/docs/diy.md)
+
 ---
 
 ## 🔄 Update
