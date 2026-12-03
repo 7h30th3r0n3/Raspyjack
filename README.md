@@ -206,7 +206,7 @@ No flashing, no SSH, no git. Updates are delivered through the store. You can st
 
 ### 🧱 Manual install (Raspberry Pi / other boards)
 
-From a fresh Raspberry Pi OS Lite install:
+From a fresh Raspberry Pi OS Lite (64-bit) install:
 
 ```bash
 sudo apt update
