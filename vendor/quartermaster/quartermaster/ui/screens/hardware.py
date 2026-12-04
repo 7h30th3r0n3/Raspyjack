@@ -1,0 +1,398 @@
+"""Hardware: every radio, GPS and node, with what each is doing and why one is not working."""
+
+import os
+import re
+
+from quartermaster.aircraft import adsb
+from quartermaster.lora import mesh, sx1262
+from quartermaster.system import hardware, powerguard
+from quartermaster.ui.gfx import (AMBER, BAND_COLOR, BG, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, LINE,
+                                  MUTED, SURFACE, TEXT, W, font)
+from quartermaster.ui.screens.base import TOP, Screen, plural
+from quartermaster.ui.screens.nodes import board_name, channels_text, default_name, link_text, old_firmware
+from quartermaster.ui.screens.wardrive import gps_help, gps_text
+
+
+class Hardware(Screen):
+    title = "HARDWARE"
+    VISIBLE = 5
+
+    def __init__(self):
+        self.top = 0
+
+    def hints(self, app):
+        if sky_ready(app)[0]:
+            return [("A", "Aircraft"), ("F/X", "Scroll"), ("Esc", "Back")]
+        return [("F/X", "Scroll"), ("Esc", "Back")]
+
+    def cards(self, app):
+        scanning, status = {}, app.drive.status() if app.wardriving else None
+        if status is not None:
+            scanning = {a["interface"]: a for a in status["adapters"]}
+        cards = []
+        for item in app.hw.stalled:
+            title, detail = hardware.stall_words(item)
+            cards.append({"tag": "!", "color": AMBER, "title": title, "edge": AMBER, "detail": detail,
+                          "detail_color": AMBER})
+        deep = status.get("deep") if status is not None else None
+        monitor = (deep or {}).get("monitor")
+        guard = (status or {}).get("power") or {}
+        parked = set(guard.get("parked") or ()) | set((deep or {}).get("paused") or ())
+        listeners = {item["interface"]: item for item in (deep or {}).get("listeners") or ()}
+        originals = {item["original"] for item in listeners.values()}
+        if monitor is not None:
+            originals.add(monitor.get("original"))
+        joining = set((deep or {}).get("joining") or ())
+        for adapter in app.hw.adapters:
+            live = scanning.get(adapter["interface"])
+            if monitor is not None and adapter["interface"] == monitor.get("interface"):
+                cards.append(self.monitor_card(monitor, deep, live))
+                continue
+            if adapter["interface"] in listeners:
+                cards.append(self.listen_card(listeners[adapter["interface"]]))
+                continue
+            if adapter["interface"] in originals:
+                continue
+            card = {"tag": "USB" if adapter["external"] else "INT", "color": GOLD if adapter["external"] else MUTED,
+                    "title": "%s  %s" % (adapter["interface"], adapter["label"]), "bands": adapter["bands"],
+                    "right": adapter["band_label"]}
+            if adapter["interface"] in parked:
+                card.update(detail="Paused to save USB power", detail_color=AMBER, right="")
+            elif adapter["interface"] in joining:
+                card.update(detail="Starts listening in a moment", right="")
+            elif live and live.get("error"):
+                card.update(bands=(), detail=live["error"], detail_color=AMBER, right="")
+            elif live:
+                card["right"] = plural(live.get("sweeps") or 0, "sweep")
+            elif not adapter["bands"]:
+                card.update(detail="No usable bands reported", detail_color=AMBER, right="")
+            if deep is not None and not card.get("detail"):
+                card.update(self.deep_words(adapter, deep, monitor))
+            cards.append(card)
+        shown = {a["interface"] for a in app.hw.adapters}
+        if deep is not None and monitor is not None and monitor.get("interface") not in shown:
+            cards.append(self.monitor_card(monitor, deep, scanning.get(monitor.get("interface"))))
+        for name, item in listeners.items():
+            if name not in shown and (monitor is None or name != monitor.get("interface")):
+                cards.append(self.listen_card(item))
+        card = self.deep_card(app, deep)
+        if card is not None:
+            cards.append(card)
+        cards.extend(self.power_cards(app, guard))
+        known = app.nodes.known()
+        if not app.hw.adapters and not any(node["connected"] for node in known):
+            cards.append({"tag": "WIFI", "color": AMBER, "title": "No Wi-Fi adapter found",
+                          "detail": "Bluetooth still scans. Plug in a USB adapter any time."})
+        cards.extend(self.node_card(node) for node in known)
+        for node in app.nodes.found():
+            cards.append({"tag": "NEW", "color": GOLD, "title": "New node found  " + default_name(node),
+                          "detail": "Add it under Node > My nodes."})
+        for card in (self.aircraft_card(app, status), self.lora_card(app, status)):
+            if card is not None:
+                cards.append(card)
+        fix = app.gps.snapshot()
+        source = fix.get("source", "none")
+        plugged = [port for port in app.hw.gps_ports if port.get("kind") == "usb" and port.get("likely")]
+        if app.cfg.get("gps_source") == "off":
+            title, detail = "GPS is off in Settings", "Rows cannot be logged without a position."
+        elif source != "none":
+            title, detail = source, gps_text(fix) if fix.get("valid") else "No fix yet. It needs a view of the sky."
+        elif plugged:
+            title, detail = plugged[0]["label"] + " found", "Waiting for it to send a position."
+        else:
+            title, detail = "No GPS found", gps_help(app)
+        cards.append({"tag": "GPS", "color": GREEN if fix.get("valid") else AMBER, "title": title, "detail": detail,
+                      "right": "HDOP %.1f" % fix["hdop"] if fix.get("valid") and isinstance(
+                          fix.get("hdop"), (int, float)) else ""})
+        for radio in app.hw.bluetooth or [None]:
+            if radio is None:
+                cards.append({"tag": "BT", "color": AMBER, "title": "No Bluetooth adapter found",
+                              "detail": "Bluetooth devices cannot be logged."})
+            else:
+                cards.append({"tag": "BT", "color": CYAN, "title": "%s  %s" % (radio["name"], radio["label"]),
+                              "detail": "Scans Bluetooth LE and classic" if app.cfg.get("ble", True)
+                              else "Bluetooth scan is off in Settings"})
+        return cards
+
+    @staticmethod
+    def power_cards(app, guard):
+        """The USB power estimate, and what Power guard eased in this wardrive."""
+        cards = []
+        if guard.get("line"):
+            cards.append({"tag": "USB", "color": MUTED, "title": guard["line"],
+                          "detail": "Estimate. Listening adapters draw less."})
+        for title, detail, problem in powerguard.load_cards(guard.get("load") or getattr(app.hw, "power", None),
+                                                            diy=bool(getattr(app, "square", None))):
+            card = {"tag": "PWR", "color": AMBER if problem else MUTED, "title": title, "detail": detail}
+            if problem:
+                card.update(edge=AMBER, detail_color=AMBER)
+            cards.append(card)
+        if guard.get("troubles"):
+            if guard.get("parked"):
+                title = "USB power ran short: %s paused" % plural(len(guard["parked"]), "adapter")
+            elif guard.get("eased"):
+                title = "USB power ran short: adapters eased"
+            else:
+                title = "USB power ran short"
+            reason = guard.get("reason") or ""
+            detail = reason if guard.get("eased") else ("%s. Use a powered USB hub." % reason if reason else
+                                                        "Use a powered USB hub.")
+            cards.append({"tag": "PWR", "color": AMBER, "edge": AMBER, "title": title, "detail": detail,
+                          "detail_color": AMBER})
+        if guard.get("usb_limit"):
+            cards.append({"tag": "USB", "color": AMBER, "edge": AMBER, "title": "USB port at its limit",
+                          "detail": "%s. Extra adapters eased." % (guard.get("limit_reason") or "USB errors"),
+                          "detail_color": AMBER})
+        for state in (guard.get("revive") or {}).values():
+            if state.get("needs_power"):
+                cards.append({"tag": "!", "color": AMBER, "edge": AMBER, "title": "%s needs power" % state["label"],
+                              "detail": "Reset %d times, still off. Use a powered USB hub." % state["tries"],
+                              "detail_color": AMBER})
+            elif state.get("tries"):
+                cards.append({"tag": "!", "color": AMBER, "title": state["label"],
+                              "detail": "Dropped out. USB reset %d of %d." % (state["tries"], powerguard.RESET_TRIES),
+                              "detail_color": AMBER})
+        return cards
+
+    @staticmethod
+    def listen_card(item):
+        """A second or further adapter listening with All adapters listen."""
+        return {"tag": "MON", "color": GOLD, "title": "%s  %s" % (item["interface"], item.get("label", "")),
+                "detail": "Listens on its own %s" % plural(item.get("channels") or 0, "channel"),
+                "right": item.get("original", "")}
+
+    @staticmethod
+    def monitor_card(monitor, deep, live):
+        stats = deep.get("stats") or {}
+        heard = "ch 11·6·1 + 2.4 GHz" if deep.get("plan") == "flock" else "ch 11·6·1 + 2.4 + 5 GHz busy"
+        listeners = deep.get("listeners") or ()
+        mine = next((item for item in listeners if item["interface"] == monitor.get("interface")), None)
+        if len(listeners) > 1 and mine is not None:
+            heard = "ch 11·6·1 + %d more, %d listen" % (max(0, mine["channels"] - 3), len(listeners))
+        parts = ["Deep scan: " + heard]
+        if stats.get("frames_per_s") is not None:
+            parts.append("{:,} fr/s".format(int(stats["frames_per_s"])))
+            parts.append("%.1f%% dropped" % (stats.get("dropped_share") or 0.0))
+        counts = deep.get("counts") or {}
+        right = "%d Flock" % counts.get("flock", 0)
+        if deep.get("level", 0) >= 3:
+            parts = ["Busy CPU: Flock channels only"]
+        card = {"tag": "MON", "color": GOLD, "title": "%s  %s" % (monitor.get("interface"), monitor.get("label", "")),
+                "detail": "  ·  ".join(parts), "right": right}
+        if live and live.get("error"):
+            card.update(detail=live["error"], detail_color=AMBER)
+        return card
+
+    @staticmethod
+    def deep_words(adapter, deep, monitor):
+        """Why an adapter scans normally while Deep scan is on, and the tuning line."""
+        words = {}
+        reason = (deep.get("reasons") or {}).get(adapter["interface"])
+        if monitor is not None and "6" in adapter.get("bands", ()):
+            words = {"detail": "Keeps 6 GHz"}
+        elif reason:
+            problem = reason.startswith(("No monitor", "Connected", "Only 6"))
+            words = {"detail": reason, "detail_color": AMBER if problem else FAINT}
+        tuning = (deep.get("tuning") or {}).get(adapter["interface"])
+        if tuning and tuning.get("eased"):
+            words = {"detail": (words["detail"] + "  ·  " if words.get("detail") else "") +
+                     "Tuning undone to save USB power", "detail_color": AMBER}
+        elif tuning and not tuning.get("error"):
+            tx = tuning.get("txpower")
+            limit = tuning.get("limit")
+            line = "Power save off · tx %s dBm%s" % ("%g" % tx if tx is not None else "?",
+                                                     " (limit %g)" % limit if limit is not None else "")
+            if adapter.get("autosuspend") in ("on", "auto"):
+                line += " · autosuspend %s" % ("off" if adapter["autosuspend"] == "on" else "on")
+            words = {"detail": (words["detail"] + "  ·  " if words.get("detail") else "") + line,
+                     "detail_color": words.get("detail_color", MUTED)}
+        return words
+
+    @staticmethod
+    def deep_card(app, deep):
+        """Deep scan's own line: why it does not listen, or the helper's state."""
+        from quartermaster.radio import helper_client
+        if not app.cfg.get("deep_scan"):
+            return None
+        diy = bool(getattr(app, "square", None))
+        if deep is None:
+            if not os.path.exists(helper_client.SOCKET):
+                return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": "Deep scan",
+                        "detail": helper_client.words("missing", diy=diy), "detail_color": AMBER}
+            return {"tag": "DEEP", "color": MUTED, "title": "Deep scan",
+                    "detail": "Starts with the next wardrive or Recon."}
+        if deep.get("state") != "ready":
+            return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": "Deep scan",
+                    "detail": helper_client.words(deep.get("state"), deep.get("detail", ""), diy=diy),
+                    "detail_color": AMBER}
+        if deep.get("error"):
+            return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": "Deep scan", "detail": deep["error"],
+                    "detail_color": AMBER}
+        if deep.get("unavailable"):
+            return {"tag": "DEEP", "color": AMBER, "title": "Deep scan unavailable", "detail": deep["unavailable"],
+                    "detail_color": AMBER}
+        return None
+
+    @staticmethod
+    def aircraft_card(app, status):
+        """The RTL-SDR stick, when aircraft are on in Settings or one is plugged in. On Auto, while one is plugged
+        in or the wardrive listens with it."""
+        plugged, on = getattr(app.hw, "sdr", []), app.cfg.get("adsb", "auto")
+        live = status.get("adsb") if status is not None else None
+        if not plugged and (on is False or on == "auto" and live is None):
+            return None
+        card = {"tag": "SDR", "color": GOLD, "title": "Radio for aircraft (RTL-SDR)"}
+        if on is False:
+            state = adsb.OFF
+        elif live is not None:
+            state = live["state"]
+        elif not plugged:
+            state = adsb.NO_DONGLE
+        elif getattr(app.hw, "sky_use", "") == adsb.SYSTEM:
+            state = adsb.SYSTEM
+        elif not getattr(app.hw, "decoder", ""):
+            state = adsb.NO_TOOLS
+        else:
+            state = getattr(app.hw, "sky_use", "") or adsb.READY
+        card["detail"] = (adsb.PI_WORDS if app.square else adsb.WORDS)[state]
+        view = ("K3: Aircraft" if app.square else "A: viewer") if sky_ready(app)[0] else ""
+        if state in (adsb.RUNNING, adsb.SYSTEM):
+            count = "%d aircraft" % live["aircraft"] if live is not None else ""
+            card.update(detail_color=GREEN, right=" · ".join(part for part in (count, view) if part))
+        elif state == adsb.OFF:
+            card.update(color=FAINT, detail_color=FAINT, right=view)
+        elif state != adsb.READY:
+            card.update(color=AMBER, edge=AMBER, detail_color=AMBER)
+        else:
+            card["right"] = view
+        return card
+
+    @staticmethod
+    def lora_card(app, status):
+        """The Cap LoRa-1262: on On always, on Off and Auto once it was found."""
+        if app.square:
+            return None
+        cap, on = app.cap, app.cfg.get("lora", "auto")
+        live = status.get("lora") if status is not None else None
+        if live is None and not cap.found and on is not True:
+            return None
+        country = app.cfg.get("country", "US")
+        card = {"tag": "LORA", "color": GOLD, "title": "Cap LoRa-1262 for mesh nodes",
+                "right": sx1262.region_name(country)}
+        if on is False:
+            return dict(card, color=FAINT, detail=mesh.WORDS[sx1262.OFF], detail_color=FAINT, right="")
+        if live is not None and live["state"] == mesh.LISTENING:
+            return dict(card, detail=live["detail"], detail_color=GREEN, right=plural(live["packets"], "packet"))
+        if live is not None:
+            state = live["reason"] or live["state"]
+        elif not sx1262.plan(country):
+            state = mesh.NO_BAND
+        elif cap.found and not app.cfg.get("country_set"):
+            return dict(card, detail="Set your country in Settings.", detail_color=AMBER)
+        elif cap.found:
+            return dict(card, detail="Ready. It listens in the next wardrive.")
+        else:
+            state = cap.state
+        card.update(detail=mesh.WORDS.get(state, mesh.WORDS[mesh.FAILED]), right="")
+        if state != sx1262.CHECKING:
+            card.update(color=AMBER, edge=AMBER, detail_color=AMBER)
+        return card
+
+    @staticmethod
+    def node_card(node):
+        if node["wireless"] and not node["port"]:
+            return Hardware.wireless_card(node)
+        card = {"tag": "NODE", "color": GOLD, "title": "%s  %s" % (node["name"], board_name(node))}
+        if node["hub"] and node["connected"] and not node["error"] and not node["updating"]:
+            count = plural(node["wireless_nodes"], "wireless node")
+            card.update(tag="HUB", detail="Hub for %s. It does not scan." % count, right="firmware " + node["firmware"])
+            return card
+        if node["updating"]:
+            card.update(detail="Being updated", detail_color=GOLD)
+        elif not node["connected"]:
+            card.update(color=FAINT, detail="Not plugged in", detail_color=FAINT)
+        elif node["error"]:
+            card.update(color=AMBER, edge=AMBER, detail=node["error"], detail_color=AMBER)
+        elif node["in_use"]:
+            card.update(bands=node["plan_bands"], detail=channels_text(node), right=plural(node["sweeps"], "sweep"))
+        elif old_firmware(node):
+            card.update(detail="Old firmware. Update it under Node > My nodes.", detail_color=AMBER)
+        else:
+            card.update(detail="Ready. It scans in the next wardrive or Recon.", right="firmware " + node["firmware"])
+        return card
+
+    @staticmethod
+    def wireless_card(node):
+        card = {"tag": "NODE", "color": GOLD, "title": "%s  wireless" % node["name"],
+                "right": "" if node["error"] else link_text(node)}
+        if not node["connected"]:
+            card.update(color=FAINT, detail=node["error"], detail_color=FAINT)
+        elif node["error"]:
+            card.update(color=AMBER, edge=AMBER, detail=node["error"], detail_color=AMBER)
+        elif node["in_use"]:
+            card.update(bands=node["plan_bands"], detail=channels_text(node))
+        else:
+            card.update(detail="Ready. It scans in the next wardrive or Recon.")
+        return card
+
+    def render(self, c, app):
+        cards = self.cards(app)
+        self.top = max(0, min(self.top, len(cards) - self.VISIBLE))
+        for i, card in enumerate(cards[self.top:self.top + self.VISIBLE]):
+            y = TOP - 2 + i * 27
+            c.rect((4, y, W - 9, y + 25), fill=SURFACE, outline=card.get("edge"), radius=5)
+            c.tag(8, y + 2, card["tag"], card["color"], 25)
+            title = card["title"]
+            if c.text_width(title, font("bold", 10)) > W - 52:
+                title = re.sub(r" \([^)]*\)", "", title, count=1)
+            c.text((37, y + 1), title, font("bold", 10), TEXT, width=W - 52)
+            right = card.get("right") or ""
+            if right:
+                c.text_right(W - 14, y + 14, right, font("ui", 8), MUTED)
+            x = 37
+            for band in card.get("bands", ()):
+                x += c.pill(x, y + 15, band + " GHz", font("monob", 8), BG, BAND_COLOR[band], height=8) + 3
+            if card.get("detail"):
+                room = W - 20 - x - (int(c.text_width(right, font("ui", 8))) + 6 if right else 0)
+                c.text((x, y + 14), card["detail"], font("ui", 8), card.get("detail_color", MUTED), width=room)
+        if len(cards) > self.VISIBLE:
+            span = CONTENT_BOTTOM - 2 - TOP
+            height = max(8, span * self.VISIBLE // len(cards))
+            c.rect((W - 4, TOP, W - 3, CONTENT_BOTTOM - 2), fill=LINE)
+            y = TOP + (span - height) * self.top // (len(cards) - self.VISIBLE)
+            c.rect((W - 5, y, W - 2, y + height), fill=MUTED, radius=1)
+
+    def handle(self, key, app):
+        if key.name in ("UP", "DOWN"):
+            self.top = max(0, self.top + (1 if key == "DOWN" else -1))
+            return True
+        if key == "A" and not key.repeat:
+            ready, why = sky_ready(app)
+            if ready:
+                from quartermaster.ui.sky_screens import AircraftList
+                app.push(AircraftList(app))
+            else:
+                app.toast(why, AMBER, 4)
+            return True
+        return super().handle(key, app)
+
+
+def sky_ready(app):
+    """Whether the aircraft viewer can show anything now, and why not: an RTL-SDR stick must be plugged in and
+    rtl_adsb installed. During a wardrive the viewer reads what the wardrive hears, so the wardrive must listen."""
+    if app.wardriving:
+        live = app.drive.aircraft
+        if live is None:
+            return False, "This wardrive does not listen for aircraft"
+        state = live.status()["state"]
+        return state in (adsb.RUNNING, adsb.SYSTEM), (adsb.PI_WORDS if app.square else adsb.WORDS).get(state, "")
+    use = getattr(app.hw, "sky_use", "")
+    if use == adsb.SYSTEM:
+        return True, ""
+    if not getattr(app.hw, "sdr", []):
+        return False, "No RTL-SDR stick is plugged in"
+    if use == adsb.BUSY:
+        return False, adsb.WORDS[adsb.BUSY]
+    if "rtl_adsb" not in os.path.basename(getattr(app.hw, "decoder", "") or ""):
+        return False, adsb.WORDS[adsb.NO_TOOLS]
+    return True, ""

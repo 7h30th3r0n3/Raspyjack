@@ -6,10 +6,12 @@ and publishes to the store with: czdev publish --deb build/quartermaster_<versio
 """
 
 import argparse
+import compileall
 import json
 import os
 from pathlib import Path
 import posixpath
+import py_compile
 import re
 import shutil
 import subprocess
@@ -24,7 +26,11 @@ COPYRIGHT = ("Quartermaster\nCopyright (c) 2026 Valleytech Custom Solutions (You
              "License: GPL-3.0-only from 1.2.2. Earlier releases are MIT.\n\n"
              "Deep scan: deauth, 5 GHz slice and evil-twin logic ported from SquachWatch-CYD (GPL-3.0).\n"
              "Flock probe tiers and IE signature from flock-you by colonelpanichacks (MIT), with community research "
-             "by @NitekryDPaul and DeFlockJoplin.\n\n")
+             "by @NitekryDPaul and DeFlockJoplin.\n"
+             "Adult device names, services and maker data from the buttplug.io device list, Copyright (c) "
+             "2016-2023 Nonpolynomial Labs, LLC (BSD-3-Clause).\n"
+             "The LoveSpouse command advert from the Adult Toys app of Mayhem for the PortaPack "
+             "(GPL-2.0-or-later).\n\n")
 UNITS = ("quartermaster-radio.socket", "quartermaster-radio.service")
 # The AppStore installs with plain dpkg when Depends are met, so anything left in Recommends would never arrive.
 # rtl-sdr brings rtl_adsb for aircraft, the stick's udev rules and the TV driver blacklist, and starts no service.
@@ -58,7 +64,8 @@ def cardputer_layout(stage, manifest):
 def pi_layout(stage):
     launcher = stage / "usr/bin/quartermaster"
     launcher.parent.mkdir(parents=True)
-    launcher.write_text('#!/bin/sh\nset -e\nIFS= read -r display < /etc/quartermaster/display\n'
+    launcher.write_text('#!/bin/sh\nset -e\n'
+                        'IFS= read -r display < /etc/quartermaster/display || [ -n "$display" ]\n'
                         'cd /usr/lib/quartermaster/app\nexec /usr/bin/python3 -m quartermaster --display "$display" "$@"\n')
     launcher.chmod(0o755)
     profile = stage / "etc/quartermaster/display"
@@ -92,6 +99,10 @@ def build(out, target="cardputer"):
             excluded.extend(("hat.py", "square.py"))
         shutil.copytree(HERE / "quartermaster", app_dir / "quartermaster",
                         ignore=shutil.ignore_patterns(*excluded))
+        if not pi and not compileall.compile_dir(str(app_dir / "quartermaster"), quiet=1,
+                                                 ddir="/%s/apps/%s/quartermaster" % (PREFIX, pkg),
+                                                 invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
+            raise SystemExit("The app did not compile")
         helper = stage / "usr/lib" / pkg / "radiod.py"
         helper.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(HERE / "packaging" / "radiod.py", helper)

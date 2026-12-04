@@ -78,6 +78,21 @@ class QuartermasterTests(unittest.TestCase):
                     if install_error:
                         error_dialog.assert_called_once_with("Setup failed.")
 
+    @unittest.skipUnless(shutil.which("dpkg"), "Debian package version comparison")
+    def test_only_an_older_installed_package_offers_an_update(self):
+        real_run = subprocess.run
+        for path, target, package in ((launcher.CARDPUTER, "cardputer", "quartermaster"),
+                                      (launcher.DIY, "pi", "quartermaster-pi")):
+            for version, expected in (("1.3.1", target), ("1.4.19~rc1", target), ("1.4.19", None),
+                                      ("2.0", None), (None, None)):
+                def run(args, **kwargs):
+                    if args[0] == "/usr/bin/dpkg-query":
+                        self.assertEqual(args[-1], package)
+                        return SimpleNamespace(stdout=f"installed\t{version}" if version else "", returncode=0 if version else 1)
+                    return real_run(args, **kwargs)
+                with self.subTest(target=target, version=version), patch.object(launcher.subprocess, "run", side_effect=run):
+                    self.assertEqual(launcher.upgrade_target([path]), expected)
+
     def test_platform_launchers_keep_home_groups_and_drop_the_root_environment(self):
         user = SimpleNamespace(pw_name="builder", pw_uid=1010, pw_gid=1011, pw_dir="/home/builder",
                                pw_shell="/bin/bash")
@@ -216,17 +231,29 @@ class QuartermasterTests(unittest.TestCase):
         def track(name):
             return lambda *args: events.append(name)
         namespace = dict(LCD=SimpleNamespace(display_type="CARDPUTER_320"),
+                         default=SimpleNamespace(payload_log="/tmp/payload.log"),
                          LCD_Config=SimpleNamespace(quartermaster_display=handoff, FB_DEVICE="/dev/fb1"), PINS={},
                          subprocess=Mock(run=run, SubprocessError=RuntimeError), screen_lock=lock, draw_lock=drawing,
                          _setup_gpio=track("reinit"), rj_input=SimpleNamespace(flush=track("flush")),
                          _wait_for_button_release=track("release keys"), _mark_user_activity=track("activity"),
                          RenderCurrentMenuOnce=track("menu"), mark_display_dirty=track("refresh"), Dialog=track("dialog"))
         namespace = menu_functions({"launch_quartermaster"}, **namespace)
-        with patch.object(launcher, "prepare", return_value=([launcher.CARDPUTER], {})):
-            namespace["launch_quartermaster"]()
-        self.assertFalse(lock.is_set() or drawing.locked())
-        self.assertEqual(events, ["release keys", "release", "run", "reclaim", "reinit", "flush", "release keys",
-                                  "activity", "menu", "refresh", "dialog"])
+        for answer in (False, True):
+            events.clear()
+            namespace["YNDialog"] = Mock(return_value=answer)
+            namespace["Dialog_info"] = Mock()
+            with patch.object(launcher, "prepare", return_value=([launcher.CARDPUTER], {})) as prepare, \
+                 patch.object(launcher, "upgrade_target", return_value="cardputer"), patch.object(launcher, "install") as install:
+                namespace["launch_quartermaster"]()
+            namespace["YNDialog"].assert_called_once_with("Update", b="Quartermaster?")
+            if answer:
+                install.assert_called_once_with("cardputer", "/tmp/payload.log")
+            else:
+                install.assert_not_called()
+            self.assertEqual(prepare.call_count, 2 if answer else 1)
+            self.assertFalse(lock.is_set() or drawing.locked())
+            self.assertEqual(events, ["release keys", "release", "run", "reclaim", "reinit", "flush", "release keys",
+                                      "activity", "menu", "refresh", "dialog"])
 
 
 if __name__ == "__main__":

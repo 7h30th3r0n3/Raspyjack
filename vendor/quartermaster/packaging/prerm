@@ -1,5 +1,8 @@
 #!/bin/sh
 set -e
+if [ -d /usr/lib/quartermaster/app ]; then
+    find /usr/lib/quartermaster/app -depth -type d -name __pycache__ -exec rm -rf {} + || true
+fi
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     if [ -f /usr/lib/systemd/system/quartermaster@.service ]; then
         systemctl stop 'quartermaster@*.service' || true

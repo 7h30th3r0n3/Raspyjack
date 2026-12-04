@@ -1,15 +1,15 @@
-"""Quartermaster radio helper: the one privileged step Deep scan, direct scans, radio tuning and Biscuit node mode
-need.
+"""Quartermaster radio helper: the one privileged step Deep scan, direct scans, radio tuning and the node modes need.
 
 systemd starts it on the first connection to /run/quartermaster/radio.sock, as a dynamic user holding only
 CAP_NET_ADMIN and CAP_NET_RAW. It takes a fixed set of JSON commands from members of the quartermaster-radio group
 and checks every argument. It has no command for the regulatory domain, never touches a radio that is not on USB,
-and runs no shell. The only frames it sends are a Biscuit node's own messages on 2.4 GHz channel 6, built here, while
-Biscuit node mode runs. Everything a connection changes is put back when that connection closes, and what a crash
+and runs no shell. The only frames it sends are a node's own messages on 2.4 GHz channel 6, built here, while Biscuit
+or JCMK node mode runs. Everything a connection changes is put back when that connection closes, and what a crash
 left behind is put back at the next start.
 """
 
 import array
+import collections
 import fcntl
 import grp
 import json
@@ -37,6 +37,7 @@ MAX_MESSAGE = 4096
 MAX_CLIENTS = 2
 MAX_MONITORS = 6
 MAX_SCANS = 4
+SCAN_THREADS = 2 * MAX_SCANS
 MAX_ID = 2 ** 31 - 1
 MAX_PLAN = 64
 MIN_DWELL, MAX_DWELL, IW_DWELL = 60, 1000, 250
@@ -51,13 +52,15 @@ RESET_GAP, RESET_MAX, RESET_WINDOW = 5.0, 3, 600.0
 USBDEVFS_RESET = 0x5514
 COMMANDS = {"hello": (), "adapters": (), "scan": ("iface", "freqs"), "tune": ("iface",), "untune": ("iface",),
             "monitor_start": ("iface",), "hop_plan": ("vif", "plan"), "capture": ("vif", "mgmt_only"),
-            "monitor_stop": ("vif",), "usb_reset": ("port",), "biscuit_node": ("vif", "device")}
+            "monitor_stop": ("vif",), "usb_reset": ("port",), "biscuit_node": ("vif", "device", "tag"),
+            "jcmk_node": ("vif", "core"), "jcmk_pair": ("vif", "core")}
 REQUIRED = {"scan": ("iface",), "tune": ("iface",), "untune": ("iface",), "monitor_start": ("iface",),
             "hop_plan": ("vif", "plan"), "capture": ("vif",), "monitor_stop": ("vif",), "usb_reset": ("port",),
-            "biscuit_node": ("vif", "device")}
+            "biscuit_node": ("vif", "device"), "jcmk_node": ("vif",), "jcmk_pair": ("vif", "core")}
 TOOLS = {"iw": ("/usr/sbin/iw", "/sbin/iw", "/usr/bin/iw"), "ip": ("/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip")}
 _NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.-]{0,14}")
 _VIF = re.compile(r"qmmon[0-9]")
+_ANSWERER = re.compile(r"qmack[0-9]")
 _MAC = re.compile(r"[0-9a-f]{2}(?::[0-9a-f]{2}){5}")
 _PORT = re.compile(r"[1-9][0-9]{0,2}-[1-9][0-9]{0,2}(?:\.[1-9][0-9]{0,2}){0,5}")
 
@@ -300,7 +303,7 @@ class Capture:
                 sock.setsockopt(socket.SOL_SOCKET, SO_RCVBUFFORCE, RCVBUF)
             except OSError:
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, RCVBUF)
-            sock.bind((vif, socket.htons(ETH_P_ALL)))
+            sock.bind((vif, ETH_P_ALL))
         except BaseException:
             sock.close()
             raise
@@ -430,7 +433,7 @@ class System:
         return Capture(vif, bpf_program(mgmt_only=mgmt_only))
 
     def node_socket(self, vif):
-        return NodeSocket(vif, bytes.fromhex(self.mac(vif).replace(":", "")))
+        return NodeSocket(vif, pager_address(bytes.fromhex(self.mac(vif).replace(":", ""))))
 
     def usb_device(self, port):
         """(vendor:product, bus number, device number, has a network interface) of a USB device, or None."""
@@ -503,7 +506,10 @@ class Session:
         self.tuned = {}
         self.monitors = {}
         self.scanning = set()
+        self.scan_threads = 0
+        self.closed = False
         self.lock = threading.Lock()
+        self.busy = threading.Lock()
 
     def send(self, kind, payload):
         with self.lock:
@@ -532,6 +538,13 @@ class Session:
         except OSError:
             pass
 
+    def scan_quietly(self, raw):
+        try:
+            self.answer_quietly(raw)
+        finally:
+            with self.helper.lock:
+                self.scan_threads -= 1
+
     def handle(self, raw):
         rid = request_id(raw)
         try:
@@ -546,7 +559,13 @@ class Session:
 
     def command(self, request):
         cmd = request["cmd"]
-        return getattr(self, "do_" + cmd)(**{k: v for k, v in request.items() if k not in ("cmd", "id")})
+        args = {k: v for k, v in request.items() if k not in ("cmd", "id")}
+        if cmd == "scan":
+            return self.do_scan(**args)
+        with self.busy:
+            if self.closed:
+                raise Refused("the helper is stopping")
+            return getattr(self, "do_" + cmd)(**args)
 
     def do_hello(self):
         return {"version": VERSION, "caps": sorted(COMMANDS), "regdom": self.system.regdom()}
@@ -554,6 +573,8 @@ class Session:
     def do_adapters(self):
         found = []
         for iface in self.system.wireless():
+            if _VIF.fullmatch(iface) or _ANSWERER.fullmatch(iface):
+                continue
             phy = self.system.phy(iface)
             info = self.system.phy_info(phy) if phy else {"monitor": False, "freqs": {}}
             found.append({"interface": iface, "phy": phy, "driver": self.system.driver(iface),
@@ -564,7 +585,7 @@ class Session:
 
     def _external(self, iface):
         iface = check_name(iface)
-        if _VIF.fullmatch(iface) or iface not in self.system.wireless():
+        if _VIF.fullmatch(iface) or _ANSWERER.fullmatch(iface) or iface not in self.system.wireless():
             raise Refused("not a Wi-Fi adapter")
         if not self.system.usb(iface):
             raise Refused("not a USB adapter")
@@ -573,14 +594,14 @@ class Session:
     def do_scan(self, iface, freqs=None):
         iface = self._external(iface)
         words = ["dev", iface, "scan"]
-        if freqs is not None:
-            allowed = self.system.phy_info(self.system.phy(iface))["freqs"]
-            words += ["freq"] + [str(f) for f in check_freqs(freqs, allowed)]
         with self.helper.lock:
             if iface in self.scanning or len(self.scanning) >= MAX_SCANS:
                 raise Refused("busy: a scan is running")
             self.scanning.add(iface)
         try:
+            if freqs is not None:
+                allowed = self.system.phy_info(self.system.phy(iface))["freqs"]
+                words += ["freq"] + [str(f) for f in check_freqs(freqs, allowed)]
             code, out, err = self.system.run("iw", *words, timeout=SCAN_TIMEOUT)
         finally:
             with self.helper.lock:
@@ -634,8 +655,8 @@ class Session:
             if self.helper.monitor_count() >= MAX_MONITORS:
                 raise Refused("too many monitors")
             taken = {name for s in list(self.helper.sessions) for name in list(s.monitors)}
-            vif = next((name for name in ("qmmon%d" % n for n in range(10))
-                        if name not in taken and not self.system.exists(name)), None)
+            vif = next((name for name in ("qmmon%d" % n for n in range(10)) if name not in taken and
+                        not self.system.exists(name) and not self.system.exists(answerer_name(name))), None)
             if vif is None:
                 raise Refused("no free monitor name")
             entry = {"phy": phy, "name": iface, "mac": self.system.mac(iface), "type": "managed", "vif": vif}
@@ -663,6 +684,9 @@ class Session:
 
     def do_hop_plan(self, vif, plan):
         vif, entry = self._owned(vif)
+        node = entry.get("node")
+        if node is not None and node.is_alive():
+            raise Refused("the monitor is busy")
         allowed = self.system.phy_info(entry["phy"])["freqs"]
         steps = check_plan(plan, allowed)
         hopper = entry.get("hopper")
@@ -684,13 +708,40 @@ class Session:
         relay.start()
         return {}
 
-    def do_biscuit_node(self, vif, device):
+    def do_biscuit_node(self, vif, device, tag=False):
         """Biscuit node mode on a monitor this connection owns, with nothing else running on it. It joins the
-        Biscuit that answers, as CodeHedge's Pager node does; pairing is done on the Biscuit. Its messages come
-        back as B frames: {"kind": "status" | "error", ...}."""
-        vif, entry = self._owned(vif)
+        Biscuit that answers, as CodeHedge's Pager node does; pairing is done on the Biscuit. `tag` adds
+        QUARTERMASTER after the Pager name it reports. Its messages come back as B frames:
+        {"kind": "status" | "error", ...}."""
         if device not in BISCUIT_DEVICES:
             raise Refused("bad device")
+        if not isinstance(tag, bool):
+            raise Refused("bad tag")
+        firmware = BISCUIT_FIRMWARE + BISCUIT_TAG if tag else BISCUIT_FIRMWARE
+        return self._node(vif, lambda tune, radio, report, channels: BiscuitNode(tune, radio, report, channels,
+                                                                                  firmware=firmware))
+
+    def do_jcmk_node(self, vif, core=None):
+        """JCMK node mode on a monitor this connection owns: an external 6 GHz node of the Dual Band Wardriver
+        `core`, as JCMK's Pager node is. Without a core it lists the cores that answer, for jcmk_pair. Its
+        messages come back as B frames, as Biscuit node mode's do."""
+        core = None if core is None else check_mac(core)
+        return self._node(vif, lambda tune, radio, report, channels: JcmkNode(tune, radio, report, channels, core))
+
+    def do_jcmk_pair(self, vif, core):
+        """The core a running JCMK node joins from now on."""
+        _, entry = self._owned(vif)
+        node = entry.get("node")
+        if not isinstance(node, JcmkNode) or not node.is_alive():
+            raise Refused("no JCMK node runs on this monitor")
+        node.pair(check_mac(core))
+        return {}
+
+    def _node(self, vif, make):
+        """A node mode on a monitor this connection owns, with nothing else running on it: channel 6 and the 6 GHz
+        channels checked, the monitor on channel 6, the second monitor that acknowledges frames to the node, and
+        the node's own thread."""
+        vif, entry = self._owned(vif)
         for part in ("relay", "hopper", "node"):
             worker = entry.get(part)
             if worker is not None and worker.is_alive():
@@ -701,8 +752,10 @@ class Session:
         channels = {(f - 5950) // 5 for f in allowed if 5955 <= f <= 7115 and (f - 5955) % 20 == 0}
         if not channels:
             raise Refused("no 6 GHz channels: this adapter or the Wi-Fi country has none")
+        self.system.set_freq(vif, None, BISCUIT_HOME)
+        pager = ":".join("%02x" % b for b in pager_address(bytes.fromhex(self.system.mac(vif).replace(":", ""))))
+        answers = add_answerer(self.system, entry, pager)
         radio = self.system.node_socket(vif)
-        ifindex = entry.get("ifindex")
 
         def report(kind, payload):
             try:
@@ -711,10 +764,9 @@ class Session:
                 pass
             except OSError:
                 node.stop()
-        node = entry["node"] = BiscuitNode(lambda freq: self.system.set_freq(vif, ifindex, freq), radio, report,
-                                           channels)
+        node = entry["node"] = make(lambda freq: self.system.set_freq(vif, None, freq), radio, report, channels)
         node.start()
-        return {"channels": len(channels)}
+        return {"channels": len(channels), "answers": answers}
 
     def do_usb_reset(self, port):
         """Reset a known USB Wi-Fi adapter that is on the bus but has no network interface: what a brownout leaves.
@@ -757,7 +809,13 @@ class Session:
         self.helper.remember()
 
     def restore(self):
-        """Put back everything this connection changed, newest first: monitors, then tuning."""
+        """Put back everything this connection changed, newest first: monitors, then tuning. A request that is
+        running finishes first, and none starts after."""
+        with self.busy:
+            self.closed = True
+            self._restore()
+
+    def _restore(self):
         for vif in list(self.monitors)[::-1]:
             try:
                 self._monitor_stop(vif)
@@ -776,15 +834,46 @@ class Session:
                 [{"kind": "tune", "iface": iface, **saved} for iface, saved in self.tuned.items()])
 
 
+def answerer_name(vif):
+    return "qmack" + vif[-1]
+
+
+def drop_answerer(system, vif, phy):
+    answerer = answerer_name(vif)
+    if system.exists(answerer) and system.phy(answerer) == phy:
+        system.run("ip", "link", "set", answerer, "down")
+        system.run("iw", "dev", answerer, "del")
+
+
+def add_answerer(system, entry, address):
+    """A second monitor beside the node's, in active mode with the Pager address. The radio then takes frames sent to
+    that address as its own and acknowledges them, as a Pager's radio does, while the node keeps sending, listening and
+    changing channel on its own monitor, which must already be up. False if the radio refuses it."""
+    vif, phy = entry["vif"], entry["phy"]
+    answerer = answerer_name(vif)
+    drop_answerer(system, vif, phy)
+    if system.exists(answerer):
+        return False
+    for words in (("iw", "phy", phy, "interface", "add", answerer, "type", "monitor", "flags", "active"),
+                  ("ip", "link", "set", answerer, "address", address),
+                  ("ip", "link", "set", answerer, "up")):
+        if system.run(*words)[0]:
+            drop_answerer(system, vif, phy)
+            return False
+    return True
+
+
 def undo_monitor(system, entry):
     """The adapter back to one managed interface, on its own phy only: a name another device took is left alone."""
     vif, name, phy = entry["vif"], entry["name"], entry.get("phy")
+    drop_answerer(system, vif, phy)
     if system.exists(vif) and system.phy(vif) == phy:
         system.run("ip", "link", "set", vif, "down")
         system.run("iw", "dev", vif, "del")
     if not phy or not system.phy_exists(phy):
         return
-    here = next((n for n in system.wireless() if system.phy(n) == phy and not _VIF.fullmatch(n)), None)
+    here = next((n for n in system.wireless() if system.phy(n) == phy and not _VIF.fullmatch(n) and
+                 not _ANSWERER.fullmatch(n)), None)
     if here is None:
         here = name if not system.exists(name) else next(
             (n for n in ("wlan%d" % i for i in range(16)) if not system.exists(n)), None)
@@ -850,9 +939,11 @@ class Relay(threading.Thread):
 
 
 BISCUIT_FIRMWARE = b"Pager:v1.1.0"
+BISCUIT_TAG = b" QUARTERMASTER"
 BISCUIT_DEVICES = ("cardputer", "pi")
 BISCUIT_HOME = 2437
 ESPRESSIF = b"\x18\xfe\x34"
+HAK5 = b"\x00\x13\x37"
 BROADCAST = b"\xff" * 6
 ENOW_TEXT = 200
 CORE_REQUEST, CORE_REPLY, NODE_HEARTBEAT, NODE_TEXT, ROLE_ASSIGN, OTA_COMMAND, FW_VERSION = 1, 2, 3, 4, 5, 6, 7
@@ -869,6 +960,33 @@ NODE_FILTER = ((0x30, 0, 0, 3), (0x64, 0, 0, 8), (0x07, 0, 0, 0), (0x30, 0, 0, 2
                (0x07, 0, 0, 0), (0x50, 0, 0, 0), (0x15, 3, 0, 0x80), (0x15, 2, 0, 0x50), (0x15, 1, 0, 0xD0),
                (0x15, 0, 1, 0xD4), (0x06, 0, 0, 4096), (0x06, 0, 0, 0))
 AKM_8021X, AKM_PSK, AKM_SAE, AKM_OWE, AKM_SUITE_B = {1, 3, 5}, {2, 4, 6}, {8, 9, 24, 25}, {18}, {11, 12}
+JCMK_CAPABILITY = b"C5P1;ROLE=EXTERNAL;BANDS=6"
+RECORD_ACK = 6
+JCMK_ASK_GAP, JCMK_HEARTBEAT_GAP, JCMK_REFRESH, JCMK_LINK, JCMK_LISTED, JCMK_SECURE = 0.5, 3.0, 8.0, 15.0, 10.0, 15.0
+JCMK_SCAN, JCMK_DRAIN, JCMK_ACK_WAIT = 1.5, 0.5, 0.3
+JCMK_SENDS, JCMK_AGAIN, JCMK_QUEUE, JCMK_UNCONFIRMED, JCMK_LATE = 3, 30.0, 256, 12, 2.0
+JCMK_AUTH = {0x00: b"[OPEN]", 0x01: b"[WEP]", 0x02: b"[WPA_PSK]", 0x0E: b"[WPA_PSK]", 0x03: b"[WPA2_PSK]",
+             0x05: b"[WPA2_PSK]", 0x04: b"[WPA3_PSK]", 0x09: b"[WPA3_PSK]", 0x0F: b"[WPA3_PSK]",
+             0x06: b"[WPA3_ENTERPRISE]", 0x07: b"[WPA3_ENTERPRISE]", 0x0D: b"[OWE]"}
+
+
+def pager_address(mac):
+    """The node's address with Hak5's prefix, as a Pager's radio has, so the Biscuit app lists it as a Pager."""
+    return HAK5 + bytes(mac)[3:6]
+
+
+def mac_text(mac):
+    return ":".join("%02X" % b for b in mac) if mac else None
+
+
+def jcmk_record(bssid, channel, rssi, code, ssid):
+    """One 6 GHz network as JCMK's Pager node sends it, BSSID,SSID,AUTH,CH,RSSI,W6, with nothing in the name that
+    would cut the line short or split it."""
+    name = bytes(ssid)[:32].rstrip(b"\0")
+    for cut in (b",", b"\n", b"\r", b"\0"):
+        name = name.replace(cut, b"_")
+    return b"%s,%s,%s,%d,%d,W6" % (mac_text(bssid).encode(), name, JCMK_AUTH.get(code, b"[UNDEFINED]"), channel,
+                                   max(-128, min(0, int(rssi))))
 
 
 def biscuit_name(mac, text=b""):
@@ -1040,7 +1158,7 @@ class NodeSocket:
             sock.setsockopt(socket.SOL_SOCKET, SO_ATTACH_FILTER,
                             struct.pack("HP", len(NODE_FILTER), code.buffer_info()[0]))
             sock.setsockopt(socket.SOL_SOCKET, SO_LOCK_FILTER, 1)
-            sock.bind((vif, socket.htons(ETH_P_ALL)))
+            sock.bind((vif, ETH_P_ALL))
         except BaseException:
             sock.close()
             raise
@@ -1069,23 +1187,17 @@ class NodeSocket:
         self.sock.close()
 
 
-class BiscuitNode(threading.Thread):
-    """A Biscuit Pager node on one monitor interface: it reports as a Pager node, scans 6 GHz and nothing else,
-    and goes to channel 6 only to talk to the Biscuit."""
+class SixGhzNode(threading.Thread):
+    """What both node modes share: one monitor that scans 6 GHz and goes to 2.4 GHz channel 6 only to talk to the
+    device it reports to."""
 
-    def __init__(self, tune, radio, report, channels, clock=time.monotonic):
-        super().__init__(daemon=True, name="biscuit-node")
-        self.tune_to, self.radio, self.report, self.channels = tune, radio, report, channels
-        self.clock = clock
+    def __init__(self, name, tune, radio, report, channels, clock):
+        super().__init__(daemon=True, name=name)
+        self.tune_to, self.radio, self.report, self.channels, self.clock = tune, radio, report, channels, clock
         self.stopped = threading.Event()
-        self.core, self.ap6, self.role, self.name = None, False, 0, ""
-        self.state = "searching"
-        self.hb = self.seq = self.sent = self.tx_errors = self.acks = self.sweeps = self.tune_failures = 0
-        self.outbox, self.sent_ids, self.heard, self.pending, self.last_sent, self.seen = [], set(), set(), {}, {}, {}
-        self.last_unicast, self.last_ack, self.last_heard = -1e9, None, None
-        self.firmware_tries, self.channel, self.freq = 0, None, None
+        self.sweeps = self.tune_failures = 0
+        self.channel, self.freq = None, None
         self.plan, self.at = [], 0
-        self.next = {"request": 0.0, "firmware": 0.0, "heartbeat": 0.0, "status": 0.0}
 
     def tune(self, freq):
         if freq == self.freq:
@@ -1094,11 +1206,66 @@ class BiscuitNode(threading.Thread):
             self.tune_to(freq)
         except Exception:
             self.tune_failures += 1
+            self.freq = None
             return False
         self.freq = freq
         return True
 
+    def listen(self, seconds, done=None):
+        end = self.clock() + seconds
+        while not self.stopped.is_set() and not (done is not None and done()):
+            left = end - self.clock()
+            if left <= 0:
+                return
+            for raw in self.radio.recv(min(left, 0.05)):
+                try:
+                    self.frame(raw)
+                except (IndexError, struct.error, ValueError):
+                    pass
+
+    def sweep(self, seconds, going):
+        """6 GHz channel by channel for `seconds` while `going()`: the preferred scanning channels, and every
+        channel on each fourth sweep."""
+        end = self.clock() + seconds
+        while not self.stopped.is_set() and going() and self.clock() < end:
+            if self.at >= len(self.plan):
+                self.sweeps += 1
+                every = [c for c in ALL_6GHZ if c in self.channels]
+                psc = [c for c in PSC_6GHZ if c in self.channels] or every
+                self.plan, self.at = (every if self.sweeps % 4 == 0 else psc), 0
+            channel = self.plan[self.at]
+            self.at += 1
+            if self.tune(5950 + 5 * channel):
+                self.channel = channel
+                self.listen(NODE_DWELL)
+            else:
+                self.listen(0.05)
+
+    def frame(self, raw):
+        raise NotImplementedError
+
+    def stop(self):
+        self.stopped.set()
+
+
+class BiscuitNode(SixGhzNode):
+    """A Biscuit Pager node on one monitor interface: it reports as a Pager node, scans 6 GHz and nothing else,
+    and goes to channel 6 only to talk to the Biscuit."""
+
+    def __init__(self, tune, radio, report, channels, clock=time.monotonic, firmware=BISCUIT_FIRMWARE):
+        super().__init__("biscuit-node", tune, radio, report, channels, clock)
+        self.firmware = firmware
+        self.core, self.ap6, self.role, self.name = None, False, 0, ""
+        self.state = "searching"
+        self.hb = self.seq = self.sent = self.tx_errors = self.acks = 0
+        self.outbox, self.sent_ids, self.heard, self.pending, self.last_sent, self.seen = [], set(), set(), {}, {}, {}
+        self.last_unicast, self.last_ack, self.last_heard = -1e9, None, None
+        self.firmware_tries = 0
+        self.next = {"request": 0.0, "firmware": 0.0, "heartbeat": 0.0, "status": 0.0}
+
     def send(self, dst, payload):
+        if self.freq != BISCUIT_HOME:
+            return False
         if self.radio.send(dst, payload):
             if dst != BROADCAST:
                 self.last_unicast = self.clock()
@@ -1195,21 +1362,10 @@ class BiscuitNode(threading.Thread):
         self.outbox.clear()
         self.state = "searching"
 
-    def listen(self, seconds):
-        end = self.clock() + seconds
-        while not self.stopped.is_set():
-            left = end - self.clock()
-            if left <= 0:
-                return
-            for raw in self.radio.recv(min(left, 0.05)):
-                try:
-                    self.frame(raw)
-                except (IndexError, struct.error, ValueError):
-                    pass
-
     def home(self, seconds):
-        self.tune(BISCUIT_HOME)
-        self.channel = None
+        if not self.tune(BISCUIT_HOME):
+            self.listen(seconds)
+            return
         now = self.clock()
         if self.core is not None and self.last_ack is not None and now - self.last_ack > LOST_SECONDS:
             self.lost()
@@ -1226,7 +1382,7 @@ class BiscuitNode(threading.Thread):
 
     def check_in(self, now):
         if now >= self.next["firmware"]:
-            self.send(self.core, enow(FW_VERSION, 0, BISCUIT_FIRMWARE))
+            self.send(self.core, enow(FW_VERSION, 0, self.firmware))
             self.firmware_tries += 1
             self.next["firmware"] = now + (FIRMWARE_GAP if self.firmware_tries < 3 else FIRMWARE_AGAIN)
         if now >= self.next["heartbeat"]:
@@ -1243,18 +1399,7 @@ class BiscuitNode(threading.Thread):
             self.stopped.wait(0.008)
 
     def scan(self):
-        end = self.clock() + NODE_SCAN
-        while not self.stopped.is_set() and self.state == "scanning" and self.clock() < end:
-            if self.at >= len(self.plan):
-                self.sweeps += 1
-                every = [c for c in ALL_6GHZ if c in self.channels]
-                psc = [c for c in PSC_6GHZ if c in self.channels] or every
-                self.plan, self.at = (every if self.sweeps % 4 == 0 else psc), 0
-            channel = self.plan[self.at]
-            self.at += 1
-            if self.tune(5950 + 5 * channel):
-                self.channel = channel
-                self.listen(NODE_DWELL)
+        self.sweep(NODE_SCAN, lambda: self.state == "scanning")
         now = self.clock()
         records = []
         for bssid, (channel, rssi, code, ssid) in self.pending.items():
@@ -1268,12 +1413,13 @@ class BiscuitNode(threading.Thread):
         del self.outbox[:-200]
 
     def status(self, final=False):
-        return {"state": self.state, "biscuit": ":".join("%02X" % b for b in self.core) if self.core else None,
+        return {"state": self.state, "biscuit": mac_text(self.core),
                 "name": self.name, "ap6": self.ap6, "role": self.role, "heard": len(self.heard), "sent": len(self.sent_ids),
                 "updates": self.sent, "queued": sum(len(ids) for _, ids in self.outbox), "acks": self.acks,
-                "tx_errors": self.tx_errors, "channel": self.channel, "sweeps": self.sweeps,
+                "tx_errors": self.tx_errors, "channel": self.channel if self.state == "scanning" else None,
+                "sweeps": self.sweeps,
                 "heard_ago": round(self.clock() - self.last_heard, 1) if self.last_heard is not None else None,
-                "tune_failures": self.tune_failures, "final": final}
+                "tune_failures": self.tune_failures, "firmware": self.firmware.decode("ascii"), "final": final}
 
     def run(self):
         try:
@@ -1292,8 +1438,221 @@ class BiscuitNode(threading.Thread):
         finally:
             self.radio.close()
 
-    def stop(self):
-        self.stopped.set()
+
+class JcmkNode(SixGhzNode):
+    """An external 6 GHz node of justcallmekoko's ESP32 Dual Band Wardriver in Core mode, as his Pager node is. It
+    asks its core on channel 6 with the external 6 GHz capability, scans 6 GHz while the core answers, and sends each
+    network as a record line until the core confirms it. Without a core it lists the cores that answer a broadcast
+    ask, and waits for pair()."""
+
+    def __init__(self, tune, radio, report, channels, core=None, clock=time.monotonic):
+        super().__init__("jcmk-node", tune, radio, report, channels, clock)
+        self.core = self.wanted = core
+        self.cores, self.queue, self.last_sent, self.late = {}, collections.OrderedDict(), {}, {}
+        self.heard, self.sent = set(), set()
+        self.counter = int.from_bytes(os.urandom(4), "little")
+        self.hb = self.records = self.updates = self.dropped = self.unanswered = self.tx_errors = 0
+        self.replied = self.encrypted = self.waiting = None
+        self.state = "pairing" if core is None else "searching"
+        self.next = {"ask": 0.0, "heartbeat": 0.0, "status": 0.0}
+
+    def pair(self, core):
+        self.wanted = core
+
+    def linked(self, now):
+        return self.core is not None and self.replied is not None and now - self.replied < JCMK_LINK
+
+    def send(self, dst, payload):
+        if self.freq != BISCUIT_HOME:
+            return False
+        if self.radio.send(dst, payload):
+            return True
+        self.tx_errors += 1
+        return False
+
+    def frame(self, raw):
+        head = radiotap_head(raw)
+        if head is None:
+            return
+        length, end, rssi, freq = head
+        fr = raw[length:end]
+        if fr[:1] in (b"\x80", b"\x50"):
+            found = six_ghz_network(fr, rssi, freq)
+            if found is not None:
+                self.sighting(*found)
+            return
+        if len(fr) >= 24 and fr[0] == 0xD0 and fr[1] & 0x40:
+            if self.core is not None and fr[10:16] == self.core and not fr[4] & 1:
+                self.encrypted = self.clock()
+            return
+        got = read_espnow(fr)
+        if got is None:
+            return
+        dst, src, payload = got
+        if src == self.radio.mac or dst not in (self.radio.mac, BROADCAST):
+            return
+        message = read_enow(payload)
+        if message is not None:
+            self.handle(src, rssi, *message)
+
+    def handle(self, src, rssi, kind, counter, text):
+        now = self.clock()
+        if kind == CORE_REPLY:
+            if self.core is None:
+                self.cores[src] = (rssi, now)
+            elif src == self.core:
+                self.replied = now
+        elif kind == RECORD_ACK and self.core is not None and src == self.core:
+            self.replied = now
+            if not text.startswith(b"W6"):
+                return
+            if self.waiting is not None and counter == self.waiting[0]:
+                self.delivered(self.waiting[1])
+                self.encrypted = self.waiting = None
+            elif counter in self.late:
+                bssid, fate, _ = self.late.pop(counter)
+                self.unanswered, self.encrypted = 0, None
+                if fate == "again" and self.queue.pop(bssid, None) is None:
+                    return
+                if fate == "dropped":
+                    self.dropped -= 1
+                if fate != "sent":
+                    self.delivered(bssid)
+
+    def sighting(self, bssid, channel, rssi, code, ssid):
+        self.heard.add(bssid)
+        if self.waiting is not None and self.waiting[1] == bssid:
+            return
+        held = self.queue.get(bssid)
+        if held is not None:
+            if rssi > held[1]:
+                self.queue[bssid] = (jcmk_record(bssid, channel, rssi, code, ssid), rssi, held[2])
+            return
+        if self.clock() - self.last_sent.get(bssid, -1e9) < JCMK_AGAIN:
+            return
+        self.queue[bssid] = (jcmk_record(bssid, channel, rssi, code, ssid), rssi, 0)
+        while len(self.queue) > JCMK_QUEUE:
+            self.queue.popitem(last=False)
+            self.dropped += 1
+
+    def home(self):
+        if not self.tune(BISCUIT_HOME):
+            self.listen(0.25)
+            return
+        if self.wanted != self.core:
+            self.core, self.replied, self.encrypted, self.unanswered = self.wanted, None, None, 0
+            self.next["ask"] = 0.0
+        now = self.clock()
+        linked = self.linked(now)
+        if (not linked or now - self.replied >= JCMK_REFRESH) and now >= self.next["ask"]:
+            self.send(BROADCAST if self.core is None else self.core, enow(CORE_REQUEST, 0, JCMK_CAPABILITY))
+            self.next["ask"] = now + (JCMK_HEARTBEAT_GAP if self.secure(now) else JCMK_ASK_GAP)
+        if not linked:
+            self.channel = None
+            self.listen(0.25)
+            return
+        if now >= self.next["heartbeat"]:
+            self.send(self.core, enow(NODE_HEARTBEAT, self.hb, JCMK_CAPABILITY))
+            self.hb += 1
+            self.next["heartbeat"] = now + JCMK_HEARTBEAT_GAP
+        self.drain()
+        self.listen(NODE_HOME)
+
+    def delivered(self, bssid):
+        self.last_sent[bssid] = self.clock()
+        self.sent.add(bssid)
+        self.updates += 1
+
+    def drain(self):
+        """Records to the core for up to JCMK_DRAIN seconds, oldest first. Each waits for the core to confirm it; one
+        that is not confirmed goes back in the queue, up to JCMK_SENDS sends, and the rest wait for the next visit.
+        A core that has confirmed nothing for JCMK_UNCONFIRMED records, as firmware without Pager support does, gets
+        them without the wait, except the first of each visit, which still checks. An encrypted core drops what is
+        sent in the clear, so it gets none. A confirmation that comes after the wait still counts for JCMK_LATE
+        seconds."""
+        if self.secure(self.clock()):
+            return
+        now = self.clock()
+        self.late = {counter: held for counter, held in self.late.items() if now - held[2] < JCMK_LATE}
+        end = now + JCMK_DRAIN
+        check = True
+        while self.queue and not self.stopped.is_set() and self.clock() < end:
+            bssid, (line, rssi, tries) = self.queue.popitem(last=False)
+            self.counter = (self.counter + 1) & 0xFFFFFFFF or 1
+            if not self.send(self.core, enow(NODE_TEXT, self.counter, line)):
+                self.queue[bssid] = (line, rssi, tries)
+                self.queue.move_to_end(bssid, last=False)
+                break
+            self.records += 1
+            if not check:
+                self.delivered(bssid)
+                self.stopped.wait(0.008)
+                continue
+            self.waiting = (self.counter, bssid)
+            self.listen(JCMK_ACK_WAIT, lambda: self.waiting is None)
+            confirmed, self.waiting = self.waiting is None, None
+            if confirmed:
+                self.unanswered = 0
+                continue
+            self.unanswered += 1
+            if self.unanswered >= JCMK_UNCONFIRMED:
+                self.late[self.counter] = (bssid, "sent", self.clock())
+                self.delivered(bssid)
+                check = False
+                continue
+            if tries + 1 >= JCMK_SENDS:
+                self.late[self.counter] = (bssid, "dropped", self.clock())
+                self.dropped += 1
+                self.last_sent[bssid] = self.clock()
+            else:
+                self.late[self.counter] = (bssid, "again", self.clock())
+                self.queue[bssid] = (line, rssi, tries + 1)
+            break
+        if len(self.last_sent) > 8192:
+            now = self.clock()
+            self.last_sent = {k: v for k, v in self.last_sent.items() if now - v < JCMK_AGAIN}
+
+    def secure(self, now):
+        """True for a while after the core sent a protected frame to one of its nodes: it has encryption on. It
+        answers this node's asks in the clear and confirms nothing while it does, so without nodes of its own it
+        looks like a core that cannot confirm."""
+        return self.encrypted is not None and now - self.encrypted < JCMK_SECURE
+
+    def current(self, now):
+        if self.core is None:
+            return "pairing"
+        if self.secure(now):
+            return "secure"
+        if not self.linked(now):
+            return "searching"
+        return "unconfirmed" if self.unanswered >= JCMK_UNCONFIRMED else "scanning"
+
+    def status(self, final=False):
+        now = self.clock()
+        self.cores = {mac: seen for mac, seen in self.cores.items() if now - seen[1] < JCMK_LISTED}
+        return {"state": self.state, "core": mac_text(self.core),
+                "cores": [[mac_text(mac), rssi] for mac, (rssi, _) in list(self.cores.items())[:8]],
+                "heard": len(self.heard), "sent": len(self.sent), "updates": self.updates,
+                "records": self.records, "queued": len(self.queue), "dropped": self.dropped,
+                "tx_errors": self.tx_errors, "channel": self.channel, "sweeps": self.sweeps,
+                "heard_ago": round(now - self.replied, 1) if self.replied is not None else None,
+                "tune_failures": self.tune_failures, "final": final}
+
+    def run(self):
+        try:
+            while not self.stopped.is_set():
+                if self.wanted == self.core and self.linked(self.clock()):
+                    self.sweep(JCMK_SCAN, lambda: True)
+                self.home()
+                self.state = self.current(self.clock())
+                if self.clock() >= self.next["status"]:
+                    self.report("status", self.status())
+                    self.next["status"] = self.clock() + STATUS_GAP
+            self.report("status", self.status(final=True))
+        except Exception as exc:
+            self.report("error", {"error": ("%s: %s" % (type(exc).__name__, exc))[:120]})
+        finally:
+            self.radio.close()
 
 
 def check_port(value):
@@ -1306,6 +1665,14 @@ def check_name(value):
     if not isinstance(value, str) or not _NAME.fullmatch(value):
         raise Refused("bad interface name")
     return value
+
+
+def check_mac(value):
+    """A unicast address as six bytes."""
+    if not isinstance(value, str) or not _MAC.fullmatch(value) or int(value[:2], 16) & 1 or \
+            value == "00:00:00:00:00:00":
+        raise Refused("bad address")
+    return bytes.fromhex(value.replace(":", ""))
 
 
 def _int(value):
@@ -1504,7 +1871,14 @@ class Helper:
                 if not raw:
                     break
                 if is_scan(raw):
-                    threading.Thread(target=session.answer_quietly, args=(raw,), daemon=True, name="scan").start()
+                    with self.lock:
+                        room = session.scan_threads < SCAN_THREADS
+                        session.scan_threads += room
+                    if room:
+                        threading.Thread(target=session.scan_quietly, args=(raw,), daemon=True, name="scan").start()
+                    else:
+                        answer, rid = {"ok": False, "error": "busy: a scan is running"}, request_id(raw)
+                        session.reply(answer if rid is None else dict(answer, id=rid))
                 else:
                     session.answer(raw)
         except OSError:
@@ -1513,12 +1887,14 @@ class Helper:
             self.close_session(session)
             conn.close()
 
-    def serve(self, listener):
+    def serve(self, listener, own=__file__):
         listener.settimeout(1.0)
         threads = []
+        installed = _stamp(own)
         while True:
             threads = [t for t in threads if t.is_alive()]
-            if not threads and time.monotonic() - self.last_client > IDLE_EXIT and not self.resetting():
+            if not threads and not self.resetting() and (time.monotonic() - self.last_client > IDLE_EXIT or
+                                                          _stamp(own) != installed):
                 return
             try:
                 conn, _ = listener.accept()
@@ -1528,6 +1904,14 @@ class Helper:
             thread = threading.Thread(target=self.serve_connection, args=(conn,), daemon=True)
             thread.start()
             threads.append(thread)
+
+
+def _stamp(path):
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_ino, st.st_mtime_ns, st.st_size
 
 
 def _quiet_send(conn, data):
@@ -1558,7 +1942,6 @@ def main():
     helper.recover()
 
     def finish(*_):
-        helper.restore_all()
         sys.exit(0)
     signal.signal(signal.SIGTERM, finish)
     signal.signal(signal.SIGINT, finish)

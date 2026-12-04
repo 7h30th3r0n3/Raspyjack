@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Launch the full Quartermaster UI with the device owner's identity and display."""
 
+import json
 import os
 from pathlib import Path
 import pwd
@@ -80,6 +81,22 @@ def install(target, log_path):
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
     if result.returncode:
         raise LaunchError("Setup failed.\nSee payload.log")
+
+
+def upgrade_target(command):
+    target, package = ("cardputer", "quartermaster") if command[0] == CARDPUTER else ("pi", "quartermaster-pi")
+    result = subprocess.run(["/usr/bin/dpkg-query", "-W", "-f=${db:Status-Status}\t${Version}", package],
+                            capture_output=True, text=True)
+    fields = result.stdout.split()
+    if result.returncode or len(fields) != 2 or fields[0] != "installed":
+        return None
+    manifest = INSTALLER.parents[1] / "vendor/quartermaster/app-builder.json"
+    try:
+        bundled = json.loads(manifest.read_text(encoding="utf-8"))["version"]
+    except (OSError, ValueError, KeyError):
+        return None
+    comparison = subprocess.run(["/usr/bin/dpkg", "--compare-versions", fields[1], "lt", bundled])
+    return target if comparison.returncode == 0 else None
 
 
 if __name__ == "__main__":

@@ -7,7 +7,7 @@
 #include "proto.h"
 #include "wire.h"
 
-#define NODE_FW "1.2.0"
+#define NODE_FW "1.2.1"
 #define NODE_WIFI_MAX 2048
 #define NODE_BLE_MAX 1024
 #define NODE_HOST_TIMEOUT_MS 30000

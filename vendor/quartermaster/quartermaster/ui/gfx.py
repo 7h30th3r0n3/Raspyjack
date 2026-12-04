@@ -1,6 +1,7 @@
-"""Theme, fonts and drawing primitives for the 320x170 CardputerZero screen.
+"""Themes, fonts and drawing primitives for the 320x170 CardputerZero screen.
 
-Near-black ground with brass-gold accents from the Quartermaster spyglass.
+The colors written here are the Dark theme: a near-black ground with brass-gold accents from the Quartermaster
+spyglass. Screens name these colors whatever theme is on, and a canvas draws each one as the theme shows it.
 """
 
 from functools import lru_cache
@@ -9,7 +10,7 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont
 
-from ..names import one_line
+from quartermaster.system.names import one_line
 
 W, H = 320, 170
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
@@ -31,6 +32,92 @@ GOLD_INK = (26, 18, 0)
 VIOLET = (178, 140, 255)
 
 BAND_COLOR = {"2.4": GREEN, "5": CYAN, "6": VIOLET}
+WHITE = (255, 255, 255)
+PINK = (255, 120, 200)
+HACKER = (180, 140, 255)
+ROSE = (255, 80, 150)
+ALARM_FILL, WATCH_FILL, GLASS_FILL = (70, 12, 14), (60, 44, 8), (40, 28, 70)
+BANNER_TEXT = (230, 220, 210)
+
+
+def dim(color):
+    """The color at half its light, for a mark that blinks."""
+    return tuple(part // 2 for part in color)
+
+
+def lift(color):
+    """A banner's fill at twice its light, for its sign while the banner is not lit."""
+    return tuple(part * 2 for part in color)
+
+
+LIGHT = {
+    BG: (246, 247, 244), SURFACE: (233, 236, 231), SURFACE_2: (220, 225, 219), LINE: (186, 194, 187),
+    TEXT: (18, 24, 22), MUTED: (82, 95, 89), FAINT: (124, 135, 129),
+    GREEN: (0, 120, 38), AMBER: (164, 80, 0), RED: (196, 26, 32), CYAN: (0, 106, 152), VIOLET: (104, 64, 200),
+    GOLD: (132, 90, 0), GOLD_DIM: (238, 220, 170), GOLD_INK: (255, 250, 235),
+    PINK: (184, 20, 116), HACKER: (112, 72, 208), ROSE: (196, 16, 92),
+    ALARM_FILL: (255, 222, 222), WATCH_FILL: (255, 236, 190), GLASS_FILL: (232, 222, 255),
+    BANNER_TEXT: (60, 48, 44),
+    dim(RED): (232, 150, 150), dim(AMBER): (226, 186, 130),
+    lift(ALARM_FILL): (226, 150, 150), lift(WATCH_FILL): (214, 184, 120), lift(GLASS_FILL): (188, 170, 236),
+}
+BWM = {
+    BG: (0, 0, 0), SURFACE: (18, 4, 5), SURFACE_2: (44, 8, 10), LINE: (92, 16, 18),
+    TEXT: (255, 238, 234), MUTED: (196, 128, 124), FAINT: (132, 72, 70),
+    GREEN: (242, 242, 242), AMBER: (255, 140, 40), RED: (255, 80, 80), CYAN: (255, 170, 170), VIOLET: (232, 52, 112),
+    GOLD: (253, 0, 0), GOLD_DIM: (72, 0, 0), GOLD_INK: (0, 0, 0),
+    PINK: (255, 120, 160), HACKER: (255, 200, 200), ROSE: (255, 60, 120),
+    ALARM_FILL: (84, 0, 0), WATCH_FILL: (44, 14, 0), GLASS_FILL: (56, 0, 20),
+    BANNER_TEXT: (255, 214, 208),
+    dim(RED): (127, 40, 40), dim(AMBER): (127, 70, 20),
+    lift(ALARM_FILL): (150, 20, 20), lift(WATCH_FILL): (104, 44, 6), lift(GLASS_FILL): (120, 0, 44),
+}
+WDGWARS = {
+    BG: (0, 0, 0), SURFACE: (8, 10, 20), SURFACE_2: (24, 18, 50), LINE: (0, 72, 84),
+    TEXT: (224, 224, 224), MUTED: (139, 148, 158), FAINT: (96, 104, 118),
+    GREEN: (0, 228, 54), AMBER: (251, 191, 36), RED: (255, 0, 77), CYAN: (168, 85, 247), VIOLET: (255, 45, 149),
+    GOLD: (0, 229, 255), GOLD_DIM: (0, 70, 84), GOLD_INK: (0, 0, 0),
+    PINK: (240, 171, 252), HACKER: (192, 132, 252), ROSE: (255, 80, 150),
+    ALARM_FILL: (64, 0, 20), WATCH_FILL: (52, 40, 0), GLASS_FILL: (40, 16, 72),
+    BANNER_TEXT: (192, 192, 192),
+    dim(RED): (127, 0, 38), dim(AMBER): (125, 95, 18),
+    lift(ALARM_FILL): (128, 0, 40), lift(WATCH_FILL): (104, 80, 0), lift(GLASS_FILL): (84, 42, 124),
+}
+THEMES = {"dark": None, "light": LIGHT, "bwm": BWM, "wdgwars": WDGWARS}
+ON_LIGHT = {"quartermaster-logo-dark.png": "quartermaster-logo.png"}
+WHITE_ART = ("biscuitshop-logo.png", "jcmk-logo.png")
+_inks, _light = None, False
+
+
+def set_theme(name):
+    """Draw in this theme from the next frame on. An unknown name, or a Pillow that does not let a canvas change
+    the colors it is given, leaves the Dark theme on. Returns the theme in use."""
+    global _inks, _light
+    _inks = THEMES.get(name)
+    if _inks is not None:
+        probe = Canvas((1, 1))
+        probe.rect((0, 0, 0, 0), fill=TEXT)
+        if probe.image.getpixel((0, 0)) != _inks[TEXT]:
+            _inks = None
+    _light = _inks is not None and sum(_inks[BG]) > sum(_inks[TEXT])
+    return next(key for key, inks in THEMES.items() if inks is _inks)
+
+
+def themed(color):
+    """The color as the theme in use shows it. The Dark theme shows every color as written."""
+    if _inks is None:
+        return color
+    try:
+        return _inks.get(color, color)
+    except TypeError:
+        return color
+
+
+class _ThemeDraw(ImageDraw.ImageDraw):
+    """Draws every color it is given as the theme in use shows it."""
+
+    def _getink(self, ink, fill=None):
+        return super()._getink(themed(ink), themed(fill))
 
 STATUS_H = 18
 FOOTER_H = 15
@@ -63,6 +150,15 @@ def image(name, size=None):
     return result
 
 
+@lru_cache(maxsize=None)
+def stencil(name, size, color):
+    """A picture drawn in white only, in another color."""
+    shape = image(name, size)
+    picture = Image.new("RGBA", shape.size, tuple(color) + (0,))
+    picture.putalpha(shape.getchannel("A"))
+    return picture
+
+
 @lru_cache(maxsize=8192)
 def _length(f, text):
     return f.getlength(text, "L")
@@ -88,13 +184,34 @@ def _stamp(f, text, anchor, fx, fy):
 class Canvas:
     """A PIL image with the handful of primitives the screens need."""
 
-    def __init__(self, size=(W, H)):
-        self.image = Image.new("RGB", size, BG)
-        self.draw = ImageDraw.Draw(self.image)
+    def __init__(self, size=(W, H), plain=False):
+        """`plain` draws every color as written, whatever theme is on: the boot animation is its own picture."""
+        self.plain = plain or _inks is None
+        self.image = Image.new("RGB", size, self.hue(BG))
+        self.draw = ImageDraw.Draw(self.image) if self.plain else _ThemeDraw(self.image)
         self.selected_row = None
+        self.empty = None
+
+    def hue(self, color):
+        """The color as this canvas draws it."""
+        return color if self.plain else themed(color)
+
+    def art(self, name, size=None):
+        """A picture from the assets as it reads on this canvas. On a light ground the spyglass has its dark
+        outline, and a picture drawn in white only is in the color of the text."""
+        if self.plain or not _light:
+            return image(name, size)
+        if name in WHITE_ART:
+            return stencil(name, size, themed(TEXT))
+        return image(ON_LIGHT.get(name, name), size)
 
     def text_width(self, text, f):
         return _length(f, one_line(text))
+
+    def ink(self, xy, text, f, anchor="la"):
+        x, y = xy
+        stamp = _stamp(f, one_line(text), anchor, math.modf(x)[0], math.modf(y)[0])
+        return (int(x) + stamp[1], int(x) + stamp[1] + stamp[0].width) if stamp else (x, x)
 
     def put(self, xy, text, f, fill=TEXT, anchor="la"):
         """Draw the text exactly as given, at the anchor."""
@@ -171,10 +288,10 @@ class Canvas:
         self.rect((x0, y, x1, y + height), fill=SURFACE_2, radius=3)
         self.rect((x0, y + 2, x0 + 1, y + height - 2), fill=GOLD)
 
-    def pill(self, x, y, text, f, fg, bg, pad=4, height=None):
+    def pill(self, x, y, text, f, fg, bg, pad=4, height=None, radius=None):
         w = int(self.text_width(text, f)) + pad * 2
         h = height or (f.size + 4)
-        self.rect((x, y, x + w, y + h), fill=bg, radius=h // 2)
+        self.rect((x, y, x + w, y + h), fill=bg, radius=h // 2 if radius is None else radius)
         self.put((x + pad, y + h / 2), text, f, fg, "lm")
         return w
 

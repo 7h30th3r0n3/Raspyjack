@@ -121,7 +121,7 @@ int enow_auth(const char *s, size_t n, uint8_t *auth, uint8_t *pairwise)
             return 0;
         }
     }
-    *auth = 0;
+    *auth = 17;
     *pairwise = 12;
     return -1;
 }
