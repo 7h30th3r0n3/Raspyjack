@@ -5,12 +5,14 @@ import socket
 from contextlib import ExitStack
 from functools import partial
 
-from .keys import EvdevInput, Key
+from quartermaster.ui.keys import EvdevInput, Key
 
 
 # BCM numbers. Both HATs have the same joystick and three active-low buttons.
 BUTTONS = {6: "UP", 19: "DOWN", 5: "LEFT", 26: "RIGHT", 13: "ENTER",
            21: "ENTER", 20: "ESC", 16: "TAB"}
+STICK = (6, 19, 5, 26)
+HELD = 0x80
 
 
 class HatDisplay:
@@ -18,6 +20,7 @@ class HatDisplay:
         if profile not in ("st7735-128", "st7789-240"):
             raise ValueError("Unknown Waveshare display profile: %s" % profile)
         self.profile = profile
+        self._last = None
         try:
             import RPi.GPIO as gpio
             from spidev import SpiDev
@@ -55,9 +58,16 @@ class HatDisplay:
             raise OSError("Cannot open %s on SPI0 CE0: %s" % (profile, exc)) from exc
 
     def show(self, img):
+        """Send the frame, unless the panel shows it already."""
         if img.size != (self.width, self.height):
             raise ValueError("Expected a native %dx%d frame" % (self.width, self.height))
-        self.panel.display(img if img.mode == "RGB" else img.convert("RGB"))
+        frame = img if img.mode == "RGB" else img.convert("RGB")
+        data = frame.tobytes()
+        if data == self._last:
+            return
+        self._last = None
+        self.panel.display(frame)
+        self._last = data
 
     def close(self):
         self._resources.close()
@@ -68,7 +78,7 @@ class HatInput:
 
     def __init__(self):
         try:
-            from gpiozero import Button
+            from gpiozero import Button, DigitalInputDevice
 
             with ExitStack() as opened:
                 self.keyboard = EvdevInput()
@@ -79,9 +89,13 @@ class HatInput:
                 self._read.setblocking(False)
                 self._write.setblocking(False)
                 for pin in BUTTONS:
-                    button = Button(pin, pull_up=True, bounce_time=0.04)
+                    if pin in STICK:
+                        button = Button(pin, pull_up=True, bounce_time=0.04, hold_time=0.4, hold_repeat=True)
+                        button.when_held = partial(self._pressed, pin | HELD)
+                    else:
+                        button = DigitalInputDevice(pin, pull_up=True, bounce_time=0.04)
                     opened.callback(button.close)
-                    button.when_pressed = partial(self._pressed, pin)
+                    button.when_activated = partial(self._pressed, pin)
                 self._resources = opened.pop_all()
         except Exception as exc:
             raise OSError("Cannot open the Waveshare joystick and buttons: %s" % exc) from exc
@@ -104,7 +118,7 @@ class HatInput:
         keys = []
         if self._read in ready:
             ready.remove(self._read)
-            keys = [Key(BUTTONS[pin]) for pin in self._read_buttons()]
+            keys = [Key(BUTTONS[pin & ~HELD], repeat=bool(pin & HELD)) for pin in self._read_buttons()]
         if ready:
             keys.extend(self.keyboard.poll(0))
         return keys

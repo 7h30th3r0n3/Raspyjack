@@ -49,10 +49,6 @@ if installed "$other"; then
     echo "The other Quartermaster hardware package ($other) is installed. Keeping it in place." >&2
     exit 1
 fi
-if installed "$package" && [ -x "$launcher" ]; then
-    echo "Quartermaster is installed."
-    exit 0
-fi
 
 # apt reads the finished package as _apt. The directory is searchable after
 # the build and stays writable only by its owner until cleanup.
@@ -64,6 +60,14 @@ deb=$(/usr/bin/python3 -I "$builder" --target "$target" --out "$scratch")
 if [ ! -f "$deb" ] || [ "$(dpkg-deb -f "$deb" Package)" != "$package" ]; then
     echo "The bundled Quartermaster build did not produce the expected package." >&2
     exit 1
+fi
+if installed "$package" && [ -x "$launcher" ]; then
+    current=$(dpkg-query -W -f='${Version}' "$package")
+    bundled=$(dpkg-deb -f "$deb" Version)
+    if dpkg --compare-versions "$current" ge "$bundled"; then
+        echo "Quartermaster $current is already installed."
+        exit 0
+    fi
 fi
 chmod 0755 "$scratch"
 chmod 0644 "$deb"

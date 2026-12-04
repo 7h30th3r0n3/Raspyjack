@@ -2,9 +2,14 @@
 
 from functools import lru_cache
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageChops, ImageDraw
+
+from quartermaster.ui.gfx import image
 
 INK, HOLE = 255, 0
+BISCUIT_LOGO, BISCUIT_WHOLE, BISCUIT_GAIN = "biscuitshop-logo.png", 24, 1.6
+JCMK_LOGO, JCMK_GAIN = "jcmk-logo.png", 1.5
+LOGOS = {"node": ("biscuit", "jcmk")}
 
 
 def _disc(d, cx, cy, r, fill=INK):
@@ -108,19 +113,68 @@ def bolt(d, s):
                (s * 0.84, s * 0.40), (s * 0.54, s * 0.40)], fill=INK)
 
 
+def podium(d, s):
+    for left, top in ((0.06, 0.52), (0.37, 0.10), (0.68, 0.34)):
+        d.rounded_rectangle((round(s * left), round(s * top), round(s * (left + 0.26)) - 1, round(s * 0.94) - 1),
+                            radius=round(s * 0.05), fill=INK)
+
+
 ICONS = {"wifi": wifi, "eye": eye, "folder": folder, "cloud": cloud, "chip": chip, "sliders": sliders, "key": key,
-         "anchor": anchor, "pin": pin, "alert": alert, "record": record, "phone": phone, "bolt": bolt}
+         "anchor": anchor, "pin": pin, "alert": alert, "record": record, "phone": phone, "bolt": bolt,
+         "podium": podium}
+
+
+@lru_cache(maxsize=None)
+def biscuit(size):
+    """The Biscuit Shop logo as an icon, its thin lines drawn stronger so that they stay clear. From BISCUIT_WHOLE
+    pixels up it is the whole logo. Smaller than that the ring of words around it cannot be read, so it is the
+    biscuit in its middle."""
+    shape = image(BISCUIT_LOGO).getchannel("A")
+    if size < BISCUIT_WHOLE:
+        side = shape.width * 8
+        first, last = int(side * 0.26), int(side * 0.74)
+        middle = Image.new("L", (side, side), 0)
+        ImageDraw.Draw(middle).ellipse((first, first, last, last), fill=INK)
+        shape = ImageChops.multiply(shape.resize((side, side), Image.Resampling.LANCZOS), middle)
+        shape = shape.crop((first, first, last, last))
+    return shape.resize((size, size), Image.Resampling.LANCZOS).point(
+        lambda level: min(255, int(level * BISCUIT_GAIN)))
+
+
+@lru_cache(maxsize=None)
+def jcmk(size):
+    """justcallmekoko's mark as an icon, its lines drawn stronger so that they stay clear when small."""
+    return image(JCMK_LOGO).getchannel("A").resize((size, size), Image.Resampling.LANCZOS).point(
+        lambda level: min(255, int(level * JCMK_GAIN)))
 
 
 @lru_cache(maxsize=256)
 def render(name, size, color):
     scale = 4
-    mask = Image.new("L", (size * scale, size * scale), 0)
-    ICONS[name](ImageDraw.Draw(mask), size * scale)
+    if name == "biscuit":
+        mask = biscuit(size)
+    elif name == "jcmk":
+        mask = jcmk(size)
+    else:
+        mask = Image.new("L", (size * scale, size * scale), 0)
+        ICONS[name](ImageDraw.Draw(mask), size * scale)
+        mask = mask.resize((size, size), Image.Resampling.LANCZOS)
     picture = Image.new("RGBA", (size, size), tuple(color) + (0,))
-    picture.putalpha(mask.resize((size, size), Image.Resampling.LANCZOS))
+    picture.putalpha(mask)
     return picture
 
 
+def width(name, size):
+    """How wide draw() makes the icon: a pair of logos is two icons side by side."""
+    parts = len(LOGOS.get(name, (name,)))
+    return parts * size + (parts - 1) * gap(size)
+
+
+def gap(size):
+    return max(1, size // 8)
+
+
 def draw(canvas, name, x, y, size, color):
-    canvas.paste(render(name, int(size), tuple(color)), (x, y))
+    size = int(size)
+    for i, part in enumerate(LOGOS.get(name, (name,))):
+        canvas.paste(render(part, size, canvas.hue(tuple(color))), (x + i * (size + gap(size)), y))

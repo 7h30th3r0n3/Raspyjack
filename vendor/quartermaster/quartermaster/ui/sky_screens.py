@@ -2,10 +2,10 @@
 
 import math
 
-from .. import skyview
-from .gfx import (AMBER, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, LINE, MUTED, RED, SURFACE, TEXT, W, ago,
-                  compass, font)
-from .screens import TOP, WHITE, Details, ListMixin, Screen, empty_state, plural, size_text, when
+from quartermaster.aircraft import skyview
+from quartermaster.ui.gfx import (AMBER, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, LINE, MUTED, RED, SURFACE, TEXT, W,
+                                  ago, compass, font)
+from quartermaster.ui.screens import TOP, WHITE, Details, ListMixin, Screen, empty_state, plural, size_text, when
 
 UNKNOWN = "Unknown"
 STALE_SECONDS = 60.0
@@ -41,7 +41,7 @@ def place(seen, here):
     """(km, bearing) of an aircraft's last position from the user, or (None, None)."""
     if here is None or seen.lat is None:
         return None, None
-    return skyview.kilometres(here, seen.lat, seen.lon), skyview.bearing(here, seen.lat, seen.lon)
+    return skyview.kilometers(here, seen.lat, seen.lon), skyview.bearing(here, seen.lat, seen.lon)
 
 
 def detail_rows(seen, here, now, points):
@@ -141,7 +141,7 @@ def draw_route(c, box, parts, here, face, heading=None):
         c.draw.ellipse((x - 3, y - 3, x + 3, y + 3), fill=GOLD)
         if heading is not None:
             angle = math.radians(heading)
-            c.line((x, y, x + 9 * math.sin(angle), y - 9 * math.cos(angle)), fill=WHITE)
+            c.line((x, y, x + 9 * math.sin(angle), y - 9 * math.cos(angle)), fill=WHITE if c.plain else TEXT)
     return outer
 
 
@@ -169,9 +169,10 @@ class AircraftList(Screen, ListMixin):
         self.viewer = app.sky_open()
 
     def hints(self, app):
-        saving = self.viewer.capture is not None
-        return [("OK", "Details"), ("S", "End capture" if saving else "Save capture"), ("Tab", "Sort"),
-                ("L", "Captures"), ("Esc", "Back")]
+        save = ("S", "End capture" if self.viewer.capture is not None else "Save capture")
+        if self.chosen is None:
+            return [save, ("L", "Captures"), ("Esc", "Back")]
+        return [("OK", "Details"), save, ("Tab", "Sort"), ("L", "Captures"), ("Esc", "Back")]
 
     def rows(self, app):
         """The aircraft in view, with the one chosen kept under the cursor as the list changes order."""
@@ -298,7 +299,7 @@ class AircraftRoute(Screen):
     def recent(self, here):
         """The positions heard, newest first, as (age in seconds, altitude, km from the user or None)."""
         now = self.viewer.mono()
-        return [(now - p[0], p[3], skyview.kilometres(here, p[1], p[2]) if here is not None else None)
+        return [(now - p[0], p[3], skyview.kilometers(here, p[1], p[2]) if here is not None else None)
                 for p in reversed(self.viewer.track(self.code))]
 
     def render(self, c, app):
@@ -313,7 +314,7 @@ class AircraftRoute(Screen):
         if here is not None:
             c.text((x, TOP + 11), "You are the cross. North is up.", font("ui", 8), MUTED, width=W - x - 6)
         else:
-            c.text((x, TOP + 11), "No GPS fix: the track is centred.", font("ui", 8), AMBER, width=W - x - 6)
+            c.text((x, TOP + 11), "No GPS fix: the track is centered.", font("ui", 8), AMBER, width=W - x - 6)
         if not points:
             c.text((x, TOP + 30), "No position heard yet.", font("ui", 9), MUTED, width=W - x - 6)
             return
@@ -344,6 +345,8 @@ class Captures(Screen, ListMixin):
         self.viewer = viewer
 
     def hints(self, app):
+        if not self.entries():
+            return [("Esc", "Back")]
         return [("D", "Delete"), ("F/X", "Move"), ("Esc", "Back")]
 
     def entries(self):

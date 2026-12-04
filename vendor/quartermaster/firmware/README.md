@@ -66,7 +66,7 @@ The hub's side of their protocol is written from the Dual Band Wardriver's MIT-l
 
 - **From Quartermaster.** Quartermaster ships the firmware in `quartermaster/assets/node/` and can install and update a node plugged into the CardputerZero.
 - **From a browser.** The [flasher page](https://valleytechsolutions.github.io/Quartermaster/flasher/) (below) flashes from Chrome or Edge on a computer, or Chrome on Android.
-- **By hand.** With ESP-IDF 5.5.6: `idf.py -B build-esp32c3 -D SDKCONFIG=build-esp32c3/sdkconfig -p PORT flash` in `quartermaster-node/` (or the build folder of another chip), or write the chip's merged image at offset 0 with esptool: `esptool.py --chip esp32c3 write_flash 0x0 quartermaster-node-1.2.0-esp32c3.bin`.
+- **By hand.** With ESP-IDF 5.5.6: `idf.py -B build-esp32c3 -D SDKCONFIG=build-esp32c3/sdkconfig -p PORT flash` in `quartermaster-node/` (or the build folder of another chip), or write the chip's merged image at offset 0 with esptool: `esptool.py --chip esp32c3 write_flash 0x0 quartermaster-node-1.2.1-esp32c3.bin`.
 
 If a board does not enter the download mode by itself, hold BOOT while plugging it in.
 
@@ -76,7 +76,7 @@ The merged image is for a first install: bootloader at 0x2000 on the C5 and at 0
 
 `docs/flasher/` is a page that flashes a node with [ESP Web Tools](https://github.com/esphome/esp-web-tools) 10.5.2, served by GitHub Pages from `/docs` on `main`. Web Serial needs https, which Pages gives. It has two buttons:
 
-- **First install** writes the merged image of the board's chip at 0 and offers to erase the board first. The merged image blanks `nvs` either way, so it always clears the node's name, light and hub.
+- **First install** writes the merged image of the board's chip at 0 and offers to erase the board first. The merged image blanks `nvs` either way, so it always clears the node's light, country and hub. A hub also forgets its wireless nodes. The node's name is kept by Quartermaster, not on the board.
 - **Update, keep settings** writes the app image at `ota_0` and a blank `otadata`, so the board starts the new app, the same as an update from Quartermaster. It cannot check the board's partition table first as Quartermaster does, so it is only for boards that already run Quartermaster Node.
 
 The page, its manifests and copies of the images are made from `quartermaster/assets/node/quartermaster-node.json`. After new images are copied there, run:
