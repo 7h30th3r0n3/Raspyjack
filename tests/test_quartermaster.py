@@ -83,7 +83,8 @@ class QuartermasterTests(unittest.TestCase):
         real_run = subprocess.run
         for path, target, package in ((launcher.CARDPUTER, "cardputer", "quartermaster"),
                                       (launcher.DIY, "pi", "quartermaster-pi")):
-            for version, expected in (("1.3.1", target), ("1.4.19~rc1", target), ("1.4.19", None),
+            for version, expected in (("1.3.1", target), ("1.4.19", target), ("1.4.22", target),
+                                      ("1.4.23~raspyjack1", None), ("1.4.23", None),
                                       ("2.0", None), (None, None)):
                 def run(args, **kwargs):
                     if args[0] == "/usr/bin/dpkg-query":
@@ -92,6 +93,19 @@ class QuartermasterTests(unittest.TestCase):
                     return real_run(args, **kwargs)
                 with self.subTest(target=target, version=version), patch.object(launcher.subprocess, "run", side_effect=run):
                     self.assertEqual(launcher.upgrade_target([path]), expected)
+
+    def test_downstream_build_orders_before_standalone_updates(self):
+        vendor = ROOT / "vendor/quartermaster"
+        build = json.loads((vendor / "app-builder.json").read_text())["version"]
+        with patch.dict(sys.modules), patch.object(sys, "path", [str(vendor), *sys.path]):
+            from quartermaster import __version__
+            from quartermaster.online.updates_check import newer, version_key
+
+            self.assertEqual(__version__, build)
+            order = ["1.4.22", build, "1.4.23~raspyjack2", "1.4.23", "1.4.23-1", "1.4.24"]
+            self.assertTrue(all(newer(right, left) for left, right in zip(order, order[1:])))
+            self.assertFalse(newer(build, build))
+            self.assertIsNone(version_key("1.4.23~raspyjack"))
 
     def test_platform_launchers_keep_home_groups_and_drop_the_root_environment(self):
         user = SimpleNamespace(pw_name="builder", pw_uid=1010, pw_gid=1011, pw_dir="/home/builder",

@@ -39,6 +39,7 @@ BATTERY_SILENCE = 60
 BANNER_GRACE = 1.0
 REPEATING = ("UP", "DOWN", "LEFT", "RIGHT", "PAGEUP", "PAGEDOWN", "BACKSPACE", "DELETE")
 NODES_SECONDS = 1.0
+PLUGS_SECONDS = 1.0
 PORT_WAIT, PORT_STEP = 20.0, 0.1
 FLASH_WAIT = 60.0
 FINISH_WAIT = 30.0
@@ -275,6 +276,8 @@ class App:
         self.update_watch = selfupdate.Watch()
         self.restart_for, self._restart_told = None, False
         self._announced, self._nodes_at = set(), None
+        self._cap_state = None
+        self._plugs, self._plugs_at = None, None
         self.uploader = uploader or uploads.Uploader(root, cfg, active=self.active_log, accounts_path=accounts_path)
         self.uploader.reporter.on_change = lambda: self.call_soon(self.save)
         self.hw = hw or HardwareWatch()
@@ -573,6 +576,56 @@ class App:
     def keys_checked(self):
         self.uploader.kick()
         self.stale()
+
+    def watch_cap(self):
+        """A LoRa cap plugged in while Quartermaster runs is looked for again and announced once it is found."""
+        cap, state = self.cap, self.cap.state
+        if state == sx1262.FOUND and self._cap_state == sx1262.ABSENT and not self.wardriving:
+            self.toast("LoRa cap found. Mesh nodes are logged on a wardrive.", GREEN, 5)
+        self._cap_state = state
+        if state == sx1262.ABSENT and self.cfg.get("lora", "auto") == "auto" and not self.wardriving:
+            cap.look_again()
+
+    def plugged(self):
+        """What is plugged in now that a wardrive uses, by a key that stays the same while it stays plugged in."""
+        found = {}
+        for adapter in getattr(self.hw, "adapters", ()):
+            if adapter.get("external"):
+                name = "%s adapter" % (adapter.get("chipset") or "Wi-Fi")
+                found[("wifi", adapter["interface"])] = (name, "", "")
+        if getattr(self.hw, "sdr", ()):
+            found[("sdr",)] = ("RTL-SDR stick", "", ". Aircraft paused")
+        if getattr(self.gps, "source", "none") not in ("none", "", None):
+            found[("gps",)] = ("GPS", "", ". Rows wait for a fix")
+        if self.cap.found:
+            found[("cap",)] = ("LoRa cap", ". Mesh nodes are logged", ". LoRa paused")
+        return found
+
+    def watch_plugs(self):
+        """During a wardrive, say what was plugged in or pulled out. The wardrive itself follows each of them."""
+        now = time.monotonic()
+        if self._plugs_at is not None and now - self._plugs_at < PLUGS_SECONDS:
+            return
+        self._plugs_at = now
+        try:
+            found = self.plugged()
+        except Exception:
+            faults.note("Watching what is plugged in")
+            return
+        before = self._plugs
+        self._plugs = found
+        if before is None or not self.wardriving:
+            return
+        added = [found[key] for key in found if key not in before]
+        removed = [before[key] for key in before if key not in found]
+        if len(added) + len(removed) > 1:
+            self.toast("%d devices changed. See Hardware." % (len(added) + len(removed)), AMBER, 5)
+        elif added:
+            name, back, _ = added[0]
+            self.toast("%s %s%s." % (name, "found" if name in ("GPS", "LoRa cap") else "plugged in", back), GREEN, 5)
+        elif removed:
+            name, _, gone = removed[0]
+            self.toast("%s %s%s." % (name, "lost" if name == "GPS" else "removed", gone), AMBER, 5)
 
     def watch_nodes(self):
         """Say once per node and session that a node not in the settings was plugged in."""
@@ -1241,6 +1294,8 @@ class App:
         if self._booted:
             self.watch_battery()
             self.watch_nodes()
+            self.watch_cap()
+            self.watch_plugs()
         self._listen()
         for key in self.keyboard.poll(timeout):
             if not self.screen.text_mode:

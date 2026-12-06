@@ -669,6 +669,7 @@ class Receiver:
         self.target = self.journal = self.started = None
         self._journaled = self._failed_at = None
         self._last, self._blind = None, False
+        self._unplugged = False
         self._offset = self._shut = None
         self._stop = threading.Event()
         self._thread = None
@@ -818,6 +819,9 @@ class Receiver:
         """Notice that the decoder ended, that the system's copy went quiet, or that the GPS has a fix for a readsb
         started without one: it is started again with the position, so that its own range check works."""
         proc = self.proc
+        if proc is not None and proc.poll() is None and not self.dongles():
+            self._unplugged = True
+            end(proc, self.kill)
         if proc is not None and proc.poll() is not None:
             said = _tail(self._said) if self._said else ""
             readsb = self.decoder is None
@@ -848,15 +852,16 @@ class Receiver:
             self.feed, self.state = found, SYSTEM
             return
         if not self.dongles():
-            self.state = NO_DONGLE
+            self.state, self._unplugged = NO_DONGLE, True
             return
         rtl_adsb = find_rtl_adsb(self.which)
         readsb = "" if rtl_adsb else find_readsb(self.which)
         if not rtl_adsb and not (readsb and reads_rtlsdr(readsb, self.runner)):
             self.state = NO_TOOLS
             return
-        if self._failed_at is not None and time.monotonic() - self._failed_at < RETRY_SECONDS:
+        if self._failed_at is not None and not self._unplugged and time.monotonic() - self._failed_at < RETRY_SECONDS:
             return
+        self._unplugged = False
         try:
             if rtl_adsb:
                 self._listen(rtl_adsb)

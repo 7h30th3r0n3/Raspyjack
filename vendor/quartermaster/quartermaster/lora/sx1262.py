@@ -33,6 +33,7 @@ COMMANDS = frozenset({0x02, 0x08, 0x0D, 0x11, 0x12, 0x13, 0x14, 0x1D, 0x1E, 0x80
 POLL = 0.02
 BAND_MHZ = (868.0, 923.0)
 DWELL_SECONDS = 30.0
+LOOK_AGAIN_SECONDS = 10.0
 MESHTASTIC_SYNC, MESHCORE_SYNC, LORAWAN_SYNC = 0x2B, 0x12, 0x34
 
 CHECKING, FOUND, ABSENT, MISSING, DENIED, BUSY_ELSEWHERE, OFF = (
@@ -328,6 +329,14 @@ class CapRadio:
         self._command(0x02, b"\xff\xff")
         self._command(0x82, b"\xff\xff\xff")
 
+    def alive(self):
+        """Whether the radio still answers as an SX1262 in LoRa mode. A cap pulled off says nothing sensible."""
+        if self._resources is None:
+            raise RadioError("closed")
+        if self._command(0x11, read=1) != b"\x01":
+            raise RadioError(ABSENT)
+        return True
+
     def receive(self, timeout=0.25, wait=None):
         """One packet as (bytes, rssi dBm, snr dB, crc ok), or None when none came in time. wait() returning True
         ends the wait at once."""
@@ -379,6 +388,8 @@ class Cap:
         self.cardputer = cardputer
         self.state = CHECKING if cardputer else ABSENT
         self._thread = None
+        self._looked = time.monotonic()
+        self._again = threading.Lock()
 
     @property
     def found(self):
@@ -412,7 +423,23 @@ class Cap:
                 radio.close()
             except Exception:
                 pass
+        self._looked = time.monotonic()
         self.state = result
+
+    def look_again(self):
+        """A cap plugged in after the start is found within a few seconds. Only a cap not found is looked for again,
+        and the answer stays Not found until a look says otherwise."""
+        if not self.cardputer or self.state != ABSENT or not self.spi.exists():
+            return False
+        with self._again:
+            if self._thread is not None and self._thread.is_alive():
+                return False
+            if time.monotonic() - self._looked < LOOK_AGAIN_SECONDS:
+                return False
+            self._looked = time.monotonic()
+            self._thread = threading.Thread(target=self.look, daemon=True, name="lora-cap")
+            self._thread.start()
+        return True
 
     def wait(self, seconds):
         if self._thread is not None:

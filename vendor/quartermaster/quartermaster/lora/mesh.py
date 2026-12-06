@@ -37,6 +37,8 @@ from quartermaster.system import faults
 
 JOURNAL_SECONDS = 30.0
 RETRY_SECONDS = 30.0
+REPLUG_SECONDS = 5.0
+ALIVE_SECONDS = 2.0
 RETIME_SECONDS = 2.0
 MAX_NODES = 20000
 WDGWARS_BATCH = 1000
@@ -56,9 +58,10 @@ _NAME = re.compile(r"quartermaster_\d{8}-\d{6}(-\d+)?\.mesh\.json\.gz")
 _ID = {"meshtastic": re.compile(r"[0-9a-f]{8}"), "meshcore": re.compile(r"[0-9a-f]{16}")}
 _KEY = re.compile(r"[0-9a-f]{64}")
 
-STARTING, LISTENING, NO_BAND, FAILED = "starting", "listening", "no_band", "failed"
+STARTING, LISTENING, NO_BAND, FAILED, REMOVED = "starting", "listening", "no_band", "failed", "removed"
 WORDS = dict(sx1262.WORDS, **{STARTING: "Starting", LISTENING: "Listening", NO_BAND: "No LoRa band for this country",
-                              FAILED: "It stopped. Trying again soon."})
+                              FAILED: "It stopped. Trying again soon.",
+                              REMOVED: "Removed. Listens again once it is back."})
 
 
 def is_mesh(path):
@@ -469,6 +472,7 @@ class Listener:
         self.gate = gate or (lambda: True)
         self.mesh = Mesh()
         self.lorawan_sink = None
+        self.presence = None
         self.operators = lorawan.Operators()
         self._replan = None
         self.state = STARTING if self.plan else NO_BAND
@@ -481,6 +485,7 @@ class Listener:
         self._journaled = self._failed_at = None
         self._offset = None
         self._opened = False
+        self._checked = 0.0
         self._stop = threading.Event()
         self._thread = None
         self._lock = threading.Lock()
@@ -615,15 +620,23 @@ class Listener:
             self._stop.wait(1.0)
             return
         if self.radio is None:
-            if self._failed_at is not None and time.monotonic() - self._failed_at < self.retry:
-                self._stop.wait(1.0)
+            wait = min(self.retry, REPLUG_SECONDS) if self.state == REMOVED else self.retry
+            if self._failed_at is not None and time.monotonic() - self._failed_at < wait:
+                self._stop.wait(min(1.0, wait))
                 return
             radio = self.radio_factory()
             self.radio = radio
             radio.open(self.plan[0])
+            back = self.state == REMOVED
             self._opened = True
             self.index, self._deadline = 0, time.monotonic() + self.dwell
             self.state, self.reason = LISTENING, ""
+            self._checked = time.monotonic()
+            if back:
+                self._tell(True)
+        if time.monotonic() - self._checked >= ALIVE_SECONDS:
+            self._checked = time.monotonic()
+            getattr(self.radio, "alive", lambda: True)()
         heard = self.radio.receive(0.25, self._stop.wait)
         if heard is not None:
             self._heard(*heard)
@@ -675,10 +688,23 @@ class Listener:
                     faults.note("Saving the mesh journal")
 
     def _fail(self, reason):
+        """A cap that answered before and now does not was pulled off: the listener waits for it to come back."""
         self._close()
-        found = reason == sx1262.ABSENT and self._opened
-        self.state, self.reason = FAILED, reason if reason in WORDS and not found else ""
         self._failed_at = time.monotonic()
+        if reason == sx1262.ABSENT and self._opened:
+            if self.state != REMOVED:
+                self.state, self.reason = REMOVED, ""
+                self._tell(False)
+            return
+        self.state, self.reason = FAILED, reason if reason in WORDS else ""
+
+    def _tell(self, present):
+        presence = self.presence
+        if presence is not None:
+            try:
+                presence(present)
+            except Exception:
+                faults.note("LoRa cap presence")
 
     def _close(self):
         radio, self.radio = self.radio, None

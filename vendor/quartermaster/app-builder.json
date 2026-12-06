@@ -1,6 +1,6 @@
 {
   "package_name": "quartermaster",
-  "version": "1.4.19",
+  "version": "1.4.23~raspyjack1",
   "app_name": "Quartermaster",
   "bin_name": "quartermaster",
   "description": "Wi-Fi, Bluetooth, aircraft and LoRa mesh wardriver with WiGLE logs, uploads and Recon",

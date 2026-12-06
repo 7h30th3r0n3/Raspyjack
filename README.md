@@ -228,7 +228,7 @@ Open **Payload → reconnaissance → Quartermaster** to use the full Quartermas
 ![Quartermaster menu on the 128-pixel Waveshare HAT](vendor/quartermaster/docs/screens/diy/128/menu.png)
 ![Quartermaster wardriving screen on the 240-pixel Waveshare HAT](vendor/quartermaster/docs/screens/diy/240/wardrive.png)
 
-On first launch, choose **Yes** to install Quartermaster if prompted. RaspyJack builds the matching Debian package from the included 1.4.19 source. APT may need network access to fetch dependencies from the configured Raspberry Pi OS or CardputerZero repositories. Setup grants regular local users the package's hardware and radio groups and enables its radio-helper socket. RaspyJack continues to start normally at boot. RaspyJack offers an update when an older Quartermaster Debian package is installed. Declining opens the installed version. Current and newer installations open directly. If another Quartermaster session owns the screen, quit it first.
+On first launch, choose **Yes** to install Quartermaster if prompted. RaspyJack builds the matching Debian package from the included RaspyJack edition, `1.4.23~raspyjack1`. This edition picks up the 1.4.23 accessory hot-plug fixes and notifications on all three displays. Recon keeps the existing signal finder. An installed standalone 1.4.23 also opens directly. APT may need network access to fetch dependencies from the configured Raspberry Pi OS or CardputerZero repositories. Setup grants regular local users the package's hardware and radio groups and enables its radio-helper socket. RaspyJack continues to start normally at boot. RaspyJack offers an update when an older Quartermaster Debian package is installed. Declining opens the installed version. Current and newer installations open directly. If another Quartermaster session owns the screen, quit it first.
 
 On a Waveshare HAT, use the joystick to move, K1 to select, K2 to go back and K3 for actions. From the Quartermaster home screen press **K2** or **Esc** and confirm **Quit** to return the screen and buttons to RaspyJack. The app keeps its settings, credentials and logs under the device owner's account. Recordings are in `~/quartermaster/logs/`.
 
@@ -239,7 +239,7 @@ When launched with sudo, RaspyJack uses the invoking user's account. A service i
 Environment=RJ_QUARTERMASTER_USER=your-login
 ```
 
-The bundled source includes the package builder, node firmware and license notices. [Source and rebuild instructions](vendor/quartermaster/PROVENANCE.md) · [Quartermaster DIY hardware and controls](https://github.com/valleytechsolutions/Quartermaster/blob/pi-v1.4.19/docs/diy.md)
+The bundled source includes the package builder, node firmware and license notices. [Source and rebuild instructions](vendor/quartermaster/PROVENANCE.md) · [Quartermaster DIY hardware and controls](https://github.com/valleytechsolutions/Quartermaster/blob/pi-v1.4.23/docs/diy.md)
 
 ---
 
