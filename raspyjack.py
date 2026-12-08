@@ -4165,6 +4165,12 @@ def launch_quartermaster():
             Dialog_info("Installing\nQuartermaster…", wait=False)
             Quartermaster.install(setup.target, default.payload_log)
             command, options = Quartermaster.prepare(display, framebuffer)
+        else:
+            update = Quartermaster.upgrade_target(command)
+            if update and YNDialog("Update", b="Quartermaster?"):
+                Dialog_info("Updating\nQuartermaster…", wait=False)
+                Quartermaster.install(update, default.payload_log)
+                command, options = Quartermaster.prepare(display, framebuffer)
     except Quartermaster.LaunchError as exc:
         Dialog(str(exc))
         return

@@ -1,0 +1,239 @@
+"""Settings and the ignore list."""
+
+import time
+
+from quartermaster import __version__
+from quartermaster.alerts import recon
+from quartermaster.online import accounts
+from quartermaster.system import config, hardware
+from quartermaster.ui.gfx import (AMBER, CONTENT_BOTTOM, FAINT, GOLD, LINE, MUTED, TEXT, W, font)
+from quartermaster.ui.screens.about import About, Updates
+from quartermaster.ui.screens.base import TOP, ListMixin, Screen, empty_state, plural
+from quartermaster.ui.screens.dialogs import Picker, TextInput
+from quartermaster.ui.screens.uploads import Keys
+
+
+def supported_alerts(app, names):
+    return [name for name in names if name != "lorawan"] if app.square else names
+
+
+class Settings(Screen, ListMixin):
+    title = "SETTINGS"
+    VISIBLE = 7
+    WHILE_SCANNING = {key for section, entries in config.SECTIONS
+                      if section in ("SCANNING", "DEEP SCAN", "LOGGING", "GPS")
+                      for key, _, _, _ in entries} - {"ignore"}
+    WHILE_RECON = {key for section, entries in config.SECTIONS if section == "DEEP SCAN" for key, _, _, _ in entries}
+    HELPER_EVERY = 5.0
+    PI_HELP = {"gps_source": "Auto finds a USB receiver or uses gpsd.",
+               "country": "Nodes use the Wi-Fi channels allowed in this country.",
+               "check_updates": "Checks GitHub for a newer DIY package.",
+               "auto_upload": "Automatic sends finished logs whenever the Pi is online.",
+               "alert_place": "Where alerts appear. K3 opens the alert controls.",
+               "power_guard": "Starts USB radios one by one and eases extra ones when power runs short, so the GPS "
+                              "keeps going.",
+               "adsb": "Auto listens when an RTL-SDR stick is plugged in. Aircraft go to WDGWars and Wardrift only.",
+               "deep_scan": "A spare USB adapter listens for Flock probes, deauth floods, evil twins and every "
+                            "network.",
+               "deep_scan_all": "With 2 or more USB adapters that can listen, every spare one does. One per band "
+                                "keeps scanning.",
+               "direct_scan": "USB adapters scan through the radio helper, not NetworkManager: fresher results.",
+               "radio_tuning": "Power save off and full legal transmit power on USB adapters, put back after.",
+               "drive_alerts": "Warns you about the devices you pick while you wardrive.",
+               "drive_alert_again": "When a moving device may alert again. Fixed cameras alert once."}
+
+    def __init__(self, diy=False):
+        self.index, self.top = 1, 0
+        self._helper = None
+        self.items = []
+        for section, entries in config.SECTIONS:
+            self.items.append((None, section, None, ""))
+            if not diy:
+                self.items.extend(entries)
+                continue
+            for key, label, choices, help_line in entries:
+                if key in ("lora", "gps_power"):
+                    continue
+                if key == "gps_source":
+                    choices = [(value, name) for value, name in choices if value != "/dev/ttyS0"]
+                self.items.append((key, label, choices, self.PI_HELP.get(key, help_line)))
+
+    def hints(self, app):
+        if self.items[self.index][2] is None:
+            return [("OK", "Open"), ("F/X", "Move"), ("Esc", "Back")]
+        return [("OK", "Change"), ("Z/C", "Step"), ("F/X", "Move"), ("Esc", "Back")]
+
+    @staticmethod
+    def value(app, key):
+        if key == "ignore":
+            return plural(len(app.cfg.get("ignore", ())), "name")
+        if key == "recon_categories":
+            return "%d of %d" % (len(app.cfg.get(key, ())), len(recon.CATEGORIES))
+        if key == "drive_alert_types":
+            from quartermaster.alerts.drive_watch import TYPES
+            names = supported_alerts(app, TYPES)
+            return "%d of %d" % (sum(name in app.cfg.get(key, ()) for name in names), len(names))
+        if key == "gps_source" and app.square and app.cfg.get(key) == "/dev/ttyS0":
+            return "/dev/ttyS0"
+        if key == "drive_alert_skip":
+            return plural(len(app.cfg.get(key, ())), "device")
+        if key == "drive_watch":
+            count = len(app.cfg.get(key, ()))
+            return "%d %s" % (count, "entry" if count == 1 else "entries")
+        if key == "check_updates":
+            return "v" + __version__
+        if key == "keys":
+            return "%d of 3 set" % len(accounts.ready(app.accounts()))
+        if key == "about":
+            return ""
+        return config.shown(key, app.cfg.get(key))
+
+    def helper_words(self, app, key):
+        """What the radio helper's state means for a Deep scan setting, when it is not ready; "" otherwise."""
+        if key not in config.HELPER_SETTINGS or not app.cfg.get(key):
+            return ""
+        now = time.monotonic()
+        if self._helper is None or now - self._helper[0] >= self.HELPER_EVERY:
+            from quartermaster.radio import helper_client
+            self._helper = (now,) + helper_client.state(app.cfg, diy=bool(app.square))
+        state, words = self._helper[1], self._helper[2]
+        return "" if state in ("ready", "off") else words
+
+    def skip_headers(self, direction):
+        for _ in range(len(self.items)):
+            if self.items[self.index][0] is not None:
+                return
+            self.index = (self.index + direction) % len(self.items)
+
+    def locked(self, app, key):
+        """The mode that holds this setting until it stops, or ""."""
+        if app.wardriving and key in self.WHILE_SCANNING:
+            return "the wardrive"
+        return "Recon" if app.recon_running and key in self.WHILE_RECON else ""
+
+    def render(self, c, app):
+        self.skip_headers(1)
+        self.clamp(len(self.items), self.VISIBLE)
+        for row, (key, label, choices, _) in enumerate(self.items[self.top:self.top + self.VISIBLE]):
+            y = TOP + row * 15
+            if key is None:
+                c.text((11, y + 3), label, font("bold", 7), GOLD)
+                c.line((16 + c.text_width(label, font("bold", 7)), y + 7, W - 12, y + 7), fill=LINE)
+                continue
+            selected = self.top + row == self.index
+            if selected:
+                c.select(y - 1, 14)
+            c.text((11, y), label, font("ui", 10), FAINT if self.locked(app, key) else TEXT)
+            c.text_right(W - 22, y + 1, self.value(app, key), font("mono", 9), GOLD if selected else MUTED)
+            c.text((W - 18, y - 1), "›", font("bold", 11), FAINT)
+        self.scrollbar(c, len(self.items), self.VISIBLE, y1=TOP + self.VISIBLE * 15 - 2)
+        key, _, _, help_text = self.items[self.index]
+        helper = self.helper_words(app, key)
+        if self.locked(app, key):
+            help_text, color = "Stop %s to change this setting." % self.locked(app, key), AMBER
+        elif helper:
+            help_text, color = "Helper: " + helper, AMBER
+        else:
+            color = MUTED
+        for i, line in enumerate(c.wrap(help_text, W - 20, font("ui", 9))[:2]):
+            c.text((10, TOP + self.VISIBLE * 15 + 3 + i * 11), line, font("ui", 9), color)
+
+    def handle(self, key, app):
+        if self.move(key, len(self.items), self.VISIBLE):
+            self.skip_headers(-1 if key.name == "UP" else 1)
+            self.clamp(len(self.items), self.VISIBLE)
+            return True
+        name, label, choices, _ = self.items[self.index]
+        if key.name not in ("ENTER", "LEFT", "RIGHT", "SPACE"):
+            return super().handle(key, app)
+        if key.repeat:
+            return True
+        if name == "ignore":
+            app.push(IgnoreList())
+        elif name == "recon_categories":
+            from quartermaster.ui.recon_screens import Categories
+            app.push(Categories())
+        elif name == "drive_alert_types":
+            from quartermaster.ui.recon_screens import AlertTypes
+            app.push(AlertTypes())
+        elif name == "drive_watch":
+            from quartermaster.ui.recon_screens import MyAlerts
+            app.push(MyAlerts())
+        elif name == "drive_alert_skip":
+            from quartermaster.ui.recon_screens import SkipList
+            app.push(SkipList())
+        elif name == "check_updates":
+            app.push(Updates())
+            app.check_updates()
+        elif name == "keys":
+            app.push(Keys())
+        elif name == "about":
+            app.push(About())
+        elif name == "deep_scan_adapter" and not self.locked(app, name):
+            choices = [("auto", "Auto", "Picks a spare adapter")]
+            for adapter in hardware.wifi_adapters():
+                if adapter.get("external"):
+                    choices.append((adapter["interface"], adapter["interface"], adapter.get("label", "")))
+            app.push(Picker(label, choices, app.cfg.get(name), lambda value: app.change(name, value)))
+        elif self.locked(app, name):
+            app.toast("Stop %s to change this" % self.locked(app, name), AMBER)
+        elif key == "ENTER" and len(choices) > 2:
+            app.push(Picker(label, [(value, text, "") for value, text in choices], app.cfg.get(name),
+                            lambda value: app.change(name, value)))
+        else:
+            values = [value for value, _ in choices]
+            index = values.index(app.cfg[name]) if app.cfg.get(name) in values else 0
+            app.change(name, values[(index + (-1 if key == "LEFT" else 1)) % len(values)])
+        return True
+
+
+class IgnoreList(Screen, ListMixin):
+    title = "IGNORED NETWORKS"
+    VISIBLE = 7
+
+    def __init__(self):
+        self.index = self.top = 0
+
+    def hints(self, app):
+        if not app.cfg.get("ignore", []):
+            return [("A", "Add"), ("Esc", "Back")]
+        return [("A", "Add"), ("D", "Remove"), ("Esc", "Back")]
+
+    def render(self, c, app):
+        entries = app.cfg.get("ignore", [])
+        if not entries:
+            empty_state(c, "wifi", "Nothing is ignored",
+                        "To add a Wi-Fi name or MAC address, such as your home network or phone hotspot, press K3 "
+                        "and choose Add. It still shows on screen but is never logged or uploaded." if app.square else
+                        "Press A to add a Wi-Fi name or MAC address, such as your home network or phone hotspot. "
+                        "It still shows on screen but is never logged or uploaded.")
+            return
+        self.clamp(len(entries), self.VISIBLE)
+        for row, entry in enumerate(entries[self.top:self.top + self.VISIBLE]):
+            y = TOP + row * 16
+            if self.top + row == self.index:
+                c.select(y, 15)
+            c.text((11, y + 2), entry, font("ui", 10), TEXT, width=W - 110)
+            c.text_right(W - 14, y + 3, "address" if config.is_mac(entry) else "name", font("mono", 9), MUTED)
+        self.scrollbar(c, len(entries), self.VISIBLE)
+        c.text((10, CONTENT_BOTTOM - 13), "Never logged or uploaded. Paste a long list from the phone setup page.",
+               font("ui", 8), FAINT, width=W - 20)
+
+    def handle(self, key, app):
+        entries = list(app.cfg.get("ignore", []))
+        self.clamp(len(entries), self.VISIBLE)
+        if self.move(key, len(entries), self.VISIBLE):
+            return True
+        if key == "A":
+            if len(entries) >= config.MAX_IGNORED:
+                app.toast("The list is full (%d entries)" % config.MAX_IGNORED, AMBER)
+            else:
+                app.push(TextInput("Wi-Fi name or MAC address", lambda value: app.ignore(value),
+                                   hint="Exactly as it is shown, capitals included.", limit=64))
+        elif key == "D" and entries:
+            entry = entries[self.index]
+            app.confirm("Stop ignoring it?", "%s will be logged again." % entry, "Remove",
+                        lambda: app.change("ignore", [item for item in entries if item != entry]))
+        else:
+            return super().handle(key, app)
+        return True

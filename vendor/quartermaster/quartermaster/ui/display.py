@@ -7,17 +7,20 @@ import struct
 
 FBIOGET_VSCREENINFO = 0x4600
 FBIOGET_FSCREENINFO = 0x4602
+_HIGH_RED = [v & 0xF8 for v in range(256)]
+_HIGH_GREEN = [v >> 5 for v in range(256)]
+_LOW_GREEN = [v << 3 & 0xE0 for v in range(256)]
+_LOW_BLUE = [v >> 3 for v in range(256)]
 
 
 def to_rgb565(img):
-    try:
-        import numpy as np
-        a = np.asarray(img.convert("RGB"), dtype=np.uint16)
-        value = ((a[..., 0] >> 3) << 11) | ((a[..., 1] >> 2) << 5) | (a[..., 2] >> 3)
-        return value.astype("<u2").tobytes()
-    except ImportError:
-        # Pillow's packer is fast enough when numpy is missing.
-        return img.convert("RGB").tobytes("raw", "BGR;16")
+    """The picture as the screen takes it, made with Pillow alone. It never touches numpy, which the alert tones
+    load on their own thread: a frame drawn while that import is still running would fail."""
+    from PIL import Image, ImageChops
+    r, g, b = img.convert("RGB").split()
+    high = ImageChops.add(r.point(_HIGH_RED), g.point(_HIGH_GREEN))
+    low = ImageChops.add(g.point(_LOW_GREEN), b.point(_LOW_BLUE))
+    return Image.merge("LA", (low, high)).tobytes()
 
 
 class FramebufferDisplay:

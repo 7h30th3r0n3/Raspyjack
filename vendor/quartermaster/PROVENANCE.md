@@ -1,17 +1,15 @@
-# Quartermaster 1.3.1
+# Quartermaster source and rebuild instructions
 
-RaspyJack includes the Quartermaster application developed by Valleytech Custom Solutions (Your Pal Kal). The CardputerZero and DIY Raspberry Pi 1.3.1 release tags point to commit `0b889eac3449cea41da6c3ad2147f5e328ad4c1d`. The integration runs the application under the handheld's login account. [Quartermaster source](https://github.com/valleytechsolutions/Quartermaster/tree/0b889eac3449cea41da6c3ad2147f5e328ad4c1d) · [DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.3.1) · [CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.3.1)
+RaspyJack builds Debian package version `1.4.23~raspyjack1` for CardputerZero and DIY Raspberry Pi. This downstream edition uses the existing 1.4.19 source with the accessory fixes from upstream 1.4.23. Debian upgrades an older bundle to this version and gives the official 1.4.23 release precedence. The application uses the same version string on its About screen.
 
-## Package contents
+| Source | Commit |
+| --- | --- |
+| Original 1.4.19 bundle | [a84d6cb](https://github.com/valleytechsolutions/Quartermaster/tree/a84d6cb2bba707da87be3a82ea63cd022d430a65) |
+| 1.4.23 hardware and UI changes | [e41a9bb](https://github.com/valleytechsolutions/Quartermaster/tree/e41a9bb949a4631094a962efc9bcefc09d0f7219) |
 
-The 148 upstream files occupy 8,450,304 bytes before compression. They include the complete `quartermaster/` runtime, `firmware/` for the external nodes, the application manifest, both targets' Debian build inputs, and the DIY guide and pictures installed by the Pi package. Each of these files matches its Git blob at the pinned commit. The source tree and installed packages have the following relationship.
+The aircraft receiver, LoRa mesh listener, cap driver and wardrive engine match their upstream 1.4.23 Git blobs. The application loop includes the upstream cap checks and accessory notifications. The DIY guide and its two About screenshots come from the same commit and describe the standalone distribution. Both targets keep their existing Recon signal finder. The new standalone Fox hunt mode is omitted from this edition.
 
-| Target | Released package | Runtime files | Release package SHA-256 |
-| --- | --- | ---: | --- |
-| DIY Raspberry Pi | `quartermaster-pi_1.3.1_all.deb` | 71 | `6e907faffe8897bb8a2859d27dd991482fb5495bbc7c63afc596bd058f6f9389` |
-| CardputerZero | `quartermaster_1.3.1_all.deb` | 69 | `c4ca5e8089a27bc808c8a60a926ede5de407622383e340e3c592ec6da9a0bd16` |
-
-Every application file in the published packages matches the corresponding source-tree file byte for byte. The upstream CardputerZero packaging omits the two Waveshare display modules. Release hashes identify the published archives. A local build can have different Debian archive timestamps.
+The package manifest, runtime version, update comparison and DIY guide link generation account for the downstream version. Node firmware and third-party notices retain their original versions and credits. The packages produced here have downstream contents and hashes. [Official CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.4.23) · [Official DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.4.23)
 
 To build either package on Debian, run the following from the RaspyJack repository. Each command prints the path to its output.
 
@@ -22,9 +20,9 @@ bash scripts/install_quartermaster.sh --target cardputer --build-only /tmp/quart
 
 ## Licenses and credits
 
-Quartermaster 1.3.1 uses GPL-3.0-only. The upstream package builder records its copyright and includes the project's GPL text and node firmware notices in each Debian package. The font licenses ship beside their fonts. The upstream project's original credits are included here. [GPL text](LICENSE) · [Upstream credits](UPSTREAM-CREDITS.md) · [Font notices](quartermaster/assets/fonts) · [Firmware notices](quartermaster/assets/node-firmware-notices.txt)
+Quartermaster uses GPL-3.0-only. The upstream package builder records its copyright and includes the project's GPL text and node firmware notices in each Debian package. The font licenses ship beside their fonts. The upstream project's original credits are included here. [GPL text](LICENSE) · [Upstream credits](UPSTREAM-CREDITS.md) · [Font notices](quartermaster/assets/fonts) · [Firmware notices](quartermaster/assets/node-firmware-notices.txt)
 
-Quartermaster Node 1.2.0 images for the ESP32-C3, C5, C6 and S3 ship with their source and build instructions. The node manifest holds the expected sizes, full-image SHA-256 values and application-slice hashes. The upstream notices identify the node license and its ESP-IDF 5.5.6 components. [Node source and build guide](firmware/README.md) · [Image manifest](quartermaster/assets/node/quartermaster-node.json) · [Node release commit](https://github.com/valleytechsolutions/Quartermaster/commit/7dd38089b1ccd3f2e564245995d0a5d4e99b109a)
+Quartermaster Node 1.2.1 images for the ESP32-C3, C5, C6 and S3 ship with their source and build instructions. The node manifest holds the expected sizes, full-image SHA-256 values and application-slice hashes. The upstream notices identify the node license and its ESP-IDF 5.5.6 components. [Node source and build guide](firmware/README.md) · [Image manifest](quartermaster/assets/node/quartermaster-node.json)
 
 The `notices/` directory retains MIT notices for work credited in the source, and the historical Quartermaster MIT notice. The following links identify the copies.
 

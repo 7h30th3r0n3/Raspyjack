@@ -1198,7 +1198,15 @@ static void test_enow_records(void)
     enow_wifi_line(out, sizeof(out), 1, 0, &r);
     CHECK(strstr(out, ",37,6135,6,") != NULL);
     t = "A4:2B:B0:11:22:36,Odd,[NEW],1,-50,W";
-    CHECK(enow_record(t, strlen(t), &r) == ENOW_REC_WIFI && r.wifi.auth == 0 && r.wifi.pairwise == 12);
+    CHECK(enow_record(t, strlen(t), &r) == ENOW_REC_WIFI && r.wifi.auth == 17 && r.wifi.pairwise == 12);
+    t = "A4:2B:B0:11:22:36,Owe,[UNDEFINED],1,-50,W";
+    CHECK(enow_record(t, strlen(t), &r) == ENOW_REC_WIFI && r.wifi.auth == 17 && r.wifi.pairwise == 12);
+    t = "A4:2B:B0:11:22:36,Owe,UNKNOWN,1,-50,W";
+    CHECK(enow_record(t, strlen(t), &r) == ENOW_REC_WIFI && r.wifi.auth == 17 && r.wifi.pairwise == 12);
+    t = "A4:2B:B0:11:22:36,Free,OPEN,1,-50,W";
+    CHECK(enow_record(t, strlen(t), &r) == ENOW_REC_WIFI && r.wifi.auth == 0 && r.wifi.pairwise == 0);
+    t = "A4:2B:B0:11:22:36,Free,[OPEN],1,-50,W";
+    CHECK(enow_record(t, strlen(t), &r) == ENOW_REC_WIFI && r.wifi.auth == 0 && r.wifi.pairwise == 0);
     t = "A4:2B:B0:11:22:37,Ssid,with,comma,[OPEN],1,-50,W";
     CHECK(enow_record(t, strlen(t), &r) < 0);
 

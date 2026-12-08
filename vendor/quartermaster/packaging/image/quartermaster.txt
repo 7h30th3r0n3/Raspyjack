@@ -1,0 +1,8 @@
+# Quartermaster display setting. Which Waveshare HAT is on this Pi?
+#
+#   1.44 inch HAT (128x128):  st7735-128
+#   1.3 inch HAT (240x240):   st7789-240
+#
+# Put the name of your HAT after display= on the last line.
+# Then save this file and put the card back in the Pi.
+display=@HAT@

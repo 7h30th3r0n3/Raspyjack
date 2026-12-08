@@ -1,8 +1,10 @@
-"""Settings > Biscuit node: run as a Biscuit or Biscuit Pro's 6 GHz node, added from a node search on the Biscuit."""
+"""Biscuit node, under Node in the menu: run as the 6 GHz node of a Biscuit, Biscuit Pro or Biscuit Ultra, added from
+a node search on the Biscuit."""
 
-from .. import biscuit
-from .gfx import AMBER, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, MUTED, RED, SURFACE, TEXT, W, clock, font, image
-from .screens import TOP, Screen
+from quartermaster.nodes import biscuit
+from quartermaster.ui.gfx import (AMBER, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, MUTED, RED, SURFACE, TEXT, W, clock,
+                                  font)
+from quartermaster.ui.screens import TOP, Screen
 
 WORDS = {
     biscuit.STARTING: ("Starting", "Putting the 6 GHz adapter in node mode.", GOLD),
@@ -17,19 +19,30 @@ WORDS = {
     biscuit.OFF: ("Off", "", MUTED),
 }
 LOGO = "biscuitshop-logo.png"
-BUSY = "Stop the wardrive and Recon first: node mode scans 6 GHz and nothing else."
-HELP = ("Set your Biscuit or Biscuit Pro to Extended node mode and press OK here. Then search for nodes in the "
-        "Biscuit manager app and add this one. It shows on the Biscuit as a Pager and scans 6 GHz only, with a 6 GHz "
-        "USB adapter.")
+BUSY = "Stop %s first: node mode scans 6 GHz only."
+OTHER = "Stop the %s node first: one node mode at a time."
+HELP = ("Set your Biscuit, Biscuit Pro or Biscuit Ultra to Extended node mode and press OK here. Then search for "
+        "nodes in the Biscuit manager app and add this one. It shows on the Biscuit as a Pager and scans 6 GHz only, "
+        "with a 6 GHz USB adapter.")
+NAMES = ("pager", "quartermaster")
+RUNNING = "Stop the node to change its name."
 
 
-def summary(app):
-    """The word Settings shows for node mode, and its colour."""
-    link = app.biscuit
+def summary(app, link=None, words=WORDS):
+    """The word the Node menu shows for a node mode, and its color."""
+    link = app.biscuit if link is None else link
     if link.running:
-        word, _, color = WORDS.get(link.state, WORDS[biscuit.FAILED])
+        word, _, color = words.get(link.state, words[biscuit.FAILED])
         return word, color
     return ("Stopped", AMBER) if link.state == biscuit.FAILED else ("Off", MUTED)
+
+
+def reports_as(app):
+    """What the node tells the Biscuit it is: what the helper sends while it runs, and what the setting asks for
+    before that."""
+    if app.biscuit.running:
+        return app.biscuit.firmware
+    return biscuit.FIRMWARE + (biscuit.TAG if app.cfg.get("biscuit_name") == "quartermaster" else "")
 
 
 class BiscuitNode(Screen):
@@ -37,14 +50,19 @@ class BiscuitNode(Screen):
     refresh = 0.5
 
     def hints(self, app):
-        return [("OK", "Stop node"), ("Esc", "Back")] if app.biscuit.running else [("OK", "Start node"),
-                                                                                  ("Esc", "Back")]
+        if app.biscuit.running:
+            return [("OK", "Stop node"), ("Esc", "Back")]
+        return [("OK", "Start node"), ("N", "Name"), ("Esc", "Back")]
 
     def ready(self, app):
         link = app.biscuit
         link.device, link.diy = ("pi" if app.square else "cardputer"), bool(app.square)
+        link.tag = app.cfg.get("biscuit_name") == "quartermaster"
+        if app.jcmk.running:
+            app.toast(OTHER % "JCMK", AMBER, 4)
+            return False
         if app.wardriving or app.recon_running:
-            app.toast(BUSY, AMBER, 4)
+            app.toast(BUSY % ("the wardrive" if app.wardriving else "Recon"), AMBER, 4)
             return False
         return True
 
@@ -55,6 +73,13 @@ class BiscuitNode(Screen):
                 link.stop()
             elif self.ready(app):
                 link.start()
+            return True
+        if key == "N" and not key.repeat:
+            if link.running:
+                app.toast(RUNNING, AMBER, 4)
+            else:
+                app.change("biscuit_name", NAMES[app.cfg.get("biscuit_name") != "quartermaster"])
+                app.toast("Reports as " + reports_as(app), seconds=4)
             return True
         return super().handle(key, app)
 
@@ -74,37 +99,62 @@ class BiscuitNode(Screen):
             self.render_off(c, app, s)
 
     def square(self, ui, c, app):
-        """The layout for a square HAT: one column, the words wrapped to the screen."""
+        """The layout for a square HAT: one column, the words wrapped to the screen. What does not fit whole is
+        left out, so that no sentence stops halfway. While the node waits for the Biscuit, what to do comes before
+        the counts."""
         link = app.biscuit
         s = link.status()
         y = ui.top + 3
         side = max(16, ui.bold.size + 6)
-        c.paste(image(LOGO, (side, side)), (ui.size - side - 3, y - 1))
+        c.paste(c.art(LOGO, (side, side)), (ui.size - side - 3, y - 1))
+
+        def whole(text, y, color, gap=2, face=ui.small):
+            lines = c.wrap(text, ui.size - 10, face)
+            if y + gap + len(lines) * (face.size + 3) > ui.bottom:
+                return y
+            return ui.paragraph(c, text, y + gap, color, face=face)
+
         if link.running:
             word, detail, color = WORDS.get(s["state"], WORDS[biscuit.FAILED])
+            scanning = s["state"] == biscuit.SCANNING
             y = ui.paragraph(c, word, y, color, face=ui.bold)
-            for label, key in (("6 GHz heard", "heard"), ("Sent", "sent"), ("Waiting", "queued")):
-                y = ui.paragraph(c, "%s  %s" % (label, format(s.get(key) or 0, ",")), y + 1, TEXT)
+            if link.name:
+                y = whole(link.name, y, TEXT, 0)
+            if not scanning:
+                y = whole(detail, y, MUTED)
+            counts = [(label, s.get(key) or 0) for label, key in (("6 GHz heard", "heard"), ("Sent", "sent"),
+                                                                  ("Waiting", "queued"))]
+            if (scanning or any(count for _, count in counts)) and \
+                    y + len(counts) * (ui.body.size + 4) <= ui.bottom:
+                for label, count in counts:
+                    y = ui.paragraph(c, "%s  %s" % (label, format(count, ",")), y + 1, TEXT)
             if s.get("channel"):
-                y = ui.paragraph(c, "6 GHz channel %d" % s["channel"], y + 1, MUTED, face=ui.small)
-            ui.paragraph(c, detail, y + 2, MUTED, face=ui.small)
+                y = whole("6 GHz channel %d" % s["channel"], y, MUTED, 1)
+            if scanning:
+                whole(detail, y, MUTED)
             return "OK stop · K2 back"
-        y = ui.paragraph(c, "Biscuit node", y, GOLD, face=ui.bold)
+        y = ui.paragraph(c, "Biscuit Node", y, GOLD, face=ui.bold)
         if s["error"] and link.state == biscuit.FAILED:
             y = ui.paragraph(c, s["error"], y + 2, RED, face=ui.small)
-        ui.paragraph(c, "Set the Biscuit to Extended node mode, press OK, then add this node from a search on the "
-                     "Biscuit. Needs a 6 GHz USB adapter.", y + 3, TEXT, face=ui.small)
-        return "OK start · K2 back"
+        y = whole("Set the Biscuit to Extended node mode, press OK, then add this node from a search on the "
+                  "Biscuit. Needs a 6 GHz USB adapter.", y, TEXT, 3)
+        whole("Reports as " + reports_as(app), y, MUTED)
+        return "OK start · K3 actions"
 
     def render_off(self, c, app, s):
         link = app.biscuit
         y = TOP + 2
-        c.paste(image(LOGO, (48, 48)), (W - 56, y))
-        c.text((10, y), "Biscuit node", font("display", 17), GOLD)
+        c.paste(c.art(LOGO, (48, 48)), (W - 56, y))
+        c.text((10, y), "Biscuit Node", font("display", 17), GOLD)
         y += 26
         if s["error"] and link.state == biscuit.FAILED:
             y = self.paragraph(c, s["error"], y, RED, 9, width=W - 76, lines=3) + 3
-        self.paragraph(c, HELP, y, TEXT, 10, width=W - 76, lines=max(1, (CONTENT_BOTTOM - y) // 13))
+        foot = CONTENT_BOTTOM - 13
+        self.paragraph(c, HELP, y, TEXT, 10, width=W - 76, lines=max(1, (foot - y) // 13))
+        key = "K3" if app.square else "N"
+        change = "takes it off" if app.cfg.get("biscuit_name") == "quartermaster" else "adds QUARTERMASTER"
+        c.text((10, foot), "Reports as %s  ·  %s %s" % (reports_as(app), key, change), font("ui", 9), MUTED,
+               width=W - 20)
 
     def render_node(self, c, app, s):
         word, detail, color = WORDS.get(s["state"], WORDS[biscuit.FAILED])
@@ -116,9 +166,11 @@ class BiscuitNode(Screen):
             c.rect((x, y, x + tw, y + th), fill=SURFACE, radius=4)
             c.rect((x, y, x + 2, y + th), fill=tint, radius=1)
             c.text((x + 7, y + 3), label, font("ui", 8), MUTED)
-            c.text((x + 7, y + 16), format(value or 0, ","), font("display", 17), tint, width=tw - 10)
+            text = format(value or 0, ",")
+            size = 17 if len(text) <= 6 else 15 if len(text) <= 7 else 12
+            c.text((x + 7, y + 16), text, font("display", size), tint, width=tw - 10)
         x0 = 170
-        c.paste(image(LOGO, (24, 24)), (W - 30, TOP + 2))
+        c.paste(c.art(LOGO, (24, 24)), (W - 30, TOP + 2))
         c.text((x0, TOP + 2), word, font("display", 15), color, width=W - x0 - 36)
         y = self.paragraph(c, detail, TOP + 24, TEXT, 9, x=x0, width=W - x0 - 6, lines=3)
         lines = [app.biscuit.name or "No Biscuit yet"]
@@ -126,11 +178,10 @@ class BiscuitNode(Screen):
             lines.append("Adapter " + s["adapter"])
         if s.get("channel"):
             lines.append("6 GHz channel %d" % s["channel"])
-        lines.append("Reports as " + biscuit.FIRMWARE)
-        lines.append("On for " + clock(s.get("seconds", 0)))
+        said = c.wrap("Reports as " + reports_as(app), W - x0 - 6, font("ui", 8))
+        lines += said + ["On for " + clock(s.get("seconds", 0))]
         for line in lines:
             if y + 10 > CONTENT_BOTTOM:
                 break
-            c.text((x0, y + 1), line, font("ui", 8), FAINT if line.startswith("Reports") else MUTED,
-                   width=W - x0 - 6)
+            c.text((x0, y + 1), line, font("ui", 8), FAINT if line in said else MUTED, width=W - x0 - 6)
             y += 11

@@ -1,0 +1,337 @@
+"""The live wardrive and the summary shown when it ends."""
+
+import time
+
+from quartermaster.aircraft import adsb
+from quartermaster.logbook import wigle
+from quartermaster.logbook.tracker import BLE, BT, WIFI
+from quartermaster.lora import mesh, sx1262
+from quartermaster.online import uploads
+from quartermaster.ui.gfx import (AMBER, BAND_COLOR, BG, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, MUTED,
+                                  RED, SURFACE, TEXT, W, clock, font, rssi_color)
+from quartermaster.ui.screens.base import TOP, Screen, fmt_rssi, plural
+
+
+SECURITY_COLOR = {"OPEN": RED, "WEP": RED, "WPA": AMBER, "OWE": CYAN}
+
+
+def gps_text(fix):
+    if fix.get("valid"):
+        text = "%.5f, %.5f" % (fix["latitude"], fix["longitude"])
+        if fix.get("satellites"):
+            text += "  %d sats" % fix["satellites"]
+        return text
+    if fix.get("source", "none") == "none":
+        return "No GPS found"
+    return "Searching for a fix"
+
+
+def gps_help(app):
+    if app.square:
+        return "Plug in a USB GPS or connect a receiver through gpsd."
+    return "Plug in a USB GPS, the LoRa cap or a Grove GPS."
+
+
+def gps_wait(app, s):
+    """What the GPS is doing while a wardrive waits for its first usable fix, and what to do about it."""
+    fix = s["gps"]
+    source = fix.get("source", "none")
+    satellites = fix.get("satellites")
+    plugged = [port for port in app.hw.gps_ports if port.get("kind") == "usb" and port.get("likely")]
+    if app.cfg.get("gps_source") == "off":
+        return "GPS is off in Settings", "Turn it on in Settings to log."
+    if source != "none":
+        if s["gps_weak"]:
+            detail = "%s: fix too weak (HDOP %.1f)" % (source, fix["hdop"])
+        elif fix.get("valid"):
+            old = (fix.get("age_seconds") or 0) > wigle.FIX_MAX_AGE
+            return "%s: fix %s" % (source, "too old" if old else "not usable yet"), \
+                "Waiting for a current position and time."
+        elif satellites:
+            detail = "%s: %s in view" % (source, plural(satellites, "satellite"))
+        else:
+            detail = "%s: searching for satellites" % source
+        return detail, "Give it a clear view of the sky."
+    if plugged:
+        return plugged[0]["label"] + " found", "Waiting for it to send a position."
+    return "No GPS found", gps_help(app)
+
+
+class Wardrive(Screen):
+    title = "WARDRIVE"
+    refresh = 0.25
+    NEXT = {"all": "wifi", "wifi": "ble", "ble": "all"}
+    LABEL = {"all": "All", "wifi": "Wi-Fi", "ble": "Bluetooth"}
+    KINDS = {"all": None, "wifi": (WIFI,), "ble": (BLE, BT)}
+    BANNER_Y = TOP + 59
+
+    def __init__(self, app):
+        self.filter = app.cfg.get("live_list", "all")
+
+    def hints(self, app):
+        if app.drive is not None and app.drive.waiting:
+            hints = [("OK", "Stop"), ("Esc", "Menu")]
+        else:
+            hints = [("OK", "Stop + save"), ("Tab", self.LABEL[self.filter]), ("Esc", "Menu")]
+        if app.drive is not None and app.drive.watch is not None:
+            hints.insert(2, ("A", "Alerts"))
+            if app.drive.watch.quiet_left() > 0:
+                hints.insert(3, ("Q", "End quiet"))
+        return hints
+
+    @staticmethod
+    def waiting(c, app, s, y):
+        """The drive has not had a usable fix yet: the timer, the counters and the log start with the first one."""
+        c.rect((4, y, W - 4, y + 43), fill=SURFACE, radius=5)
+        c.rect((4, y, 7, y + 43), fill=AMBER, radius=1)
+        on = int(time.monotonic() * 2) % 2 == 0
+        c.draw.ellipse((14, y + 7, 22, y + 15), fill=AMBER if on else SURFACE, outline=AMBER)
+        c.text((28, y + 2), "Waiting for GPS fix", font("display", 16), AMBER, width=W - 40)
+        detail, hint = gps_wait(app, s)
+        c.text((14, y + 21), detail, font("ui", 10), TEXT, width=W - 26)
+        c.text((14, y + 32), hint, font("ui", 8), MUTED, width=W - 26)
+
+    @staticmethod
+    def warning(app, s):
+        fix = s["gps"]
+        if s["error"]:
+            return s["error"], RED
+        waiting = s.get("waiting_for_fix")
+        if not waiting and not fix.get("valid"):
+            if fix.get("source", "none") == "none":
+                return "No GPS found. Logging pauses until one has a fix.", AMBER
+            return "GPS fix lost. Logging pauses until it is back.", AMBER
+        if not waiting and s["gps_weak"]:
+            return "GPS fix is too weak. Logging waits for a better one.", AMBER
+        errors = ["%s: %s" % (a["interface"], a["error"]) for a in s["adapters"] if a.get("error")]
+        if errors:
+            return errors[0], AMBER
+        if app.hw.stalled:
+            return "%s is not starting. See Hardware." % app.hw.stalled[0]["label"], AMBER
+        parked = (s.get("power") or {}).get("parked")
+        if parked:
+            return "%s paused to save USB power. Use a powered hub." % parked[0], AMBER
+        if s["ble_error"]:
+            return s["ble_error"], AMBER
+        if not app.square and (s.get("lora") or {}).get("state") == mesh.FAILED:
+            return "The LoRa cap stopped listening. See Hardware.", AMBER
+        if not app.square and s.get("lora") is not None and not app.cfg.get("country_set"):
+            return "LoRa uses the %s band. Set your country in Settings." % sx1262.region_name(
+                app.cfg.get("country", "US")), AMBER
+        return None
+
+    @staticmethod
+    def notices(app, s):
+        """Say once what the power guard did, and that alerts have no speaker to play on."""
+        drive, watch = app.drive, s.get("watch")
+        guard, notice = drive.guard, (s.get("power") or {}).get("notice")
+        if notice and guard is not None and guard.said != notice["id"]:
+            guard.said = notice["id"]
+            app.toast(notice["text"], AMBER, 6)
+        if watch and watch["speaker"] is False and not drive.watch.speaker_said:
+            drive.watch.speaker_said = True
+            app.toast("No speaker found: alerts show on screen only", AMBER, 5)
+
+    def render(self, c, app):
+        drive = app.drive
+        if drive is None:
+            return
+        s = drive.status()
+        waiting = s["waiting_for_fix"]
+        y = TOP - 1
+        x = 4
+        if waiting:
+            self.waiting(c, app, s, y)
+        else:
+            counters = (("WI-FI", s["wifi"], GOLD), ("BLUETOOTH", s["ble"], CYAN), ("LOGGED", s["rows"], GREEN))
+            for i, (label, value, color) in enumerate(counters):
+                cx = 4 + i * 105
+                c.rect((cx, y, cx + 101, y + 43), fill=SURFACE, radius=5)
+                c.text((cx + 6, y + 2), label, font("ui", 8), MUTED)
+                text = "{:,}".format(value)
+                size = 30 if len(text) <= 5 else 24 if len(text) <= 6 else 19
+                c.put((cx + 6, y + 41), text, font("display", size), color, "ls")
+        y += 46
+        for band in () if waiting else ("2.4", "5", "6"):
+            x += c.pill(x, y, "%s GHz %d" % (band, s["bands"].get(band, 0)), font("monob", 8), BG, BAND_COLOR[band],
+                        height=11) + 4
+        watch = s.get("watch")
+        from quartermaster.ui.recon_screens import BANNER_H, BANNER_TOP, banner_y, drive_alert, quiet_text
+        quiet = quiet_text(drive.watch)
+        if quiet:
+            x += c.pill(x, y, "Q " + quiet, font("monob", 8), BG, MUTED, height=11) + 4
+        elif watch and watch["alerts"]:
+            x += c.pill(x, y, "!%d" % watch["alerts"], font("monob", 8), BG, RED if watch["urgent"] else AMBER,
+                        height=11) + 4
+        deep = s.get("deep")
+        if deep and deep.get("monitor"):
+            flock = (deep.get("counts") or {}).get("flock", 0)
+            many = len(deep.get("listeners") or ())
+            x += c.pill(x, y, "DEEP" + ("x%d" % many if many > 1 else "") + (" F%d" % flock if flock else ""),
+                        font("monob", 8), BG, GOLD, height=11) + 4
+        self.notices(app, s)
+        small = font("ui", 8)
+        extra = []
+        if s.get("aircraft") is not None:
+            extra.append(("%d aircraft" % s["aircraft"],
+                          (s.get("adsb") or {}).get("state") in (adsb.RUNNING, adsb.SYSTEM)))
+        if s.get("mesh") is not None:
+            extra.append(("%d mesh" % s["mesh"], (s.get("lora") or {}).get("state") == mesh.LISTENING))
+        nodes = sum(1 for a in s["adapters"] if a.get("method") == "node")
+        radios = [plural(count, word) for count, word in ((len(s["adapters"]) - nodes, "radio"), (nodes, "node"))
+                  if count]
+        radios = " + ".join(radios) or "0 radios"
+        needed = sum(int(c.text_width(text, small)) + 8 for text, _ in extra)
+        if W - 12 - int(c.text_width(radios, small)) - needed + 8 < x + 2:
+            radios = plural(len(s["adapters"]), "radio")
+        if W - 4 - int(c.text_width(radios, small)) >= x + 2:
+            c.text_right(W - 4, y + 1, radios, small, MUTED)
+        right = W - 12 - int(c.text_width(radios, small))
+        for text, fine in extra:
+            if right - c.text_width(text, small) < x + 2:
+                break
+            c.text_right(right, y + 1, text, small, MUTED if fine else AMBER)
+            right -= int(c.text_width(text, small)) + 8
+        y += 14
+        bottom = CONTENT_BOTTOM
+        if app.screen is self and drive_alert(app) is not None:
+            if banner_y(app, self) == BANNER_TOP:
+                bottom = BANNER_TOP - 2
+            else:
+                y = self.BANNER_Y + BANNER_H + 3
+        warning = self.warning(app, s)
+        if warning:
+            text, f = warning[0], font("ui", 9)
+            if app.hw.stalled and c.text_width(text, f) > W - 10:
+                label = app.hw.stalled[0]["label"]
+                text = text.replace(label, label.split(" (")[0], 1)
+            c.text((5, y - 1), text, f, warning[1], width=W - 10)
+            y += 12
+        if waiting:
+            c.text_center(W // 2, y + 4, "Radios are warming up. Nothing is counted yet.", font("ui", 9), MUTED)
+            c.text_center(W // 2, y + 17, "The timer, the counters and the log start at the fix.", font("ui", 9),
+                          MUTED)
+            return
+        devices = drive.tracker.recent(max(0, (bottom - y) // 13), self.KINDS[self.filter])
+        for device in devices:
+            wifi = device.kind == WIFI
+            c.tag(4, y + 1, (device.band or "?") if wifi else "BT", BAND_COLOR.get(device.band, GOLD) if wifi else CYAN,
+                  21)
+            name = device.name or ("(hidden)" if wifi else device.mac)
+            c.text((29, y), name, font("ui", 10), FAINT if device.ignored else TEXT if device.name else MUTED,
+                   width=150)
+            if device.ignored:
+                c.text((184, y + 1), "IGNORED", font("monob", 8), FAINT)
+            elif wifi:
+                c.text((184, y + 1), device.security, font("monob", 8), SECURITY_COLOR.get(device.security, MUTED))
+                c.text_right(248, y + 1, "ch%s" % (device.channel or "?"), font("mono", 8), MUTED)
+            c.text_right(W - 24, y + 1, fmt_rssi(device.rssi) if device.rssi is not None else "", font("mono", 8),
+                         rssi_color(device.rssi))
+            c.signal_bars(W - 20, y + 1, device.rssi, rssi_color(device.rssi))
+            y += 13
+        if not devices:
+            c.text_center(W // 2, y + 14, "Listening…", font("ui", 11), MUTED)
+
+    def handle(self, key, app):
+        if key in ("ENTER", "S"):
+            app.ask_stop_wardrive()
+        elif key == "A" and app.drive is not None and app.drive.watch is not None:
+            from quartermaster.ui.recon_screens import DriveAlerts
+            app.push(DriveAlerts())
+        elif key == "Q" and not key.repeat and app.drive is not None and app.drive.watch is not None:
+            from quartermaster.ui.recon_screens import toggle_quiet
+            toggle_quiet(app)
+        elif key.name in ("TAB", "LEFT", "RIGHT"):
+            if not key.repeat:
+                self.filter = self.NEXT[self.filter]
+        else:
+            return super().handle(key, app)
+        return True
+
+
+class Summary(Screen):
+    def __init__(self, status):
+        self.s = status
+        saved = status["log"] or status.get("aircraft_log") or status.get("mesh_log")
+        self.title = "WARDRIVE SAVED" if saved and not status["failed"] else "WARDRIVE ENDED"
+
+    def hints(self, app):
+        return [("Esc", "Menu"), ("L", "Logs"), ("U", "Uploads"), ("W", "New wardrive")]
+
+    @property
+    def saved(self):
+        """The log the wardrive saved, or ""."""
+        s = self.s
+        return s["log"] or s.get("aircraft_log") or s.get("mesh_log") or ""
+
+    def rows(self):
+        """What the wardrive found and where it is saved, as (label, value)."""
+        s = self.s
+        files = s.get("files", 0)
+        saved = self.saved
+        rows = [("Wi-Fi networks", "{:,}".format(s["wifi"])), ("Bluetooth devices", "{:,}".format(s["ble"])),
+                ("2.4 / 5 / 6 GHz", "%d / %d / %d" % tuple(s["bands"].get(b, 0) for b in ("2.4", "5", "6"))),
+                ("WiGLE rows", "{:,}".format(s["rows"])),
+                ("Time", "No fix" if s.get("waiting_for_fix") else clock(s["elapsed"])),
+                ("Saved as", (saved.rsplit("/", 1)[-1][14:29] + ("  +%d more" % (files - 1) if files > 1 else ""))
+                 if saved else "Nothing" if s["failed"] else "Nothing: GPS never had a fix")]
+        sky, heard = s.get("aircraft"), s.get("mesh")
+        if sky is not None and heard is not None:
+            rows.insert(2, ("Aircraft / mesh nodes", "{:,} / {:,}".format(sky, heard)))
+        elif sky is not None or heard is not None:
+            rows.insert(2, ("Aircraft" if heard is None else "Mesh nodes", "{:,}".format(sky if heard is None
+                                                                                         else heard)))
+        return rows
+
+    def render(self, c, app):
+        s = self.s
+        saved = self.saved
+        rows = self.rows()
+        step = 17 if len(rows) <= 6 else 15
+        if s["failed"]:
+            c.text((8, TOP - 1), s["failed"], font("ui", 9), RED, width=W - 16)
+        for i, (label, value) in enumerate(rows):
+            y = TOP + (12 if s["failed"] else 0) + i * step
+            c.text((8, y), label, font("ui", 10), MUTED)
+            c.text_right(W - 8, y, value, font("bold", 10), TEXT if label != "Saved as" or saved else AMBER)
+            c.line((8, y + 14, W - 8, y + 14))
+        if s["failed"]:
+            return
+        text, color = self.sentence(app)
+        c.text((8, TOP + 106), text, font("ui", 9), color, width=W - 16)
+
+    def sentence(self, app):
+        """Where the saved log goes next, as (text, color)."""
+        s = self.s
+        saved = self.saved
+        status = app.upload_status()
+        sites = [info["name"] for service, info in status["services"].items()
+                 if info["configured"] and service in uploads.sites(saved)]
+        if s.get("waiting_for_fix"):
+            text, color = "Start again once the GPS has a fix.", AMBER
+        elif not saved:
+            text, color = "A GPS fix is needed before rows can be logged.", MUTED
+        elif not sites:
+            text, color = ("Add your upload keys under Settings > Keys." if app.square
+                           else "Press K to add your upload keys."), AMBER
+        elif not status["auto"]:
+            text, color = ("Automatic uploads are off. Open Uploads to send it." if app.square
+                           else "Automatic uploads are off. Press U to send it."), MUTED
+        else:
+            text, color = "Uploading to %s." % ", ".join(sites), GREEN
+        return text, color
+
+    def handle(self, key, app):
+        if key == "L":
+            app.open("Logs")
+        elif key == "U":
+            app.open("Uploads")
+        elif key == "K":
+            app.open("Keys")
+        elif key == "W":
+            app.start_wardrive()
+        elif key in ("ESC", "BACKSPACE", "ENTER"):
+            app.home()
+        else:
+            return False
+        return True
