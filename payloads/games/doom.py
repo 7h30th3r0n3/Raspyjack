@@ -45,6 +45,12 @@ FB_DEVICE = "/dev/fb1" if os.path.exists("/dev/fb1") else "/dev/fb0"
 FB_SIZE = WIDTH * HEIGHT * 2
 DISPLAY_NUM = ":99"
 
+try:
+    with open("/proc/fb") as f:
+        CARDPUTER_ZERO = "panel-mipi-dbid" in f.read().lower() and WIDTH == 320 and HEIGHT == 170
+except Exception:
+    CARDPUTER_ZERO = False
+
 DOOM_BIN = "/usr/games/chocolate-doom"
 WADS = [
     "/usr/share/games/doom/freedoom1.wad",
@@ -205,19 +211,20 @@ def main():
     print("[DOOM] starting...")
 
     # Check LCD framebuffer
-    if not os.path.exists("/dev/fb1"):
+    if not CARDPUTER_ZERO and not os.path.exists("/dev/fb1"):
         try:
             with open("/proc/fb") as f:
-                if "st7789v" not in f.read() and "fbtft" not in f.read():
-                    _show_msg("CardputerZero only", "No LCD framebuffer", (255, 50, 50))
-                    time.sleep(3)
-                    GPIO.cleanup()
-                    return 1
+                fb_info = f.read()
+            if "st7789v" not in fb_info and "fbtft" not in fb_info:
+                _show_msg("CardputerZero only", "No LCD framebuffer", (255, 50, 50))
+                time.sleep(3)
+                GPIO.cleanup()
+                return 1
         except Exception:
             pass
 
     # DOOM minimum is 320x200, LCD is 320x170
-    DOOM_W, DOOM_H = 320, 200
+    DOOM_W, DOOM_H = 320, 240
 
     print("[DOOM] launching Xvfb...")
     xvfb = None
@@ -279,7 +286,7 @@ def main():
          "-f", "x11grab", "-framerate", "15",
          "-video_size", f"{DOOM_W}x{DOOM_H}",
          "-i", DISPLAY_NUM,
-         "-vf", f"scale={WIDTH}:{HEIGHT}",
+	 "-vf", f"scale={WIDTH}:{HEIGHT}:flags=neighbor",
          "-pix_fmt", "rgb565le",
          "-f", "rawvideo", "pipe:1"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=FB_SIZE)
