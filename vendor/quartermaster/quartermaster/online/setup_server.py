@@ -15,11 +15,13 @@ import threading
 import urllib.parse
 
 from quartermaster import __version__
+from quartermaster.alerts import tones
 from quartermaster.logbook import wigle
 from quartermaster.online import accounts as keys, uploads
 
 PORT = 8642
 MAX_BODY = 32 * 1024
+MAX_SOUND_BODY = 2 * 1024 * 1024     # the phone sends 6 seconds at 22050 Hz, about 260 KB
 MAX_WRONG_PINS = 5
 MAX_CONNECTIONS = 16
 LOG_NAME = re.compile(r"quartermaster_[0-9]{8}-[0-9]{6}(-[0-9]+)?\.(wigle|summary)\.csv")
@@ -98,6 +100,67 @@ document.querySelectorAll("[data-test]").forEach(function (button) {
     }
   });
 });
+const soundForm = document.getElementById("sound-form");
+if (soundForm) {
+  soundForm.addEventListener("submit", async function (event) {
+    event.preventDefault();
+    const RATE = 22050, SECONDS = 6;
+    const file = document.getElementById("sound-file").files[0], note = document.getElementById("sound-note");
+    const typed = document.getElementById("sound-name").value.trim();
+    function say(text, bad) { note.textContent = text; note.className = "note" + (bad ? " bad" : ""); }
+    if (!file) { return say("Choose a sound file first.", true); }
+    const name = typed || file.name.replace(/\\.[^.]*$/, "");
+    say("Reading the sound...");
+    let samples;
+    try {
+      // The phone or computer reads the MP3 or WAV itself and sends the first seconds as a plain WAV, one channel
+      // at 22050 Hz, so the device needs no MP3 reader for it.
+      const Context = window.AudioContext || window.webkitAudioContext;
+      const context = new Context();
+      const data = await file.arrayBuffer();
+      const decoded = await new Promise(function (ok, fail) {
+        const promise = context.decodeAudioData(data, ok, fail);
+        if (promise && promise.then) { promise.then(ok, fail); }
+      });
+      if (context.close) { context.close(); }
+      const frames = Math.max(1, Math.ceil(Math.min(SECONDS, decoded.duration) * RATE));
+      const Offline = window.OfflineAudioContext || window.webkitOfflineAudioContext;
+      const offline = new Offline(1, frames, RATE);
+      const source = offline.createBufferSource();
+      source.buffer = decoded;
+      source.connect(offline.destination);
+      source.start(0);
+      const rendered = await new Promise(function (ok, fail) {
+        offline.oncomplete = function (done) { ok(done.renderedBuffer); };
+        const promise = offline.startRendering();
+        if (promise && promise.then) { promise.then(ok, fail); }
+      });
+      samples = rendered.getChannelData(0);
+    } catch (error) {
+      return say("This browser could not read that file. Try an MP3 or WAV.", true);
+    }
+    const buffer = new ArrayBuffer(44 + samples.length * 2), view = new DataView(buffer);
+    function text(at, word) { for (let i = 0; i < word.length; i++) { view.setUint8(at + i, word.charCodeAt(i)); } }
+    text(0, "RIFF"); view.setUint32(4, 36 + samples.length * 2, true); text(8, "WAVE"); text(12, "fmt ");
+    view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+    view.setUint32(24, RATE, true); view.setUint32(28, RATE * 2, true); view.setUint16(32, 2, true);
+    view.setUint16(34, 16, true); text(36, "data"); view.setUint32(40, samples.length * 2, true);
+    for (let i = 0; i < samples.length; i++) {
+      const value = Math.max(-1, Math.min(1, samples[i]));
+      view.setInt16(44 + i * 2, value < 0 ? value * 32768 : value * 32767, true);
+    }
+    say("Sending...");
+    try {
+      const reply = await fetch("/sound?" + new URLSearchParams({csrf: csrf, name: name}),
+                                {method: "POST", body: buffer, credentials: "same-origin",
+                                 headers: {"Content-Type": "audio/wav"}});
+      const result = await reply.json();
+      if (result.ok) { location.href = "/?sound"; } else { say(result.detail, true); }
+    } catch (error) {
+      say(%s, true);
+    }
+  });
+}
 """
 
 UNLOCK_SCRIPT = """
@@ -130,8 +193,11 @@ def _page(title, body, script=""):
 
 class SetupServer:
     def __init__(self, logs_dir, cfg=None, accounts_path=None, port=PORT, on_keys=None, on_ignore=None,
-                 on_upload=None, tester=uploads.test, marks=None, host="0.0.0.0", diy=False):
+                 on_upload=None, tester=uploads.test, marks=None, host="0.0.0.0", diy=False, sounds_dir=None,
+                 on_sound=None):
         self.logs_dir = Path(logs_dir)
+        self.sounds_dir = Path(sounds_dir) if sounds_dir else None
+        self.on_sound = on_sound
         self.words = PI_WORDS if diy else WORDS
         self.cfg = cfg if cfg is not None else {}
         self.accounts_path = accounts_path
@@ -251,13 +317,77 @@ class SetupServer:
         parts.append("<section><h2>Logs</h2><p class=\"hint\">Tap a log to download it. Times are UTC.</p>"
                      "<table>%s</table><form method=\"post\" action=\"/upload\">%s<button>Upload now</button>"
                      "</form></section>" % ("".join(rows) or "<tr><td>No wardrives saved yet</td></tr>", hidden))
+        if self.sounds_dir is not None:
+            parts.append(self.sounds_section(hidden))
         for service in keys.SERVICES:
             if keys.configured(accounts, service):
                 parts.append("<form method=\"post\" action=\"/remove\">%s<input type=\"hidden\" name=\"service\" "
                              "value=\"%s\"><button class=\"link\">Remove the %s key</button></form>"
                              % (hidden, service, keys.SERVICE_NAMES[service]))
         return _page("Quartermaster setup", "".join(parts),
-                     SCRIPT % (json.dumps(self.csrf), json.dumps(self.words["unreachable"])))
+                     SCRIPT % (json.dumps(self.csrf), json.dumps(self.words["unreachable"]),
+                               json.dumps(self.words["unreachable"])))
+
+    def sounds(self):
+        """Your own sounds in the tones folder, by name."""
+        return list(tones.my_files(self.sounds_dir)) if self.sounds_dir is not None else []
+
+    def sounds_section(self, hidden):
+        rows = "".join("<tr><td>%s</td><td><form method=\"post\" action=\"/sound-remove\">%s"
+                       "<input type=\"hidden\" name=\"name\" value=\"%s\"><button class=\"link\">Delete</button>"
+                       "</form></td></tr>" % (_escape(name), hidden, _escape(name)) for name in self.sounds())
+        return ("<section><h2>Alert sounds</h2><p class=\"hint\">An MP3 or WAV from this phone or computer, to play "
+                "as an alert tone. The first %d seconds are kept, as loud as the other tones. Then pick it for a "
+                "kind of device in Settings &gt; Alert me about. Up to %d sounds. You can also copy MP3 and WAV "
+                "files into the tones folder, in the quartermaster folder.</p>"
+                "<table>%s</table><form id=\"sound-form\"><label>Sound file<input id=\"sound-file\" type=\"file\" "
+                "accept=\"audio/*,.mp3,.wav\"></label><label>Name<input id=\"sound-name\" maxlength=\"32\" "
+                "autocomplete=\"off\" placeholder=\"The file's name\"></label><div class=\"row\"><button>Add sound"
+                "</button><span class=\"note\" id=\"sound-note\"></span></div></form></section>"
+                % (int(tones.MY_SECONDS), tones.MY_LIMIT,
+                   rows or "<tr><td>No sounds of your own yet</td></tr>"))
+
+    def save_sound(self, name, raw):
+        """Keep a sound sent from the page. Returns (saved, words for the page)."""
+        import wave
+        name = tones.my_name(name)
+        if not name:
+            return False, "Give the sound a name with letters or numbers."
+        if self.sounds_dir is None:
+            return False, "Sounds cannot be kept here."
+        target = self.sounds_dir / (name + ".wav")
+        with self.lock:
+            if name not in self.sounds() and len(self.sounds()) >= tones.MY_LIMIT:
+                return False, "There are %d sounds already. Delete one first." % tones.MY_LIMIT
+            try:
+                samples = tones.read_wav(raw)
+            except ValueError:
+                return False, "That is not a sound Quartermaster can play. Try an MP3 or WAV."
+            data = (samples * 32767 * tones.PEAK).round().astype("<i2").tobytes()
+            try:
+                self.sounds_dir.mkdir(parents=True, exist_ok=True)
+                tmp = target.with_name("." + target.name + ".part")
+                with wave.open(str(tmp), "wb") as out:
+                    out.setnchannels(1)
+                    out.setsampwidth(2)
+                    out.setframerate(tones.RATE)
+                    out.writeframes(data)
+                os.replace(tmp, target)
+            except OSError:
+                return False, "Could not save it. Is the storage full?"
+        if self.on_sound:
+            self.on_sound(name)
+        return True, "Saved %s." % name
+
+    def remove_sound(self, name):
+        if self.sounds_dir is None or not tones.MY_NAME.fullmatch(name or ""):
+            return
+        path = tones.my_files(self.sounds_dir).get(name)
+        try:
+            if path is not None:
+                path.unlink()
+        except OSError:
+            pass
 
     def save_keys(self, form):
         changes = {name: form[name] for name in ("wigle_name", "wigle_token", "wigle_encoded", "wdgwars_key",
@@ -348,7 +478,9 @@ def _handler(setup):
                 return self.reply(200, setup.unlock_page())
             if path.path == "/":
                 notice = {"keys": "Keys saved.", "list": "List saved.", "upload": "Upload started.",
-                          "removed": "Key removed.", "nothing": "Nothing to save: the boxes were empty."}
+                          "removed": "Key removed.", "nothing": "Nothing to save: the boxes were empty.",
+                          "sound": "Sound saved. Pick it in Settings > Alert me about.",
+                          "sound-removed": "Sound deleted."}
                 return self.reply(200, setup.main_page(notice.get(path.query, "")))
             if path.path.startswith("/log/"):
                 name = path.path[5:]
@@ -360,7 +492,27 @@ def _handler(setup):
                                           length=os.fstat(data.fileno()).st_size)
             self.reply(404, _page("Not found", "<div class=\"banner bad\">Nothing here.</div>"))
 
+        def sound(self):
+            """A sound from the page: the WAV the phone made, in the body, with its name and the form's token in
+            the address."""
+            query = {name: values[0] for name, values in
+                     urllib.parse.parse_qs(urllib.parse.urlsplit(self.path).query).items()}
+            if not self.authorised() or not _same(query.get("csrf", ""), setup.csrf):
+                return self.reply(403, b"{}", "application/json")
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except ValueError:
+                length = -1
+            if not 0 < length <= MAX_SOUND_BODY:
+                body = {"ok": False, "detail": "That sound is too long. Choose a shorter one."}
+                return self.reply(413, json.dumps(body).encode("utf-8"), "application/json",
+                                  {"Connection": "close"})
+            saved, detail = setup.save_sound(query.get("name", ""), self.rfile.read(length))
+            return self.reply(200, json.dumps({"ok": saved, "detail": detail}).encode("utf-8"), "application/json")
+
         def do_POST(self):
+            if urllib.parse.urlsplit(self.path).path == "/sound":
+                return self.sound()
             form = self.form()
             if form is None:
                 return self.reply(413, b"")
@@ -383,6 +535,9 @@ def _handler(setup):
             if self.path == "/ignore":
                 setup.save_ignore(form.get("ignore", ""))
                 return self.redirect("/?list")
+            if self.path == "/sound-remove":
+                setup.remove_sound(form.get("name", ""))
+                return self.redirect("/?sound-removed")
             if self.path == "/upload":
                 if setup.on_upload:
                     setup.on_upload()

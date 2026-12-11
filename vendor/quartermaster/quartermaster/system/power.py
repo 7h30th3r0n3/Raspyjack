@@ -10,6 +10,12 @@ import threading
 
 RAILS = (Path("/sys/class/leds/ext_5v_out/brightness"), Path("/sys/class/leds/grove_5v_out/brightness"))
 SUPPLIES = Path("/sys/class/power_supply")
+TOP_USB = Path("/sys/class/leds/ext_usb_gpio_fun/brightness")
+
+
+def top_usb_keeps(path, switch=TOP_USB):
+    """True for the top port's 5 V while its D+ and D- are a USB port: a USB board there runs on it, so it stays on."""
+    return Path(path) == RAILS[0] and _word(Path(switch)) not in ("", "0", None)
 
 
 def _word(path):
@@ -49,8 +55,9 @@ class Rails:
 
     Each user names itself, "gps" or "lora", so that the GPS never cuts the supply the LoRa radio runs on."""
 
-    def __init__(self, paths=RAILS):
+    def __init__(self, paths=RAILS, keep=top_usb_keeps):
         self.paths = [Path(path) for path in paths]
+        self.keep = keep
         self._original = {}
         self._users = {}
         self._lock = threading.Lock()
@@ -83,7 +90,8 @@ class Rails:
                 if users and user is not None:
                     continue
                 try:
-                    path.write_text(self._original[path])
+                    if not (self._original[path] == "0" and self.keep(path)):
+                        path.write_text(self._original[path])
                 except OSError:
                     pass
                 del self._original[path]

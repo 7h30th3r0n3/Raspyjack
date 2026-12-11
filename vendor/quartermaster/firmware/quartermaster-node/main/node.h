@@ -7,7 +7,7 @@
 #include "proto.h"
 #include "wire.h"
 
-#define NODE_FW "1.2.1"
+#define NODE_FW "1.3.0"
 #define NODE_WIFI_MAX 2048
 #define NODE_BLE_MAX 1024
 #define NODE_HOST_TIMEOUT_MS 30000
@@ -40,7 +40,7 @@ bool node_save(const char *key, const void *d, size_t n);
 size_t node_load(const char *key, void *d, size_t cap);
 void node_erase(const char *key);
 
-void uplink_init(size_t tx_buf);
+void uplink_init(size_t tx_buf, bool gpio);
 bool uplink_wifi(const proto_wifi_t *w, uint32_t t, TickType_t wait);
 bool uplink_ble(const proto_ble_t *b, uint32_t t, TickType_t wait);
 void uplink_ack(const char *cmd, bool ok, const char *detail);

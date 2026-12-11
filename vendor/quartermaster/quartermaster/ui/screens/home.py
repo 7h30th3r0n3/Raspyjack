@@ -51,7 +51,7 @@ class Splash(Screen):
 
 class Home(Screen):
     title = "QUARTERMASTER"
-    TILES = [("W", "Wardrive", "wifi"), ("R", "Recon", "eye"), ("L", "Logs", "folder"), ("U", "Uploads", "cloud"),
+    TILES = [("W", "Wardrive", "wifi"), ("R", "Recon", "eye"), ("L", "Logs", "folder"), ("A", "Radio", "tower"),
              ("H", "Hardware", "chip"), ("S", "Settings", "sliders"), ("T", "Stats", "podium"),
              ("N", "Node", "node")]
     COLUMNS = 4
@@ -79,17 +79,16 @@ class Home(Screen):
                 return "Watching", GREEN
             return "Surveillance", MUTED
         if label == "Logs":
-            count = len(app.log_files())
-            return ("%d saved" % count if count else "None yet"), MUTED
-        if label == "Uploads":
-            status = app.upload_status()
+            # Logs holds the uploads too, so its tile says when one is going out or waiting.
+            status, count = app.upload_status(), len(app.log_files())
             if status["uploading"]:
                 return "Sending", GOLD
-            if not status["keys"]:
-                return "Add keys", AMBER if status["files"] else MUTED
-            if status["waiting"]:
+            if status["keys"] and status["waiting"]:
                 return "%d waiting" % status["waiting"], AMBER
-            return ("All sent", GREEN) if status["files"] else ("Ready", MUTED)
+            return ("%d saved" % count if count else "None yet"), MUTED
+        if label == "Radio":
+            from quartermaster.ui.radio_screens import tile
+            return tile(app)
         if label == "Hardware":
             if app.hw.stalled:
                 return "Check adapter", AMBER

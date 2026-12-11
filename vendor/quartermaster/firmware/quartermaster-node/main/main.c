@@ -147,6 +147,10 @@ static void load(proto_led_t *led)
     if (nvs_get_u8(h, "led_kind", &kind) == ESP_OK && kind <= LED_WS2812) {
         nvs_get_u8(h, "led_gpio", &gpio);
         nvs_get_u8(h, "led_low", &al);
+        if (kind != LED_NONE && !proto_led_pin_ok(gpio)) {
+            kind = LED_NONE;
+            gpio = 0;
+        }
         led->kind = kind;
         led->gpio = gpio;
         led->active_low = al;
@@ -456,12 +460,13 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
     identify();
-    proto_led_pins(CHIP_LED_PINS);
+    bool gpio_link = strcmp(board, "stamp-c5") == 0;
+    proto_led_pins(gpio_link ? CHIP_LED_PINS & ~(CHIP_PINS(6, 7)) : CHIP_LED_PINS);
     load(&led_cfg);
     proto_plan_t p;
     proto_default_plan(&p, stored_cc);
     node.plan = p;
-    uplink_init(psram_mb ? 8192 : 4096);
+    uplink_init(psram_mb ? 8192 : 4096, gpio_link);
     hub_init();
     air_init(psram_mb ? 32768 : 16384);
     const char *crash = crash_name(esp_reset_reason());

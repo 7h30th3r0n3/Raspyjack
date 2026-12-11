@@ -6,8 +6,9 @@ was heard strongest and the one where it was heard weakest, each at the Cardpute
 through fewer hops always wins over one relayed further, as only a direct one says where the node itself is. The
 position a node gives of itself is kept beside them.
 
-Nodes heard through the internet (MQTT) and packets without a signal reading are left out. Quartermaster never
-transmits, so it has no node of its own to leave out.
+Nodes heard through the internet (MQTT) and packets without a signal reading are left out. A wardrive never
+transmits. Where its owner allows sending, a listener sends what is posted to it, one frame at a time between two
+packets heard, on the setting it is on and never by leaving it, and its own node is left out of what is heard.
 
 While LoRaWAN networks alert in Drive Alerts, LoRaWAN uplinks take a turn as well. What is heard there names an
 operator for Drive Alerts and never becomes a mesh node.
@@ -17,6 +18,7 @@ log, with a summary CSV.
 """
 
 import base64
+from collections import deque, namedtuple
 import csv
 from datetime import datetime, timezone
 import gzip
@@ -40,6 +42,13 @@ RETRY_SECONDS = 30.0
 REPLUG_SECONDS = 5.0
 ALIVE_SECONDS = 2.0
 RETIME_SECONDS = 2.0
+# Sending: how many frames wait at most, and the least time between two of them on air.
+OUTBOX_MAX = 8
+SEND_GAP_SECONDS = 3.0
+# lead is the frame queued just before this one to go with it, or None.
+Outgoing = namedtuple("Outgoing", "frame profile dbm done expires lead", defaults=(None,))
+# How long a frame whose first part is on air already may still wait for a free channel.
+OWED_SECONDS = 15.0
 MAX_NODES = 20000
 WDGWARS_BATCH = 1000
 WARDRIFT_BATCH = 100
@@ -473,7 +482,19 @@ class Listener:
         self.mesh = Mesh()
         self.lorawan_sink = None
         self.presence = None
+        # Who else is told of every packet counted, for the LoRa screen: called as tap(listener, raw, rssi, snr,
+        # packet) on the radio thread. Empty unless that screen is open, and then nothing more is decoded for it.
+        self.taps = ()
         self.operators = lorawan.Operators()
+        # Sending is off unless the owner sets permit: called on the radio thread as permit(item), just before a
+        # frame would go, it answers (dBm, "") to let it go or (None, why not). own names this device's nodes as
+        # (network, node), so an echo of what it sent is not logged as a node heard.
+        self.permit = None
+        self.own = frozenset()
+        self._outbox = deque()
+        self._posting = threading.Lock()
+        self._sent_at = 0.0
+        self._owed, self._owed_at = None, 0.0
         self._replan = None
         self.state = STARTING if self.plan else NO_BAND
         self.reason = ""
@@ -503,6 +524,10 @@ class Listener:
         return {"state": self.state, "nodes": len(self.mesh), "packets": self.packets, "detail": detail,
                 "reason": self.reason}
 
+    def now(self):
+        """The time a packet heard now would be stamped with, to say how long ago a node was heard."""
+        return self.clock() + (self._offset or 0.0)
+
     def prepare(self, epoch):
         serial = 0
         while True:
@@ -516,6 +541,35 @@ class Listener:
     def replan(self, plan):
         """A new list to listen on in turn, such as with LoRaWAN uplinks added. The radio thread takes it up."""
         self._replan = list(plan)
+
+    def post(self, frame, profile, dbm, done=None, patience=None):
+        """Queue one frame to send on a setting this listener takes a turn on. False when it cannot be queued.
+        Otherwise done(status, detail, seconds on air) is called once, on the radio thread, with status "sent" or
+        "failed": it may set fields and nothing more, as the screen's thread may be waiting for this one."""
+        return not self.queue([(frame, done)], profile, dbm, patience)
+
+    def queue(self, frames, profile, dbm, patience=None):
+        """Queue (frame, done) pairs that belong together, all or none: "" when they wait to go, in the order
+        given, or the word for why none of them does."""
+        frames = [(bytes(frame), done) for frame, done in frames]
+        with self._posting:
+            if self.permit is None:
+                return "off"
+            if self.radio is None or self.state != LISTENING or self._stop.is_set():
+                return "stopped"
+            if profile not in self.plan:
+                return "no turn"
+            if not frames or any(not 1 <= len(frame) <= 255 for frame, _ in frames) or not isinstance(dbm, int):
+                return "permit"
+            if len(self._outbox) + len(frames) > OUTBOX_MAX:
+                return "full"
+            wait = patience if patience is not None else self.dwell * (len(self.plan) + 1)
+            expires = time.monotonic() + wait
+            lead = None
+            for frame, done in frames:
+                lead = Outgoing(frame, profile, dbm, done, expires, lead)
+                self._outbox.append(lead)
+        return ""
 
     def start(self, epoch):
         self.prepare(epoch)
@@ -614,6 +668,8 @@ class Listener:
                     self._fail("")
         finally:
             self._close()
+            # Always, and under the lock a post holds: a frame being queued this moment is answered too.
+            self._fail_all("stopped")
 
     def _step(self):
         if not self.plan:
@@ -640,6 +696,8 @@ class Listener:
         heard = self.radio.receive(0.25, self._stop.wait)
         if heard is not None:
             self._heard(*heard)
+        if self._outbox:
+            self._send(heard is None and not self._stop.is_set())
         replan, self._replan = self._replan, None
         if replan and replan != self.plan:
             current = self.plan[self.index]
@@ -654,6 +712,100 @@ class Listener:
             self._deadline = time.monotonic() + self.dwell
         self._save()
 
+    def _send(self, clear):
+        """At most one message goes, and only one whose setting the radio is on: a send never retunes and never
+        holds up the turn of the next setting. Frames queued together go one right after the other, so the note
+        that names this node is never left on air without the message it stands before."""
+        now = time.monotonic()
+        with self._posting:
+            items = list(self._outbox)
+        held = {id(item) for item in items}
+        chosen = None
+        for item in items:
+            owed = item is self._owed
+            if now >= (max(item.expires, self._owed_at + OWED_SECONDS) if owed else item.expires):
+                held.discard(id(item))
+                self._drop(item, "expired")
+            elif item.profile not in self.plan:
+                held.discard(id(item))
+                self._drop(item, "no turn")
+            elif chosen is None and item.profile == self.plan[self.index] \
+                    and (item.lead is None or id(item.lead) not in held):
+                chosen = item
+        if chosen is None or not clear or chosen.profile != getattr(self.radio, "profile", None):
+            return
+        # What was queued behind the chosen frame to go with it, in order.
+        group = [chosen]
+        for item in items:
+            if item.lead is group[-1] and id(item) in held:
+                group.append(item)
+        owed = chosen is self._owed
+        if not owed and now - self._sent_at < SEND_GAP_SECONDS:
+            return
+        seconds = [sx1262.airtime(item.profile, len(item.frame)) for item in group]
+        if len(self.plan) > 1 and self._deadline - now < sum(seconds) * 1.5 + 0.2 * len(group):
+            return
+        try:
+            dbm, reason = self.permit(chosen) if self.permit else (None, "off")
+        except Exception:
+            faults.note("LoRa send")
+            dbm, reason = None, "permit"
+        if dbm is None:
+            return self._drop_all(group, reason)
+        for place, item in enumerate(group):
+            if self._stop.is_set():
+                return                  # what is left is answered as stopped: nothing is started after a stop
+            try:
+                result, on_air = self.radio.transmit(item.frame, item.profile, min(dbm, item.dbm), self._stop.wait)
+            except sx1262.TxRefused as exc:
+                return self._drop_all(group[place:], str(exc))
+            except Exception:
+                # It may have gone on air before the radio failed, so its time is counted.
+                self._drop(item, "radio", seconds[place])
+                raise
+            if result == sx1262.TX_BUSY:
+                if place:
+                    # Its first part is on air already: it goes as soon as the channel is free, without the wait
+                    # that keeps two messages apart.
+                    self._owed, self._owed_at = item, time.monotonic()
+                return
+            self._sent_at = time.monotonic()
+            self._drop(item, result, on_air)
+            if result != sx1262.SENT:
+                return self._drop_all(group[place + 1:], result)
+
+    def _drop_all(self, items, detail):
+        for item in items:
+            self._drop(item, detail)
+
+    def _drop(self, item, detail, seconds=0.0):
+        with self._posting:
+            for index, queued in enumerate(self._outbox):
+                if queued is item:
+                    del self._outbox[index]
+                    break
+            else:
+                return
+            if item is self._owed:
+                self._owed = None
+        self._done(item, detail, seconds)
+
+    def _fail_all(self, reason):
+        with self._posting:
+            items = list(self._outbox)
+            self._outbox.clear()
+            self._owed = None
+        for item in items:
+            self._done(item, reason, 0.0)
+
+    @staticmethod
+    def _done(item, detail, seconds):
+        if item.done is not None:
+            try:
+                item.done("sent" if detail == sx1262.SENT else "failed", detail, seconds)
+            except Exception:
+                faults.note("LoRa send")
+
     def _heard(self, raw, rssi, snr, crc_ok):
         if not crc_ok:
             return
@@ -666,8 +818,16 @@ class Listener:
         if not self.gate():
             return
         self.packets += 1
-        packet = meshpackets.decode(raw, self.plan[self.index].protocol)
+        taps = self.taps
+        packet = meshpackets.decode(raw, self.plan[self.index].protocol, texts=bool(taps))
+        for tap in taps:
+            try:
+                tap(self, raw, rssi, snr, packet)
+            except Exception:
+                faults.note("LoRa screen feed")
         if packet is None:
+            return
+        if self.own and (packet.get("network"), packet.get("node")) in self.own:
             return
         fix = self.gps.snapshot()
         epoch = self._time(fix)
@@ -690,6 +850,7 @@ class Listener:
     def _fail(self, reason):
         """A cap that answered before and now does not was pulled off: the listener waits for it to come back."""
         self._close()
+        self._fail_all("radio")
         self._failed_at = time.monotonic()
         if reason == sx1262.ABSENT and self._opened:
             if self.state != REMOVED:

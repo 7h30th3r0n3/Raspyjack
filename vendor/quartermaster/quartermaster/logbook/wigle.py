@@ -26,13 +26,15 @@ LOG_GLOB = "quartermaster_*.wigle.csv"
 JOURNAL_GLOB = ".quartermaster_*.wigle.csv.part"
 SYNC_SECONDS = 5.0
 DEVICE_TREE_MODEL = Path("/proc/device-tree/model")
-DISPLAY_SIZES = {"cardputer": "320x170", "st7735-128": "128x128", "st7789-240": "240x240"}
+DISPLAY_SIZES = {"cardputer": "320x170", "st7735-128": "128x128", "st7789-240": "240x240", "r36max": "720x720"}
 
 
 def pre_header(os_version="", *, display_profile="cardputer"):
     display = DISPLAY_SIZES[display_profile]
     model, board = "CardputerZero", "M5Stack CardputerZero"
-    if display_profile != "cardputer":
+    if display_profile == "r36max":
+        model = board = "R36MAX"
+    elif display_profile != "cardputer":
         try:
             board = one_line(DEVICE_TREE_MODEL.read_text(errors="replace")).strip() or "Raspberry Pi"
         except OSError:
@@ -209,6 +211,17 @@ def data_rows(path, limit=None):
     except OSError:
         return None
     return count
+
+
+def rows(path):
+    """The observation rows of a log, one at a time, each as its list of fields in the order of COLUMNS. A line that
+    is damaged or cut short comes as None, so that the reader can count it. A file that is not a WiGLE log has no
+    rows at all. A log saved on Windows, with CR LF line ends, reads the same."""
+    with open(path, "r", encoding="utf-8", errors="replace", newline="") as source:
+        if not source.readline().startswith("WigleWifi-") or source.readline().rstrip("\r\n") != ",".join(COLUMNS):
+            return
+        for line in source:
+            yield _fields(line[:-2] + "\n" if line.endswith("\r\n") else line)
 
 
 def prune_empty(directory):

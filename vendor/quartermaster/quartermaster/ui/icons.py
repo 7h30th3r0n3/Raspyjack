@@ -119,9 +119,46 @@ def podium(d, s):
                             radius=round(s * 0.05), fill=INK)
 
 
-ICONS = {"wifi": wifi, "eye": eye, "folder": folder, "cloud": cloud, "chip": chip, "sliders": sliders, "key": key,
+def tower(d, s):
+    """A mast that sends to both sides."""
+    cx, cy = s * 0.5, s * 0.34
+    for r in (0.27, 0.45):
+        _arc(d, cx, cy, s * r, 140, 220, max(1, s * 0.12))
+        _arc(d, cx, cy, s * r, 320, 40, max(1, s * 0.12))
+    d.polygon([(cx - s * 0.07, cy), (cx + s * 0.07, cy), (cx + s * 0.25, s * 0.96), (cx - s * 0.25, s * 0.96)],
+              fill=INK)
+    _disc(d, cx, cy, s * 0.12)
+
+
+def plane(d, s):
+    """An aircraft seen from above, nose up."""
+    d.polygon([(s * 0.50, s * 0.03), (s * 0.58, s * 0.16), (s * 0.58, s * 0.38), (s * 0.97, s * 0.60),
+               (s * 0.97, s * 0.70), (s * 0.58, s * 0.60), (s * 0.56, s * 0.80), (s * 0.70, s * 0.90),
+               (s * 0.70, s * 0.97), (s * 0.50, s * 0.92), (s * 0.30, s * 0.97), (s * 0.30, s * 0.90),
+               (s * 0.44, s * 0.80), (s * 0.42, s * 0.60), (s * 0.03, s * 0.70), (s * 0.03, s * 0.60),
+               (s * 0.42, s * 0.38), (s * 0.42, s * 0.16)], fill=INK)
+
+
+def mesh(d, s):
+    """Three nodes that reach each other."""
+    points = ((s * 0.50, s * 0.17), (s * 0.15, s * 0.80), (s * 0.85, s * 0.80))
+    for i, start in enumerate(points):
+        d.line([start, points[(i + 1) % 3]], fill=INK, width=max(1, round(s * 0.08)))
+    for x, y in points:
+        _disc(d, x, y, s * 0.15)
+
+
+def speaker(d, s):
+    """A loudspeaker seen from the side, with the sound it gives."""
+    d.polygon([(s * 0.06, s * 0.36), (s * 0.24, s * 0.36), (s * 0.50, s * 0.12), (s * 0.50, s * 0.88),
+               (s * 0.24, s * 0.64), (s * 0.06, s * 0.64)], fill=INK)
+    for r in (0.20, 0.38):
+        _arc(d, s * 0.50, s * 0.50, s * r, 310, 50, max(1, s * 0.10))
+
+
+ICONS = {"speaker": speaker, "wifi": wifi, "eye": eye, "folder": folder, "cloud": cloud, "chip": chip, "sliders": sliders, "key": key,
          "anchor": anchor, "pin": pin, "alert": alert, "record": record, "phone": phone, "bolt": bolt,
-         "podium": podium}
+         "podium": podium, "tower": tower, "plane": plane, "mesh": mesh}
 
 
 @lru_cache(maxsize=None)

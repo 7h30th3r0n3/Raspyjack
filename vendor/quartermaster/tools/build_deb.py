@@ -127,7 +127,7 @@ def build(out, target="cardputer"):
         control = stage / "DEBIAN"
         control.mkdir()
         if pi:
-            (doc / "diy.md").write_text(pi_guide(version.partition("~")[0]), encoding="utf-8")
+            (doc / "diy.md").write_text(pi_guide(version), encoding="utf-8")
             (doc / "screens").mkdir()
             shutil.copy2(HERE / "docs/screens/waveshare-preview.png", doc / "screens")
             shutil.copytree(HERE / "docs/screens/diy", doc / "screens/diy")

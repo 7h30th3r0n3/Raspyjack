@@ -7,6 +7,7 @@ from quartermaster.logbook import wigle
 from quartermaster.logbook.tracker import BLE, BT, WIFI
 from quartermaster.lora import mesh, sx1262
 from quartermaster.online import uploads
+STARTING = "Bluetooth discovery is starting"   # never sent by the stock scanner; kept for older saved summaries
 from quartermaster.ui.gfx import (AMBER, BAND_COLOR, BG, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, MUTED,
                                   RED, SURFACE, TEXT, W, clock, font, rssi_color)
 from quartermaster.ui.screens.base import TOP, Screen, fmt_rssi, plural
@@ -24,6 +25,11 @@ def gps_text(fix):
     if fix.get("source", "none") == "none":
         return "No GPS found"
     return "Searching for a fix"
+
+
+def radio_name(app):
+    """The LoRa cap, or the USB LoRa stick in use by its name."""
+    return getattr(app.cap, "label", "LoRa cap")
 
 
 def gps_help(app):
@@ -67,10 +73,17 @@ class Wardrive(Screen):
 
     def __init__(self, app):
         self.filter = app.cfg.get("live_list", "all")
+        # A LoRa wardrive: mesh nodes alone, so the screen counts and lists those.
+        self.lora_only = bool(getattr(app.drive, "lora_only", False))
+        self._nodes, self._nodes_at = [], None
+        if self.lora_only:
+            self.title = "LORA WARDRIVE"
 
     def hints(self, app):
         if app.drive is not None and app.drive.waiting:
             hints = [("OK", "Stop"), ("Esc", "Menu")]
+        elif self.lora_only:
+            hints = [("OK", "Stop + save"), ("Esc", "Menu")]
         else:
             hints = [("OK", "Stop + save"), ("Tab", self.LABEL[self.filter]), ("Esc", "Menu")]
         if app.drive is not None and app.drive.watch is not None:
@@ -103,18 +116,23 @@ class Wardrive(Screen):
             return "GPS fix lost. Logging pauses until it is back.", AMBER
         if not waiting and s["gps_weak"]:
             return "GPS fix is too weak. Logging waits for a better one.", AMBER
+        if s.get("lora_only"):
+            if s.get("lora") is None:
+                return "Waiting for the %s. Nothing is logged yet." % radio_name(app), AMBER
+            if s["lora"].get("state") == mesh.REMOVED:
+                return "%s removed. Logging pauses until it is back." % radio_name(app), AMBER
         errors = ["%s: %s" % (a["interface"], a["error"]) for a in s["adapters"] if a.get("error")]
         if errors:
             return errors[0], AMBER
-        if app.hw.stalled:
+        if app.hw.stalled and not s.get("lora_only"):
             return "%s is not starting. See Hardware." % app.hw.stalled[0]["label"], AMBER
         parked = (s.get("power") or {}).get("parked")
         if parked:
             return "%s paused to save USB power. Use a powered hub." % parked[0], AMBER
-        if s["ble_error"]:
+        if s["ble_error"] and s["ble_error"] != STARTING:     # a scan starting again is not a problem to show
             return s["ble_error"], AMBER
         if not app.square and (s.get("lora") or {}).get("state") == mesh.FAILED:
-            return "The LoRa cap stopped listening. See Hardware.", AMBER
+            return "The %s stopped listening. See Hardware." % radio_name(app), AMBER
         if not app.square and s.get("lora") is not None and not app.cfg.get("country_set"):
             return "LoRa uses the %s band. Set your country in Settings." % sx1262.region_name(
                 app.cfg.get("country", "US")), AMBER
@@ -137,13 +155,20 @@ class Wardrive(Screen):
         if drive is None:
             return
         s = drive.status()
+        if s.get("lora_only"):
+            return self.render_lora(c, app, s)
         waiting = s["waiting_for_fix"]
         y = TOP - 1
         x = 4
         if waiting:
             self.waiting(c, app, s, y)
         else:
-            counters = (("WI-FI", s["wifi"], GOLD), ("BLUETOOTH", s["ble"], CYAN), ("LOGGED", s["rows"], GREEN))
+            # The status line puts GPS and Wi-Fi problems first, so a stopped Bluetooth scan shows on its own counter.
+            stopped = s.get("ble_error") and s["ble_error"] != STARTING
+            # Nodes scan Bluetooth on their own radios, so they can keep the count moving while this one is stopped.
+            off = "BT: NODES ONLY" if s.get("ble_nodes") else "BLUETOOTH OFF"
+            ble = (off, s["ble"], AMBER) if stopped else ("BLUETOOTH", s["ble"], CYAN)
+            counters = (("WI-FI", s["wifi"], GOLD), ble, ("LOGGED", s["rows"], GREEN))
             for i, (label, value, color) in enumerate(counters):
                 cx = 4 + i * 105
                 c.rect((cx, y, cx + 101, y + 43), fill=SURFACE, radius=5)
@@ -232,9 +257,74 @@ class Wardrive(Screen):
         if not devices:
             c.text_center(W // 2, y + 14, "Listening…", font("ui", 11), MUTED)
 
+    def render_lora(self, c, app, s):
+        """A LoRa wardrive: the mesh nodes and packets heard, and the nodes latest first."""
+        from quartermaster.lora import session
+        from quartermaster.ui import lora_screens
+        from quartermaster.ui.recon_screens import BANNER_H, BANNER_TOP, banner_y, drive_alert, quiet_text
+        drive = app.drive
+        live, lora, waiting = drive.mesh, s.get("lora") or {}, s["waiting_for_fix"]
+        listening = live is not None and lora.get("state") == mesh.LISTENING
+        y, x = TOP - 1, 4
+        if waiting:
+            self.waiting(c, app, s, y)
+        else:
+            for i, (label, value, color) in enumerate((("MESH NODES", s.get("mesh") or 0, GREEN),
+                                                       ("PACKETS", lora.get("packets", 0), CYAN))):
+                cx = 4 + i * 158
+                c.rect((cx, y, cx + 154, y + 43), fill=SURFACE, radius=5)
+                c.text((cx + 6, y + 2), label, font("ui", 8), MUTED)
+                text = "{:,}".format(value)
+                size = 30 if len(text) <= 7 else 24
+                c.put((cx + 6, y + 41), text, font("display", size), color, "ls")
+        y += 46
+        watch = s.get("watch")
+        quiet = quiet_text(drive.watch)
+        if quiet:
+            x += c.pill(x, y, "Q " + quiet, font("monob", 8), BG, MUTED, height=11) + 4
+        elif watch and watch["alerts"]:
+            x += c.pill(x, y, "!%d" % watch["alerts"], font("monob", 8), BG, RED if watch["urgent"] else AMBER,
+                        height=11) + 4
+        self.notices(app, s)
+        detail, small = lora.get("detail", ""), font("ui", 8)
+        if detail and W - 4 - int(c.text_width(detail, small)) >= x + 2:
+            c.text_right(W - 4, y + 1, detail, small, MUTED if lora.get("state") == mesh.LISTENING else AMBER)
+        y += 14
+        bottom = CONTENT_BOTTOM
+        if app.screen is self and drive_alert(app) is not None:
+            if banner_y(app, self) == BANNER_TOP:
+                bottom = BANNER_TOP - 2
+            else:
+                y = self.BANNER_Y + BANNER_H + 3
+        warning = self.warning(app, s)
+        if warning:
+            c.text((5, y - 1), warning[0], font("ui", 9), warning[1], width=W - 10)
+            y += 12
+        if waiting:
+            if listening:
+                c.text_center(W // 2, y + 4, "The %s is listening. Nothing is counted yet." % radio_name(app),
+                              font("ui", 9), MUTED)
+                y += 13
+            c.text_center(W // 2, y + 4, "The timer, the counters and the log start at the fix.", font("ui", 9),
+                          MUTED)
+            return
+        if live is None:
+            return
+        now = time.monotonic()
+        if self._nodes_at is None or now - self._nodes_at >= 1.0:      # sorted once a second, not on every frame
+            self._nodes, self._nodes_at = session.nodes(live, 12), now
+        shown = self._nodes[:max(0, (bottom - y) // 17)]
+        for node in shown:
+            lora_screens.LoraScreen.node_row(c, y, node, live.now())
+            y += 17
+        if not self._nodes and listening:
+            c.text_center(W // 2, y + 14, "Listening…", font("ui", 11), MUTED)
+
     def handle(self, key, app):
         if key in ("ENTER", "S"):
             app.ask_stop_wardrive()
+        elif self.lora_only and key.name in ("TAB", "LEFT", "RIGHT"):
+            pass                                            # one list: nothing to switch between
         elif key == "A" and app.drive is not None and app.drive.watch is not None:
             from quartermaster.ui.recon_screens import DriveAlerts
             app.push(DriveAlerts())
@@ -256,7 +346,8 @@ class Summary(Screen):
         self.title = "WARDRIVE SAVED" if saved and not status["failed"] else "WARDRIVE ENDED"
 
     def hints(self, app):
-        return [("Esc", "Menu"), ("L", "Logs"), ("U", "Uploads"), ("W", "New wardrive")]
+        again = "New LoRa drive" if self.s.get("lora_only") else "New wardrive"
+        return [("Esc", "Menu"), ("L", "Logs"), ("U", "Upload now"), ("W", again)]
 
     @property
     def saved(self):
@@ -269,6 +360,13 @@ class Summary(Screen):
         s = self.s
         files = s.get("files", 0)
         saved = self.saved
+        if s.get("lora_only"):
+            nothing = "Nothing" if s["failed"] else "Nothing: GPS never had a fix" if s.get("waiting_for_fix") \
+                else "Nothing: no mesh node was heard"
+            return [("Mesh nodes", "{:,}".format(s.get("mesh") or 0)),
+                    ("Packets heard", "{:,}".format((s.get("lora") or {}).get("packets", 0))),
+                    ("Time", "No fix" if s.get("waiting_for_fix") else clock(s["elapsed"])),
+                    ("Saved as", saved.rsplit("/", 1)[-1][14:29] if saved else nothing)]
         rows = [("Wi-Fi networks", "{:,}".format(s["wifi"])), ("Bluetooth devices", "{:,}".format(s["ble"])),
                 ("2.4 / 5 / 6 GHz", "%d / %d / %d" % tuple(s["bands"].get(b, 0) for b in ("2.4", "5", "6"))),
                 ("WiGLE rows", "{:,}".format(s["rows"])),
@@ -309,13 +407,15 @@ class Summary(Screen):
                  if info["configured"] and service in uploads.sites(saved)]
         if s.get("waiting_for_fix"):
             text, color = "Start again once the GPS has a fix.", AMBER
+        elif not saved and s.get("lora_only"):
+            text, color = "No mesh node was heard, so nothing was saved.", MUTED
         elif not saved:
             text, color = "A GPS fix is needed before rows can be logged.", MUTED
         elif not sites:
             text, color = ("Add your upload keys under Settings > Keys." if app.square
                            else "Press K to add your upload keys."), AMBER
         elif not status["auto"]:
-            text, color = ("Automatic uploads are off. Open Uploads to send it." if app.square
+            text, color = ("Automatic uploads are off. Press K3 and choose Upload now." if app.square
                            else "Automatic uploads are off. Press U to send it."), MUTED
         else:
             text, color = "Uploading to %s." % ", ".join(sites), GREEN
@@ -325,11 +425,11 @@ class Summary(Screen):
         if key == "L":
             app.open("Logs")
         elif key == "U":
-            app.open("Uploads")
+            app.upload_now()
         elif key == "K":
             app.open("Keys")
         elif key == "W":
-            app.start_wardrive()
+            app.start_wardrive(lora_only=bool(self.s.get("lora_only")))
         elif key in ("ESC", "BACKSPACE", "ENTER"):
             app.home()
         else:

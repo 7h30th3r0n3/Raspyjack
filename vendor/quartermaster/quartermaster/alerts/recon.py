@@ -11,7 +11,7 @@ from bisect import bisect_left
 import re
 import struct
 
-from quartermaster.alerts.recon_vendors import VENDOR_PREFIXES
+from quartermaster.radio.vendor_prefixes import VENDOR_PREFIXES
 
 NONE, LOW, MEDIUM, STRONG = 0, 1, 2, 3
 CONFIDENCE_NAMES = {NONE: "Unclassified", LOW: "Weak indicator", MEDIUM: "Medium evidence", STRONG: "Strong signature"}
@@ -39,22 +39,23 @@ CATEGORY_LABELS = {
     "hacker": "Hacker hardware",
     "listener": "Smart speaker",
     "adult": "ADULT DEVICE",
+    "karr": "KARR car alarm",
 }
 CATEGORY_SHORT = {
     "flock": "FLOCK", "axon": "AXON", "glasses": "GLASSES", "skimmer": "SKIMMER", "raven": "RAVEN",
     "airtag": "AIRTAG", "drone": "DRONE", "alpr": "ALPR", "camera": "CAMERA", "samsung_tag": "SMARTTAG",
     "google_tag": "FIND HUB", "tile": "TILE", "ring": "RING", "ibeacon": "IBEACON", "hacker": "HACKER",
-    "listener": "SPEAKER", "adult": "ADULT",
+    "listener": "SPEAKER", "adult": "ADULT", "karr": "KARR",
 }
 CATEGORIES = tuple(CATEGORY_LABELS)
 OFF_BY_DEFAULT = ("ibeacon", "listener", "adult")
 # Higher sorts first on the Recon list.
 PRIORITY = {"flock": 100, "alpr": 100, "axon": 95, "ring": 90, "camera": 90, "glasses": 90, "drone": 85,
             "hacker": 50, "raven": 50, "skimmer": 50, "airtag": 10, "samsung_tag": 10, "google_tag": 10, "tile": 10,
-            "ibeacon": 10, "listener": 10, "adult": 10}
+            "ibeacon": 10, "listener": 10, "adult": 10, "karr": 10}
 
 _FAMILY_PRIORITY = {"Flock": 100, "Alpr": 100, "Axon": 95, "Ring": 90, "Camera": 90, "Meta": 90, "Drone": 85,
-                    "Flipper": 75, "Listener": 10, "Fox": 10, "Adult": 10, "Wifi": 20, "Ble": 20}
+                    "Flipper": 75, "Listener": 10, "Fox": 10, "Adult": 10, "Karr": 10, "Wifi": 20, "Ble": 20}
 _TRACKER_FAMILIES = {"Tracker", "SmartTag", "GoogleTag", "Tile", "IBeacon"}
 
 
@@ -71,6 +72,7 @@ def _contains(haystack, needle):
 # Match the start of a name or model word. "Saxon Speaker" and "Interflock"
 # contain the same letters as camera brands.
 _AXON_WORD = re.compile(r"(?<![a-z0-9])(?:axon|bodyworn)", re.I | re.ASCII)
+_BODYWORN_WORD = re.compile(r"(?<![a-z0-9])bodyworn", re.I | re.ASCII)
 _FLOCK_WORD = re.compile(r"(?<![a-z0-9])(?:flock|penguin|pigvision)", re.I | re.ASCII)
 
 
@@ -188,6 +190,15 @@ def adult_name(name):
     return name in _ADULT_NAMES or name.startswith(_ADULT_PREFIXES) or _ADULT_HANDY.match(name) is not None
 
 
+# The remote module of a KARR Security car alarm, which car dealers fit: "QT " (Bluetooth) or "DR " (Bluetooth and
+# cellular) and eight characters of its serial number. From the wardriving survey in "BLE Theft Auto" (UC San Diego).
+_KARR_NAME = re.compile(r"(?:QT|DR) (?=[0-9A-Za-z]*[0-9])[0-9A-Za-z]{8}", re.ASCII)
+
+
+def karr_name(name):
+    return _KARR_NAME.fullmatch(name) is not None
+
+
 def adult_hint(name):
     """A name that may belong to an adult toy once its services are known."""
     return name.startswith("LOVE-") or name in _KIIROO_NAMES
@@ -211,10 +222,12 @@ def named(name, base):
         serial = len(name) == 10 and name.isdigit() and name.isascii()
         if _fs_name(name) or serial or _equal_name(name, "FS Ext Battery") or _FLOCK_WORD.search(name):
             return ("Flock", LOW, "Flock/battery name match; arbitrary names are unverified")
+        if _BODYWORN_WORD.search(name):
+            return ("Axon", STRONG, "BodyWorn body camera name; spoofable")
         if _AXON_WORD.search(name):
             return ("Axon", LOW, "Axon name match; arbitrary names are unverified")
         if _contains(name, "flipper"):
-            return ("Flipper", LOW, "Flipper name match; arbitrary names are unverified")
+            return ("Flipper", MEDIUM, "Flipper name; names can be changed")
     if _named_prefix(name, "biscuit"):
         return ("Biscuit", LOW, "Biscuit name; Pro/Ultra model unverified")
     if _named_prefix(name, "flipper"):
@@ -225,6 +238,8 @@ def named(name, base):
         return ("Tracker", LOW, "AirTag advertised name only")
     if _contains(name, "pwnagotchi"):
         return ("Pwnagotchi", LOW, "advertised name; spoofable")
+    if base == "Wifi" and name[:10].lower() == "pineapple_":
+        return ("Pineapple", MEDIUM, "WiFi Pineapple's own network name; spoofable")
     if _contains(name, "pineapple") or _contains(name, "hak5"):
         return ("Pineapple", LOW, "advertised name; model unverified")
     if _contains(name, "nyanbox"):
@@ -234,8 +249,14 @@ def named(name, base):
     if (_contains(name, "ray-ban") or _contains(name, "rayban") or _contains(name, "oakley meta")
             or _named_prefix(name, "spectacles")):
         return ("Meta", LOW, "advertised glasses name")
+    if base == "Wifi" and (name[:4].lower() in ("ab2-", "ab3-", "ab4-") or name[:5].lower() == "axon-"):
+        return ("Axon", STRONG, "Axon body camera hotspot name; spoofable")
     if any(_named_prefix(name, p) for p in ("axon", "AB2", "AB3", "AB4")):
         return ("Axon", LOW, "camera-like advertised name")
+    if base == "Wifi" and _equal_name(name, "Flock Camera"):
+        # A network named just "Flock" stays weak: one heard on a real drive
+        # was not a camera.
+        return ("Flock", MEDIUM, "Flock camera network name; spoofable")
     if _named_prefix(name, "flock"):
         return ("Flock", LOW, "advertised Flock name")
     if _named_prefix(name, "ring"):
@@ -249,7 +270,7 @@ def named(name, base):
     if _named_prefix(name, "penguin") or _named_prefix(name, "pigvision"):
         return ("Flock", LOW, "Flock research name; accessory/camera unverified")
     if len(name) >= 5 and name[:5].lower() == "pwned":
-        return ("Pineapple", LOW, "pwned SSID/name prefix; hardware unverified")
+        return ("Pineapple", MEDIUM if base == "Wifi" else LOW, "pwned SSID/name prefix; hardware unverified")
     if _named_prefix(name, "deauther"):
         return ("Pineapple", LOW, "deauther-style name; hardware unverified")
     if any(_named_prefix(name, p) for p in ("HC-03", "HC-05", "HC-06", "HC-08", "RN42", "BT04-A")):
@@ -479,8 +500,7 @@ def parse_wifi(p):
             f["match"] = ("Flock", MEDIUM, "Flock research OUI + wildcard probe IE fingerprint; spoofable")
         peer = _peer_name(p[36:]) if beacon else None
         if peer:
-            f["match"] = ("Pwnagotchi", STRONG if p[10:16] == b"\xde\xad\xbe\xef\xde\xad" else MEDIUM,
-                          "Pwnagotchi peer name + counter fields; spoofable")
+            f["match"] = ("Pwnagotchi", STRONG, "Pwnagotchi peer name + counter fields; spoofable")
             f["name"] = peer
         elif f["match"][1] == NONE and p[10:13] == b"\x00\x13\x37":
             f["match"] = ("Pineapple", LOW, "Marauder OUI heuristic; Pager model unverified")
@@ -624,6 +644,10 @@ _FOX = bytes((0x90, 0x4b, 0x5a, 0xc6, 0x44, 0x5f, 0x26, 0x8e, 0x2b, 0x45, 0x14, 
 _BISCUIT = bytes((0x4b, 0x91, 0x31, 0xc3, 0xc9, 0xc5, 0xcc, 0x8f, 0x9e, 0x45, 0xb5, 0x1f, 0x01, 0xc2, 0xaf, 0x4f))
 _FLOCK_SERVICE = bytes((0x6f, 0x2e, 0x17, 0xdf, 0x14, 0x18, 0xe5, 0x9f, 0xa8, 0x46, 0x32, 0x95, 0x38, 0xbb, 0xcc, 0xe8))
 _DULT = bytes((0x85, 0x2a, 0x9f, 0x57, 0xc5, 0x2a, 0xed, 0x88, 0x26, 0xc2, 0xf4, 0x12, 0x01, 0x00, 0x19, 0x15))
+# HeyCyan camera glasses: 7905fff0-b5ce-4e99-a40f-4b1e122d00d0, in the order it is sent.
+_HEYCYAN = bytes.fromhex("7905fff0b5ce4e99a40f4b1e122d00d0")[::-1]
+# Bluetooth company IDs of camera makers, from the Bluetooth SIG list.
+CAMERA_COMPANIES = {0x0c19: "Arlo", 0x0e25: "Hikvision", 0x05a1: "Yi", 0x02f2: "GoPro"}
 
 
 def _assigned_uuid16(d, width):
@@ -671,16 +695,16 @@ def parse_ble(p, adv_length=0):
                        "axon_service", "smarttag", "biscuit", "flock_service", "snap", "snap_service", "vuzix",
                        "chipolo", "axon_bwc", "raven", "tile", "google", "ibeacon", "serial", "fox",
                        "google_service", "drone_service", "apple_pairing", "ibeacon_extra", "sonos",
-                       "flipper_company", "findmy_near", "airtag_unpaired", "siri", "lovense", "realtek", "uart",
-                       "kiiroo", "lovespouse", "lovense_maker", "svakom"), False)
-    raven_services, appearance, name, drone, company, toy = 0, 0, "", None, None, None
+                       "camera_company", "findmy_near", "airtag_unpaired", "siri", "lovense", "realtek", "uart",
+                       "kiiroo", "lovespouse", "lovense_maker", "svakom", "heycyan"), False)
+    raven_services, name, drone, company, toy = 0, "", None, None, None
     beacon = owner = None
     other_maker = False
 
     def service(uuid):
         nonlocal raven_services
         s["findmy"] |= uuid == 0xfd44
-        s["flipper"] |= 0x3080 <= uuid <= 0x3083
+        s["flipper"] |= 0x3081 <= uuid <= 0x3083
         s["axon_service"] |= uuid in (0xfc81, 0xfe6b, 0xfe6c)
         s["smarttag"] |= uuid == 0xfd5a
         s["meta_service"] |= uuid in (0xfd5f, 0xfeb7, 0xfeb8)
@@ -703,8 +727,6 @@ def parse_ble(p, adv_length=0):
         if (t in (2, 3) and z % 2) or (t in (4, 5) and z % 4) or (t in (6, 7) and z % 16) or \
                 (t == 0x16 and z < 2) or (t == 0x20 and z < 4) or (t == 0x21 and z < 16):
             return f
-        if t == 0x19 and z == 2:
-            appearance = d[0] | d[1] << 8
         if t in (8, 9) and z:
             name = safe_text(d[:63])
         if t == 0xff and z >= 2:
@@ -719,7 +741,8 @@ def parse_ble(p, adv_length=0):
             s["chipolo"] |= cid == 0x08c3
             s["snap"] |= cid == 0x03c2
             s["sonos"] |= cid == 0x05a7
-            s["flipper_company"] |= cid == 0x0e29
+            if cid in CAMERA_COMPANIES:
+                s["camera_company"] = CAMERA_COMPANIES[cid]
             s["realtek"] |= cid == 0x005d
             s["lovespouse"] |= cid == 0x00ff and d[2:10] == _LOVESPOUSE
             s["lovense_maker"] |= cid == 0x026c and d[2:4] == b"\xff\x21"
@@ -727,7 +750,9 @@ def parse_ble(p, adv_length=0):
             is_ibeacon = cid == 0x004c and z >= 25 and d[2] == 2 and d[3] == 0x15
             s["ibeacon"] |= is_ibeacon
             s["ibeacon_extra"] |= is_ibeacon and z > 25
-            s["apple_pairing"] |= cid == 0x004c and z == 29
+            # A 30-byte Apple advert is how an AirTag looks, but not a pairing advert
+            # (0x07): that is AirPods, unless its model is the AirTag's, which airtag_unpaired catches.
+            s["apple_pairing"] |= cid == 0x004c and z == 29 and d[2] != 0x07
             if cid == 0x004c and z >= 4:
                 s["findmy"] |= d[2] == 0x12 and d[3] == 0x19 and z >= 29
                 if d[2] == 0x12 and d[3] == 0x19 and z >= 5:
@@ -764,6 +789,7 @@ def parse_ble(p, adv_length=0):
             body = d[width:]
             if data_uuid == 0xfeaa and body[0] in (0x40, 0x41) and len(body) in (21, 22, 33, 34):
                 s["google"] = True
+                owner = owner or ("away from owner" if body[0] == 0x41 else "with owner")
             if data_uuid == 0xfffa and len(body) >= 27 and body[0] == 0x0d:
                 drone = _merge_drone(drone, decode_remote_id(body[2:]))
         if t in (6, 7, 0x21) and z >= 16:
@@ -772,6 +798,7 @@ def parse_ble(p, adv_length=0):
                 chunk = d[j:j + 16]
                 s["biscuit"] |= chunk == _BISCUIT
                 s["flock_service"] |= chunk == _FLOCK_SERVICE
+                s["heycyan"] |= chunk == _HEYCYAN
                 s["dult"] |= chunk == _DULT
                 s["lovense"] |= chunk[:10] == _LOVENSE_SERVICE
                 s["uart"] |= chunk == _NORDIC_UART
@@ -792,10 +819,9 @@ def parse_ble(p, adv_length=0):
     elif drone:
         match = ("Drone", STRONG, "decoded Remote ID broadcast; position and identity self-reported")
     elif s["axon_bwc"]:
-        match = ("Axon", MEDIUM, "BWCDEVICE body-camera payload marker; spoofable, recording unknown")
+        match = ("Axon", STRONG, "BWCDEVICE body-camera payload marker; spoofable, recording unknown")
     elif s["axon_company"] or s["axon_service"]:
-        match = ("Axon", STRONG if s["axon_company"] and s["axon_service"] else MEDIUM,
-                 "Axon/TASER company or member service ID; model/recording unknown")
+        match = ("Axon", STRONG, "Axon/TASER company or member service ID; model/recording unknown")
     elif s["flock_service"]:
         match = ("Flock", STRONG, "Flock accessory 128-bit service; camera presence unverified")
     elif s["xuntong"] and (battery or numeric):
@@ -808,6 +834,11 @@ def parse_ble(p, adv_length=0):
         match = ("Meta", MEDIUM, "Meta/Luxottica + Meta service composite; recording unknown")
     elif s["snap"] and s["snap_service"]:
         match = ("Meta", MEDIUM, "Snap company + FE45 service; model/recording unknown")
+    elif s["heycyan"]:
+        match = ("Meta", MEDIUM, "HeyCyan camera glasses service; recording unknown")
+    elif s["camera_company"]:
+        match = ("Camera", STRONG, "%s company ID; a camera of that maker, activity unknown"
+                 % s["camera_company"])
     elif s["raven"]:
         match = ("Raven", STRONG if raven_services == 0x1f else MEDIUM,
                  "exact Raven research service; spoofable, field validation pending")
@@ -831,14 +862,16 @@ def parse_ble(p, adv_length=0):
         match = ("Adult", MEDIUM, "Kiiroo name + its service; spoofable")
     elif s["realtek"] and name.startswith("SF "):
         match = ("Adult", MEDIUM, "Satisfyer name + its chip maker ID; spoofable")
+    elif karr_name(name):
+        match = ("Karr", MEDIUM, "KARR Security module name; a dealer-fitted car alarm, spoofable")
     elif s["smarttag"]:
-        match = ("SmartTag", MEDIUM, "Samsung FD5A service; owner and model unknown")
+        match = ("SmartTag", STRONG, "Samsung FD5A service; owner and model unknown")
     elif s["google"]:
         match = ("GoogleTag", STRONG, "Find Hub 40/41 frame and valid EID length; owner unknown")
     elif s["chipolo"]:
-        match = ("GoogleTag", LOW, "Chipolo identifier; network/model/owner unverified")
+        match = ("GoogleTag", MEDIUM, "Chipolo identifier; network/model/owner unverified")
     elif s["tile"]:
-        match = ("Tile", MEDIUM, "Tile-assigned service; owner unknown")
+        match = ("Tile", STRONG, "Tile-assigned service; owner unknown")
     elif s["findmy"]:
         match = ("Tracker", MEDIUM, "Find My protocol; may be AirTag or another accessory")
     elif s["findmy_near"]:
@@ -846,14 +879,11 @@ def parse_ble(p, adv_length=0):
     elif s["dult"]:
         match = ("Tracker", MEDIUM, "DULT tracker service; owner unknown")
     elif s["flipper"]:
-        match = ("Flipper", MEDIUM if appearance == 0x8600 or s["flipper_company"] else LOW,
-                 "Flipper Zero service; activity unverified")
-    elif s["flipper_company"]:
-        match = ("Flipper", MEDIUM, "Flipper Devices company ID; activity unverified")
+        match = ("Flipper", STRONG, "Flipper Zero service 3081-3083; activity unverified")
     elif s["ibeacon"]:
         match = ("IBeacon", LOW if s["ibeacon_extra"] else STRONG, "iBeacon format; common benign proximity beacon")
     elif s["siri"]:
-        match = ("Listener", MEDIUM, "Apple Hey Siri advert (HomePod class); spoofable")
+        match = ("Listener", STRONG, "Apple Hey Siri advert (HomePod class); spoofable")
     elif s["sonos"]:
         match = ("Listener", MEDIUM, "Sonos company or service ID; speaker with microphones")
     elif s["airtag_unpaired"]:
@@ -874,7 +904,7 @@ def parse_ble(p, adv_length=0):
         elif s["drone_service"]:
             match = ("Drone", LOW, "FFFA service; no valid aircraft Remote ID decoded")
         elif s["apple_pairing"]:
-            match = ("Tracker", LOW, "Apple pairing-size advert; may be AirTag, AirPods or other accessory")
+            match = ("Tracker", LOW, "Apple advert of an AirTag's size; may be another Find My accessory")
     return {"valid": True, "name": name, "company": company, "match": match, "drone": drone, "beacon": beacon,
             "owner": owner, "serial": numeric and company is None and match[0] == "Flock" and match[1] == LOW}
 
@@ -887,11 +917,11 @@ def _axon_match(signals):
     if signals & (_AXON_COMPANY | _AXON_SERVICE) == _AXON_COMPANY | _AXON_SERVICE:
         return ("Axon", STRONG, "Axon/TASER CID 034D + assigned service; model/recording unknown")
     for bit, confidence, evidence in (
+            (_AXON_BWC, STRONG, "BWCDEVICE body-camera payload marker; recording unknown"),
+            (_AXON_COMPANY, STRONG, "Axon/TASER manufacturer CID 034D; model/recording unknown"),
+            (_AXON_SERVICE, STRONG, "Axon/TASER service FC81/FE6B/FE6C; model/recording unknown"),
+            (_AXON_OUI, STRONG, "Axon public/source OUI 00:25:DF; model/recording unknown"),
             (_BODYCAM, MEDIUM, "WatchGuard / Digital Ally vendor; body-camera model/recording unknown"),
-            (_AXON_BWC, MEDIUM, "BWCDEVICE body-camera payload marker; recording unknown"),
-            (_AXON_COMPANY, MEDIUM, "Axon/TASER manufacturer CID 034D; model/recording unknown"),
-            (_AXON_SERVICE, MEDIUM, "Axon/TASER service FC81/FE6B/FE6C; model/recording unknown"),
-            (_AXON_OUI, MEDIUM, "Axon public/source OUI 00:25:DF; model/recording unknown"),
             (_AXON_COMPAT, LOW, "AXEOFF UUID/address match; custom UUID or random address"),
             (_AXON_NAME, LOW, "Axon / AB2 / AB3 / AB4 advertised name match"),
             (_AXON_RESEARCH, LOW, "SquachWatch Axon address match; shared radio vendor")):
@@ -962,6 +992,8 @@ def _inspect_axon_ble(p, adv_length, mac, address_type):
 
 
 def _with_axon(current, signals):
+    if current[0] == "Fox":
+        return current
     nxt = _axon_match(signals)
     if nxt[1] == NONE or current[1] > nxt[1]:
         return current
@@ -975,7 +1007,7 @@ _FAMILY_CATEGORY = {"Flock": "flock", "Alpr": "alpr", "Axon": "axon", "IBeacon":
                     "Tile": "tile", "Meta": "glasses", "Raven": "raven", "Skimmer": "skimmer",
                     "Pineapple": "hacker", "Pwnagotchi": "hacker", "Nyanbox": "hacker", "Halehound": "hacker",
                     "Flipper": "hacker", "Biscuit": "hacker", "Listener": "listener", "Fox": "hacker",
-                    "Adult": "adult"}
+                    "Adult": "adult", "Karr": "karr"}
 
 
 def _result(match, drone=None, beacon=None):
@@ -1041,8 +1073,8 @@ def classify_wifi(address, ssid="", frame=None, hopping=False):
     """Classify an AP from its BSSID and SSID, or a full 802.11 frame without FCS.
 
     With a frame from a monitor adapter, the result's "address" is the Flock device the frame points to, which for
-    a frame sent to a Flock prefix is not the sender."""
-    if frame is not None:
+    a frame sent to a Flock prefix is not the sender. An empty frame is a Wi-Fi client heard by its address alone."""
+    if frame:
         if len(frame) > MAX_WIFI_BYTES:
             return {"category": None, "confidence": NONE, "payload_valid": False}
         tier = flock_frame(frame, address, hopping)
@@ -1104,7 +1136,7 @@ def classify_ble(address, address_type, ad, adv_length=0):
     result = _result(match, parsed.get("drone"), parsed.get("beacon"))
     if parsed.get("name"):
         result["name"] = parsed["name"]
-    if parsed.get("owner") and result.get("category") == "airtag":
+    if parsed.get("owner") and result.get("category") in ("airtag", "google_tag"):
         result["owner"] = parsed["owner"]
     return result
 

@@ -39,5 +39,7 @@ if [ -d /run/systemd/system ]; then
 fi
 if command -v udevadm >/dev/null 2>&1; then
     udevadm control --reload-rules || true
+    # A LoRa stick plugged in before the install gets its permission now, without being plugged in again.
+    udevadm trigger --subsystem-match=usb --attr-match=idVendor=1a86 --attr-match=idProduct=5512 || true
 fi
 exit 0

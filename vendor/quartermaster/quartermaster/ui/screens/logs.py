@@ -9,8 +9,10 @@ from quartermaster.logbook import wigle
 from quartermaster.lora import mesh
 from quartermaster.online import accounts, uploads
 from quartermaster.ui.gfx import (AMBER, BG, CYAN, FAINT, GOLD, GREEN, LINE, MUTED, RED,
-                                  TEXT, font)
+                                  TEXT, W, font)
 from quartermaster.ui.screens.base import TOP, WHITE, Details, ListMixin, Screen, empty_state, plural, size_text, when
+from quartermaster.ui.screens.report import LogReport
+from quartermaster.ui.screens.uploads import Uploads, upload_line
 
 
 STAMP = re.compile(r"quartermaster_(\d{8})-(\d{6})")
@@ -53,32 +55,40 @@ def upload_mark(c, x, y, mark):
 
 
 class Logs(Screen, ListMixin):
+    """Every log with where it went, under one line on how the uploads stand. S opens the upload sites."""
+
     title = "LOGS"
-    VISIBLE = 7
+    VISIBLE = 6
     refresh = 2.0
     COLUMNS = (222, 256, 290)
+    LIST_TOP = TOP + 24
 
     def __init__(self):
         self.index = self.top = 0
 
     def hints(self, app):
         if not app.log_files():
-            return [("U", "Upload now"), ("Esc", "Back")]
-        return [("OK", "Details"), ("U", "Upload now"), ("F/X", "Move"), ("Esc", "Back")]
+            return [("S", "Sites"), ("Esc", "Back")]
+        return [("OK", "Details"), ("U", "Upload now"), ("S", "Sites"), ("F/X", "Move"), ("Esc", "Back")]
 
     def render(self, c, app):
         files = app.log_files()
+        status = app.upload_status()
+        # The wait for the next try counts down by the second. Nothing else here changes that fast.
+        self.refresh = 1.0 if status["next_try"] and not status["current"] else 2.0
         if not files:
             empty_state(c, "folder", "No wardrives saved yet",
                         "Start a wardrive from the menu. Each one is saved as a WiGLE file in quartermaster/logs.")
             return
-        c.text((11, TOP - 1), plural(len(files), "log"), font("bold", 7), FAINT)
+        upload_line(c, app, status, "" if app.square else "Press U to send")
+        c.line((8, TOP + 11, W - 8, TOP + 11))
+        c.text((11, TOP + 14), plural(len(files), "log"), font("bold", 7), FAINT)
         for x, service in zip(self.COLUMNS, uploads.SERVICES):
-            c.text_center(x, TOP - 1, SITE_SHORT[service], font("bold", 7), FAINT)
+            c.text_center(x, TOP + 14, SITE_SHORT[service], font("bold", 7), FAINT)
         self.clamp(len(files), self.VISIBLE)
         saved = app.accounts()
         for row, entry in enumerate(files[self.top:self.top + self.VISIBLE]):
-            y = TOP + 10 + row * 17
+            y = self.LIST_TOP + row * 17
             if self.top + row == self.index:
                 c.select(y, 15)
             c.text((11, y + 2), when(entry["epoch"]), font("mono", 10), TEXT)
@@ -93,7 +103,7 @@ class Logs(Screen, ListMixin):
             marks = app.uploader.marks(entry["name"], saved)
             for x, service in zip(self.COLUMNS, uploads.SERVICES):
                 upload_mark(c, x, y + 4, marks[service])
-        self.scrollbar(c, len(files), self.VISIBLE, y0=TOP + 10)
+        self.scrollbar(c, len(files), self.VISIBLE, y0=self.LIST_TOP)
 
     def handle(self, key, app):
         files = app.log_files()
@@ -102,8 +112,10 @@ class Logs(Screen, ListMixin):
             return True
         if key == "ENTER" and files:
             app.push(LogDetail(files[self.index]))
-        elif key == "U":
+        elif key == "U" and files:
             app.upload_now()
+        elif key == "S":
+            app.push(Uploads())
         else:
             return super().handle(key, app)
         return True
@@ -115,8 +127,14 @@ class LogDetail(Details):
         self.entry = entry
         self.counts = None
 
+    @property
+    def wardrive(self):
+        """Whether this is the log of a wardrive, which has a report, and not what was heard of aircraft or LoRa."""
+        return not (self.entry.get("aircraft") or self.entry.get("mesh"))
+
     def hints(self, app):
-        return [("U", "Upload again"), ("D", "Delete"), ("Esc", "Back")]
+        report = [("R", "Report")] if self.wardrive else []
+        return report + [("U", "Upload again"), ("D", "Delete"), ("Esc", "Back")]
 
     def rows(self, app):
         entry = self.entry
@@ -160,7 +178,12 @@ class LogDetail(Details):
         return rows
 
     def handle(self, key, app):
-        if key == "U":
+        if key == "R" and self.wardrive:
+            if self.entry["path"] == app.active_log():
+                app.toast("Still recording. The report is ready after the wardrive stops.", AMBER)
+            else:
+                app.push(LogReport(self.entry))
+        elif key == "U":
             ready = accounts.ready(app.accounts())
             marks = app.uploader.marks(self.entry["name"], app.accounts()).values()
             if ready and self.entry["path"] == app.active_log():

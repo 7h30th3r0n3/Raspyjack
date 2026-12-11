@@ -22,8 +22,8 @@ import time
 import zlib
 
 from quartermaster.alerts import recon, tones
-from quartermaster.alerts.recon_vendors import VENDOR_PREFIXES
 from quartermaster.logbook import wigle
+from quartermaster.radio.vendor_prefixes import VENDOR_PREFIXES
 from quartermaster.system import faults
 from quartermaster.system.config import ignoring, is_mac
 
@@ -38,37 +38,36 @@ NAMES = {"flock": "Flock cameras", "axon": "Axon body cams", "glasses": "Meta gl
          "camera": "Cameras", "samsung_tag": "Samsung tags", "google_tag": "Google tags", "tile": "Tile trackers",
          "ring": "Ring cameras", "deauth": "Deauth floods", "eviltwin": "Evil twin APs",
          "ibeacon": "Proximity beacons", "hacker": "Hacker hardware", "lorawan": "LoRaWAN networks",
-         "mine": "My alerts", "listener": "Smart speakers", "adult": "Adult devices"}
+         "mine": "My alerts", "listener": "Smart speakers", "adult": "Adult devices", "karr": "KARR car alarms"}
 FLOOD_NAMES = {"flock": "Flock cameras", "axon": "Axon body cams", "glasses": "Meta glasses",
                "skimmer": "card skimmers", "raven": "Raven sensors", "airtag": "AirTags", "drone": "drones",
                "alpr": "ALPR cameras", "camera": "cameras", "samsung_tag": "Samsung tags", "google_tag": "Google tags",
                "tile": "Tile trackers", "ring": "Ring cameras", "deauth": "deauth floods", "eviltwin": "evil twin APs",
                "ibeacon": "proximity beacons", "hacker": "hacker devices", "lorawan": "LoRaWAN networks",
-               "mine": "watched devices", "listener": "smart speakers", "adult": "adult devices"}
+               "mine": "watched devices", "listener": "smart speakers", "adult": "adult devices",
+               "karr": "KARR car alarms"}
 FIRST = ("flock", "axon", "glasses", "mine")
 SQUACHWATCH_ORDER = ("flock", "axon", "glasses", "skimmer", "raven", "airtag", "drone", "alpr", "camera",
                      "samsung_tag", "google_tag", "tile", "ring", "deauth", "eviltwin", "ibeacon", "hacker", "lorawan",
                      "mine", "listener")
-OWN = ("adult",)
+OWN = ("adult", "karr")
 KINDS = SQUACHWATCH_ORDER + OWN
 TYPES = FIRST + tuple(k for k in KINDS if k not in FIRST)
 RENAMED = {"tracker": ("samsung_tag", "google_tag", "tile")}
 FOLDED = {"burst": "hacker", "fox": "hacker"}
-DEFAULT_TYPES = ["flock", "axon", "glasses", "mine"]
+DEFAULT_TYPES = ["flock", "axon", "glasses", "mine", "karr"]
 DEFAULT_TONES = dict({key: "blip" for key in TYPES}, axon="siren", flock="caw", glasses="ping", adult="oolala")
 FIRST_HIT = {"flock", "alpr", "axon", "ring", "camera", "glasses", "drone", "hacker", "lorawan", "mine"}
 FIXED = frozenset({"flock", "alpr", "ring", "camera", "raven", "lorawan"})
-TONE_GAP = {"flock": 60.0, "axon": 300.0, "glasses": 120.0, "mine": 30.0}
 TONE_PRIORITY = {"axon": 99, "mine": 98}
 QUIET = {"eviltwin": 1800.0, "burst": 600.0, "deauth": 600.0}
 INCIDENTS = {"eviltwin": "eviltwin", "deauth": "deauth", "burst": "hacker"}
+# How sure each pattern is: an evil twin high, a deauth flood or a burst medium.
+INCIDENT_GRADES = {"eviltwin": "high", "deauth": "medium", "burst": "medium"}
 BANNER_SECONDS, AXON_BANNER_SECONDS = 6.0, 10.0
 BANNER_MIN, BANNER_EXTEND, BANNER_MAX, BANNER_WAITING = 3.0, 3.0, 12.0, 3
 RUN_SECONDS, RUN_SPACING, PASS_SECONDS = 30.0, 0.4, 600.0
-TONE_SPACING, TONES_PER_HOUR, URGENT_PER_HOUR = 8.0, 30, 6
-CARD_REST = {"axon": 300.0}
-START_SILENCE, QUIET_SECONDS = 60.0, 600.0
-BACKOFF_TONES, BACKOFF_WINDOW, BACKOFF_MAX = 5, 600.0, 240.0
+QUIET_SECONDS = 600.0
 FLOOD_COUNT, FLOOD_WINDOW, FLOOD_QUIET, FIRST_FLOOD = 15, 60.0, 300.0, 30
 HANDOFF_SECONDS, TWIN_SECONDS, DRAGON_FOLD_SECONDS, DRAGON_PASS = 20.0, 60.0, 30.0, 120.0
 HEARD_BY = {"wifi": "Wi-Fi", "ble": "BLE", "dragon": "Dragon Detector", "lora": "LoRa", "monitor": "Wi-Fi monitor"}
@@ -85,7 +84,7 @@ CLASH_KEEP = 120.0
 
 def tone_for(cfg, kind):
     tone = (cfg.get("drive_alert_sounds") or {}).get(kind)
-    return tone if tone in tones.ORDER else DEFAULT_TONES.get(kind, "blip")
+    return tone if tone in tones.ORDER or tones.known(tone) else DEFAULT_TONES.get(kind, "blip")
 
 
 def same_vendor(one, other):
@@ -112,17 +111,19 @@ for _prefix in (0x0025df, 0x001d96, 0x0023bd, 0x2824ff, 0xe40540):
     _OUI_HINT[_prefix] = "axon"
 _LOCAL_HINT = {0x826bf2: "flock", 0x02c0ca: "hacker", 0x021337: "hacker"}
 _CID_HINT = {0x034d: "axon", 0x09c8: "flock", 0x0d53: "glasses", 0x01ab: "glasses", 0x060c: "glasses",
-             0x03c2: "glasses", 0x08c3: "google_tag", 0x004c: "apple", 0x05a7: "listener", 0x0e29: "hacker",
+             0x03c2: "glasses", 0x08c3: "google_tag", 0x004c: "apple", 0x05a7: "listener",
              0x00ff: "adult", 0x026c: "adult", 0x0027: "adult"}
+_CID_HINT.update((cid, "camera") for cid in recon.CAMERA_COMPANIES)
 _UUID16_HINT = {0xfd44: "airtag", 0xfc81: "axon", 0xfe6b: "axon", 0xfe6c: "axon", 0xfd5a: "samsung_tag",
                 0xfd5f: "glasses", 0xfeb7: "glasses", 0xfeb8: "glasses", 0xfe45: "glasses", 0xfeed: "tile",
                 0xfeec: "tile", 0xfd84: "tile", 0xfcb2: "google_tag", 0xfe33: "google_tag", 0xfe65: "google_tag",
                 0x1101: "skimmer", 0xfeaa: "google_tag", 0xfffa: "drone", 0xfe07: "listener", 0x1900: "adult",
                 0xae8f: "adult"}
-_UUID16_HINT.update((uuid, "hacker") for uuid in range(0x3080, 0x3084))
+_UUID16_HINT.update((uuid, "hacker") for uuid in range(0x3081, 0x3084))
 _UUID16_HINT.update((uuid, "raven") for uuid in range(0x3100, 0x3501, 0x100))
 _UUID128_HINT = {_uuid_text(recon._FOX): "hacker", _uuid_text(recon._BISCUIT): "hacker",
-                 _uuid_text(recon._FLOCK_SERVICE): "flock", _uuid_text(recon._DULT): "google_tag"}
+                 _uuid_text(recon._FLOCK_SERVICE): "flock", _uuid_text(recon._DULT): "google_tag",
+                 _uuid_text(recon._HEYCYAN): "glasses"}
 _UUID128_HINT.update((text, "adult") for text, _ in recon.TOY_SERVICES)
 _LOVENSE_TAIL = "-4bd4-bbd5-a6920e4c5653"
 _MARKERS = (b"BWCDEVICE", b"ECIVEDCWB")
@@ -140,7 +141,8 @@ def _name_hint(name):
     if not name:
         return None
     if _NAME_HINT.search(name.lower()) or recon._P2P_CAMERA.fullmatch(name) or recon._V380.fullmatch(name) or \
-            name.startswith("SF ") or recon.adult_name(name) or recon.adult_hint(name):
+            name.startswith("SF ") or recon.adult_name(name) or recon.adult_hint(name) or \
+            recon.karr_name(name):
         return "?"
     return None
 
@@ -310,10 +312,7 @@ class DriveWatch:
         self.no_speaker = self.speaker_said = False
         self._cache = {}
         self._incidents = {}
-        self._tones, self._tone_at = deque(), {}
-        self._kind_tones, self._kind_alert_at, self._backoff, self._streak = {}, {}, {}, {}
         self._banner, self._waiting = None, []
-        self._card_at = {}
         self.started = self.quiet_until = None
         self._floods, self._muted = {}, {}
         self._bursts, self._pairing = deque(), deque()
@@ -356,6 +355,17 @@ class DriveWatch:
         if self.threads and self._thread is None:
             self._thread = threading.Thread(target=self._run, daemon=True, name="drive-alerts")
             self._thread.start()
+        self.prepare()
+
+    def prepare(self):
+        """Make the tones of the kinds that alert ahead, so the first alert of each sounds at once."""
+        s = self.settings
+        prepare = getattr(self.player, "prepare", None)
+        if prepare is None or not s["tones"] or s["volume"] == "off":
+            return None
+        return prepare([(s["sounds"].get(kind, DEFAULT_TONES.get(kind, "blip")), s["volume"])
+                        for kind in sorted(s["types"] | ({"mine"} if s["watch"] else set()))
+                        if kind in TYPES and kind not in s["mute"]])
 
     def utc(self, fallback=None):
         """The time from the GPS once it has told it, as the CardputerZero has no battery clock; until then
@@ -462,11 +472,17 @@ class DriveWatch:
             faults.note("Drive alerts, Dragon Detector")
 
     def offer_frames(self, events):
-        """From Deep scan: frames that may come from a Flock camera or carry a drone's Remote ID. Never raises and
-        never waits."""
+        """From Deep scan: frames that may come from a Flock camera or carry a drone's Remote ID, and Wi-Fi clients
+        of watched makers. Never raises and never waits."""
         try:
             for event in events:
-                self._put(("frame", event), "drone" if event.get("rule") == "drone" else "flock")
+                rule = event.get("rule")
+                if rule == "client":
+                    hint = wifi_hint(event.get("address", ""), "")
+                    if hint is not None:
+                        self._put(("frame", event), hint)
+                    continue
+                self._put(("frame", event), {"drone": "drone", "pwnagotchi": "hacker"}.get(rule, "flock"))
         except Exception:
             faults.note("Drive alerts, Deep scan")
 
@@ -632,8 +648,9 @@ class DriveWatch:
             return
         alert = category in self.settings["types"] and not self._skipped(address, "", None)
         record = {"time": self.utc(), "transport": transport, "address": address, "rssi_dbm": rssi, "name": name,
-                  "category": category, "label": LABELS[category], "confidence": "medium", "evidence": evidence,
-                  "vendor": "", "alert": alert, "source": "dragon" if transport == "dragon" else "scan",
+                  "category": category, "label": LABELS[category], "confidence": INCIDENT_GRADES[incident],
+                  "evidence": evidence, "vendor": "", "alert": alert,
+                  "source": "dragon" if transport == "dragon" else "scan",
                   "count": 1, "incident": incident}
         self._place(record)
         self._write(record)
@@ -920,11 +937,6 @@ class DriveWatch:
         current = self._current(now)
         if current is not None and current["category"] == shown["category"]:
             return self._fold(current, shown, now)
-        category = shown["category"]
-        if now - self._card_at.get(category, -1e9) < CARD_REST.get(category, 0.0) and not any(
-                waiting["category"] == category for waiting in self._waiting):
-            return
-        self._card_at[category] = now
         if current is None or _rank(shown["category"]) > _rank(current["category"]):
             self._banner = self._view(shown, now)
             self._banner["until"] = now + self._banner["hold"]
@@ -963,48 +975,17 @@ class DriveWatch:
         return banner
 
     def _sound(self, category, now):
+        """The tone of a new device: every one sounds, as SquachWatch does. Only the same device again waits, for
+        Settings > Alert again (moving devices), and a fixed camera alerts once per drive. A tone of the same kind
+        that is already playing is followed by this one."""
         s = self.settings
         tone = s["sounds"].get(category, DEFAULT_TONES.get(category, "blip"))
-        if not s["tones"] or category in s["mute"] or tone == "silent" or tone not in tones.TONES:
+        if not s["tones"] or category in s["mute"] or tone == "silent" or not tones.known(tone):
             return False
-        if self.started is not None and now - self.started < START_SILENCE:
-            return False
-        if now - self._kind_alert_at.get(category, -1e9) >= BACKOFF_WINDOW:
-            self._backoff[category] = 0
-            self._streak.pop(category, None)
-        self._kind_alert_at[category] = now
-        base = TONE_GAP.get(category, 300.0)
-        gap = min(base * 2 ** self._backoff.get(category, 0), max(base, BACKOFF_MAX))
-        if now - self._tone_at.get(category, -1e9) < gap:
-            return False
-        while self._tones and now - self._tones[0][0] > 3600:
-            self._tones.popleft()
-        played = self._kind_tones.setdefault(category, deque())
-        urgent = category in TONE_PRIORITY
-        if urgent:
-            if sum(1 for at in played if now - at < 3600) >= URGENT_PER_HOUR:
-                return False
-        else:
-            if self._tones and now - self._tones[-1][0] < TONE_SPACING:
-                return False
-            if sum(1 for _, counted in self._tones if counted) >= TONES_PER_HOUR:
-                return False
         priority = TONE_PRIORITY.get(category, min(PRIORITY.get(category, 50), 90))
-        if not self.player.play(tone, s["volume"], kind=category, priority=priority):
+        if not self.player.play(tone, s["volume"], kind=category, priority=priority, each=True):
             self.no_speaker = self.no_speaker or not self.player.available()
             return False
-        self._tone_at[category] = now
-        self._tones.append((now, not urgent))
-        played.append(now)
-        while played and now - played[0] > 3600:
-            played.popleft()
-        streak = self._streak.setdefault(category, deque())
-        streak.append(now)
-        while streak and now - streak[0] > BACKOFF_WINDOW:
-            streak.popleft()
-        if len(streak) >= BACKOFF_TONES:
-            self._backoff[category] = min(self._backoff.get(category, 0) + 1, 2)
-            streak.clear()
         return True
 
     def _write(self, record):

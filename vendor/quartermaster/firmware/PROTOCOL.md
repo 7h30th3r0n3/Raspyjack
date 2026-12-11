@@ -5,6 +5,7 @@ A Quartermaster Node is an ESP32-C5, C3, C6 or S3 that scans Wi-Fi (2.4 and 5 GH
 ## Link
 
 - The node writes every line to the native USB Serial/JTAG port and to UART0 (TX/RX GPIO 11/12 on the C5, 21/20 on the C3, 16/17 on the C6, 43/44 on the S3) at 921600 baud, 8N1, so either USB port of a board works. It reads commands from both.
+- On an M5Stack Stamp-C5 (board `stamp-c5`), firmware 1.3.0 and later also writes every line to UART1 on GPIO 7 (TX) and reads from GPIO 6 (RX) at 115200 baud, 8N1, for a host wired to those pins, such as the top port of a CardputerZero. The status LED cannot be set to GPIO 6 or 7 there. Everything else is the same on that port; it has no DTR or RTS, so the host cannot reset the board through it, and the board is flashed over its USB port.
 - Lines are ASCII and end with `\n`. A line is at most 240 bytes, `\n` included.
 - Node lines start with `@`, a type letter and a comma, and end with `*` and two upper-case hex digits: the XOR of every byte after `@` and before `*`, as in NMEA. Anything else the host reads (ROM boot text, logs) is ignored.
 - Host lines start with `#` and end with `\n` (a `\r` before it is ignored). The checksum is optional for the host (`#STOP` and `#STOP*hh` are both accepted); a wrong checksum is refused with `@A,...,<command>,err,checksum` and the command is not carried out.

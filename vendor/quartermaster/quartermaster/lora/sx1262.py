@@ -5,7 +5,8 @@ GPIO26, a 3.0 V TCXO on DIO3 and its antenna switch on I2C1 at 0x43. It only run
 switched on through the same Rails the GPS uses, so the two never switch it off under each other. The cap cannot be
 plugged in while the Cardputer runs, so it is looked for once, when Quartermaster opens.
 
-Only receive is possible: the commands that transmit are not in the list this driver sends.
+It listens. The commands that transmit are refused everywhere but inside transmit(), which sends one frame on the
+setting the radio is already on and goes straight back to listening. Nothing calls it unless sending was switched on.
 
 The driver, the receive settings and the region tables are adapted from LORA Tunnel for the CardputerZero
 (Copyright 2026 Valleytech Solutions, MIT), whose tables come from Meshtastic's region and default channel
@@ -15,6 +16,7 @@ definitions and MeshCore's regional presets.
 from collections import namedtuple
 from contextlib import ExitStack
 import errno
+import math
 from pathlib import Path
 import struct
 import threading
@@ -30,6 +32,13 @@ IRQ_MASK = 0x0262
 BANDWIDTHS = {62500: 0x03, 125000: 0x04, 250000: 0x05, 500000: 0x06}
 COMMANDS = frozenset({0x02, 0x08, 0x0D, 0x11, 0x12, 0x13, 0x14, 0x1D, 0x1E, 0x80, 0x82, 0x86, 0x89, 0x8A, 0x8B,
                       0x8C, 0x8F, 0x96, 0x97, 0x98, 0x9D})
+# What only transmit() may send, and the registers each side may write: address -> how many bytes.
+TX_COMMANDS = frozenset({0x0E, 0x83, 0x8E, 0x95})
+TX_IRQ_MASK = 0x0201
+REGISTERS = {0x0740: 2, 0x08AC: 1, 0x0736: 1, 0x08D8: 1}
+TX_REGISTERS = {0x0889: 1, 0x08E7: 1}
+MIN_DBM, MAX_DBM = -9, 22
+SENT, TX_TIMEOUT, TX_STOPPED, TX_BUSY = "sent", "timeout", "stopped", "busy"
 POLL = 0.02
 BAND_MHZ = (868.0, 923.0)
 DWELL_SECONDS = 30.0
@@ -42,6 +51,10 @@ CHECKING, FOUND, ABSENT, MISSING, DENIED, BUSY_ELSEWHERE, OFF = (
 
 class RadioError(RuntimeError):
     pass
+
+
+class TxRefused(ValueError):
+    """A frame transmit() will not send. Not a RadioError: the radio is fine and keeps listening."""
 
 
 class Profile(namedtuple("Profile", "protocol label frequency_hz bandwidth_hz spreading_factor coding_rate sync_word "
@@ -85,13 +98,22 @@ def _djb2(text):
     return value
 
 
-def meshtastic(region):
-    """The LongFast default channel of a Meshtastic region: the slot its name hashes to."""
+# The Meshtastic presets listened to, by the name their default channel has: (kHz, SF, CR).
+PRESETS = {"LongFast": (250, 11, 5), "LongTurbo": (500, 11, 8)}
+
+
+def meshtastic(region, preset="LongFast"):
+    """The default channel of a Meshtastic preset in a region: the slot its name hashes to, as the firmware counts
+    them. None where the region is narrower than the preset, as Europe's is for LongTurbo."""
+    khz, spreading, coding = PRESETS[preset]
     low, high = REGIONS[region]
-    slots = int((high - low + 1e-7) // 0.25)
-    slot = 1 + _djb2("LongFast") % slots
-    mhz = low + (slot - 0.5) * 0.25
-    return Profile("meshtastic", "LongFast", int(round(mhz * 1e6)), 250000, 11, 5, MESHTASTIC_SYNC, 16)
+    width = khz / 1000.0
+    slots = int((high - low + 1e-7) // width)
+    if slots < 1:
+        return None
+    slot = 1 + _djb2(preset) % slots
+    mhz = low + (slot - 0.5) * width
+    return Profile("meshtastic", preset, int(round(mhz * 1e6)), khz * 1000, spreading, coding, MESHTASTIC_SYNC, 16)
 
 
 def meshcore(region):
@@ -104,6 +126,15 @@ def lorawan(region):
     return Profile("lorawan", "uplinks", int(round(LORAWAN[region] * 1e6)), 125000, 7, 5, LORAWAN_SYNC, 8)
 
 
+def airtime(profile, size):
+    """Seconds on air of size bytes on a setting: explicit header, CRC on."""
+    spreading = profile.spreading_factor
+    symbol = (1 << spreading) / profile.bandwidth_hz
+    ldro = 1 if symbol > 0.016 else 0
+    coded = math.ceil((8 * size - 4 * spreading + 28 + 16) / (4 * (spreading - 2 * ldro))) * profile.coding_rate
+    return (profile.preamble_symbols + 4.25 + 8 + max(coded, 0)) * symbol
+
+
 def plan(country, lorawan_too=False):
     """What the cap listens on in a country, in turn: Meshtastic LongFast, then MeshCore, then LoRaWAN uplinks when
     lorawan_too. Empty without a band."""
@@ -114,6 +145,27 @@ def plan(country, lorawan_too=False):
     if lorawan_too and region in LORAWAN:
         found.append(lorawan(region))
     return [profile for profile in found if profile.fits()]
+
+
+# What the LoRa screen can listen to while no wardrive runs: one network all the time hears every message of it,
+# where listening to each in turn misses those sent during the other's turn.
+LISTEN = (("all", "All in turn"), ("longfast", "Meshtastic LongFast"), ("longturbo", "Meshtastic LongTurbo"),
+          ("meshcore", "MeshCore"))
+
+
+def listen(country, choice="all"):
+    """What the cap listens on for a choice of LISTEN in a country. Empty where the country has no such channel
+    within the cap's reach."""
+    if choice == "all":
+        return plan(country)
+    region = COUNTRY_REGION.get(country)
+    if region is None:
+        return []
+    if choice == "meshcore":
+        found = meshcore(region) if region in MESHCORE else None
+    else:
+        found = meshtastic(region, {"longfast": "LongFast", "longturbo": "LongTurbo"}[choice])
+    return [found] if found is not None and found.fits() else []
 
 
 def region_name(country):
@@ -207,12 +259,24 @@ def _modules():
 
 
 class CapRadio:
-    """The SX1262 in continuous receive. One thread uses it: the one that opened it."""
+    """The SX1262 in continuous receive, but for the moment transmit() sends a frame. One thread uses it: the one
+    that opened it."""
+
+    # What is the same for every SX1262 but differs from board to board: the TCXO's supply on DIO3 (3.0 V on the cap,
+    # with 5 ms to settle), the most the chip is set to, the gain of an amplifier after it, and how often DIO1 is
+    # looked at while waiting.
+    tcxo = b"\x06\x00\x01\x40"
+    max_dbm = MAX_DBM
+    tx_gain = 0
+    poll = POLL
 
     def __init__(self, rails, supply=power.RAILS[0], spi=SPI_DEVICE, mux=MUX):
         self.rails, self.supply, self.spi_path, self.mux = rails, Path(supply), Path(spi), Path(mux)
         self.profile = None
         self.counts = dict(received=0, crc_errors=0, header_errors=0)
+        self.sent = 0
+        self._tx_window = False
+        self._owner = None
         self._resources = None
         self._spi = self._gpio = None
 
@@ -261,30 +325,39 @@ class CapRadio:
                     _set(self.mux, "0", stack)
                 except OSError:
                     raise RadioError(DENIED) from None
-            self._spi = spi
+            self._spi, self._owner = spi, threading.get_ident()
             try:
                 self._gpio.pulse_reset(stack)
                 time.sleep(0.010)
-                self._command(0x80, b"\x00")
-                self._command(0x97, b"\x06\x00\x01\x40")
-                self._command(0x89, b"\x7f")
-                self._command(0x96, b"\x01")
-                self._command(0x8A, b"\x01")
-                if self._command(0x11, read=1) != b"\x01":
-                    raise RadioError(ABSENT)
-                stack.callback(self._command, 0x80, b"\x00")
-                self._command(0x9D, b"\x01")
-                self._command(0x8F, b"\x00\x00")
-                if profile is not None:
-                    self._tune(profile)
+                self._wake(stack, profile)
             except OSError:
                 raise RadioError(ABSENT) from None
             self._resources = stack.pop_all()
         return self
 
+    def _wake(self, stack, profile):
+        """Out of reset: standby, the TCXO, calibration, the regulator and LoRa, checked, then listening."""
+        self._command(0x80, b"\x00")
+        self._command(0x97, self.tcxo)
+        self._command(0x89, b"\x7f")
+        self._command(0x96, b"\x01")
+        self._command(0x8A, b"\x01")
+        if self._command(0x11, read=1) != b"\x01":
+            raise RadioError(ABSENT)
+        stack.callback(self._command, 0x80, b"\x00")
+        self._command(0x9D, b"\x01")
+        self._command(0x8F, b"\x00\x00")
+        if profile is not None:
+            self._tune(profile)
+
     def _command(self, opcode, args=b"", read=0):
-        if opcode not in COMMANDS:
+        if opcode not in COMMANDS and not (self._tx_window and opcode in TX_COMMANDS):
             raise RadioError("Unsupported radio operation")
+        if opcode == 0x0D:
+            address = int.from_bytes(args[:2], "big")
+            size = REGISTERS.get(address) or (self._tx_window and TX_REGISTERS.get(address))
+            if size != len(args) - 2:
+                raise RadioError("Unsupported radio operation")
         deadline = time.monotonic() + 0.5
         while self._gpio.active(BUSY):
             if time.monotonic() >= deadline:
@@ -324,7 +397,10 @@ class CapRadio:
         self._write_register(0x0736, bytes([self._read_register(0x0736)[0] | 0x04]))
         self._write_register(0x08D8, bytes([self._read_register(0x08D8)[0] | 0x1E]))
         self.profile = profile
-        self._command(0x8C, struct.pack(">HBBBB", profile.preamble_symbols, 0, 255, 1, 0))
+        self._start_rx()
+
+    def _start_rx(self):
+        self._command(0x8C, struct.pack(">HBBBB", self.profile.preamble_symbols, 0, 255, 1, 0))
         self._command(0x08, struct.pack(">HHHH", IRQ_MASK, IRQ_MASK, 0, 0))
         self._command(0x02, b"\xff\xff")
         self._command(0x82, b"\xff\xff\xff")
@@ -348,7 +424,7 @@ class CapRadio:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 return None
-            if wait(min(POLL, remaining)):
+            if wait(min(self.poll, remaining)):
                 return None
         irq = int.from_bytes(self._command(0x12, read=2), "big")
         self._command(0x02, irq.to_bytes(2, "big"))
@@ -365,6 +441,70 @@ class CapRadio:
         rssi, snr, _ = struct.unpack(">BbB", self._command(0x14, read=3))
         self.counts["received"] += 1
         return raw, -rssi / 2, snr / 4, not irq & 0x0060
+
+    def transmit(self, frame, profile, dbm, wait=None):
+        """Send one frame on the setting the radio is already on, then listen again. Returns what happened, one of
+        SENT, TX_TIMEOUT, TX_STOPPED and TX_BUSY, and the seconds on air to count. wait() returning True stops it.
+
+        It never retunes, so the turn each network gets is not moved by a send, and it refuses what is not a
+        Meshtastic or MeshCore setting. A frame the radio is in the middle of hearing is cut off: there is no
+        listen-before-talk in this radio's receive mode, only a look at whether a packet already waits."""
+        if self._resources is None:
+            raise RadioError("closed")
+        if threading.get_ident() != self._owner:
+            raise TxRefused("thread")
+        frame = bytes(frame)
+        if profile != self.profile:
+            raise TxRefused("profile")
+        expected = {"meshtastic": (MESHTASTIC_SYNC, 16),
+                    "meshcore": (MESHCORE_SYNC, 32 if profile.spreading_factor <= 8 else 16)}.get(profile.protocol)
+        if expected != (profile.sync_word, profile.preamble_symbols) or not profile.fits():
+            raise TxRefused("setting")
+        if not 1 <= len(frame) <= 255:
+            raise TxRefused("size")
+        # The chip is set lower by the gain of any amplifier after it, so what goes out stays within `dbm`.
+        power_dbm = max(MIN_DBM, min(self.max_dbm, int(dbm) - self.tx_gain))
+        wait = wait or time.sleep
+        if self._gpio.active(IRQ):
+            return TX_BUSY, 0.0
+        seconds = airtime(profile, len(frame))
+        limit = seconds * 1.5
+        steps = min(0xFFFFFF, max(1, math.ceil(limit * 64000)))
+        self._tx_window = True
+        try:
+            self._command(0x80, b"\x00")
+            # Errata 15.1: the modulation quality bit is clear at 500 kHz and set at every other bandwidth.
+            quality = self._read_register(0x0889)[0]
+            self._write_register(0x0889, bytes([quality & 0xFB if profile.bandwidth_hz == 500000 else quality | 0x04]))
+            self._command(0x95, b"\x04\x07\x00\x01")
+            self._write_register(0x08E7, b"\x38")
+            self._command(0x8E, struct.pack(">bB", power_dbm, 0x04))
+            self._command(0x8F, b"\x00\x00")
+            self._command(0x0E, b"\x00" + frame)
+            self._command(0x8C, struct.pack(">HBBBB", profile.preamble_symbols, 0, len(frame), 1, 0))
+            self._command(0x08, struct.pack(">HHHH", TX_IRQ_MASK, TX_IRQ_MASK, 0, 0))
+            self._command(0x02, b"\xff\xff")
+            self._command(0x83, steps.to_bytes(3, "big"))
+            started = time.monotonic()
+            # The radio gives up by itself at the limit; this is only for a radio that never says so.
+            deadline = started + limit + 0.1
+            while not self._gpio.active(IRQ):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                if wait(min(self.poll, remaining)):
+                    return TX_STOPPED, min(time.monotonic() - started, limit)
+            if int.from_bytes(self._command(0x12, read=2), "big") & 0x0001:
+                self.sent += 1
+                return SENT, seconds
+            return TX_TIMEOUT, limit
+        finally:
+            # Always back to listening. A fault here is the caller's to see: the radio is opened again from reset.
+            self._tx_window = False
+            self._command(0x80, b"\x00")
+            self._start_rx()
+            if self._command(0x11, read=1) != b"\x01":
+                raise RadioError(ABSENT)
 
     def close(self):
         resources, self._resources = self._resources, None

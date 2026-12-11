@@ -38,12 +38,19 @@ UPKEEP_SECONDS = 4.0
 # A save that takes long is made less often, so that saving takes no more than 1/LOW_BATTERY_SHARE of the time.
 LOW_BATTERY_SECONDS = 20.0
 LOW_BATTERY_SHARE = 20
+# How long after a node last reported Bluetooth it still counts as hearing Bluetooth for the drive. A node tells
+# again of a device it keeps hearing every 30 seconds, so this has to be well over that.
+NODE_BLE_SECONDS = 60.0
 # Devices kept in memory: about 1.1 KB each with full tracks and 1.4 KB with closest + furthest, so about 40 MB at
 # either cap. The CardputerZero has only about 80 MB free while Quartermaster runs.
 MAX_TRACKED = 35_000
 MAX_TRACKED_EXTREMES = 25_000
 DEFAULT_ROOT = Path(os.environ.get("QUARTERMASTER_HOME", str(Path.home() / "quartermaster")))
 BANDS = {"2.4": {"2.4"}, "5": {"5"}, "6": {"6"}, "5+6": {"5", "6"}}
+# What a LoRa wardrive switches off, in its own copy of the settings: everything but the LoRa cap and the GPS.
+MESH_UNSAVED = "Cannot write the mesh log"
+LORA_ONLY = {"ble": False, "adsb": False, "power_guard": False, "deep_scan": False, "direct_scan": False,
+             "radio_tuning": False}
 SUMMARY_COLUMNS = ("MAC", "Type", "Name", "Security", "Channel", "FrequencyMHz", "Band", "FirstSeen", "LastSeen",
                    "Sightings", "LogRows", "StrongestRSSI", "StrongestLatitude", "StrongestLongitude",
                    "StrongestTime", "WeakestRSSI", "WeakestLatitude", "WeakestLongitude", "WeakestTime")
@@ -162,8 +169,13 @@ def _record(device):
 class Wardrive:
     def __init__(self, cfg, gps, root=DEFAULT_ROOT, adapters=None, ble=None, fleet=WifiFleet, clock=time.time,
                  nodes=None, receiver=adsb.Receiver, sdr=None, cap=None, listener=mesh.Listener, alerts=DriveWatch,
-                 player=None, deep=deepscan.DeepScan, guard=powerguard.PowerGuard, *, display_profile="cardputer"):
+                 player=None, deep=deepscan.DeepScan, guard=powerguard.PowerGuard, *, display_profile="cardputer",
+                 lora_only=False):
         self.cfg = dict(cfg)
+        # A LoRa wardrive logs mesh nodes alone: no Wi-Fi, Bluetooth, node or aircraft radio is started for it.
+        self.lora_only = bool(lora_only)
+        if self.lora_only:
+            self.cfg.update(LORA_ONLY)
         self.display_profile = display_profile
         self.guard_class, self.guard = guard, None
         self._scanning = []
@@ -175,6 +187,7 @@ class Wardrive:
         self.sdr = sdr
         self.cap, self.listener = cap, listener
         self.mesh = None
+        self.mesh_own = frozenset()     # this device's own mesh nodes, which are not nodes heard
         self.mesh_path = None
         self.nodes = nodes
         self.node_clock = getattr(nodes, "clock", None) or time.monotonic
@@ -217,6 +230,7 @@ class Wardrive:
         self._waited_at = None
         self.skipped_no_fix = 0
         self.ble_error = ""
+        self._node_ble_at = None
         self.set_ignore(self.cfg.get("ignore", ()))
         self._bands = BANDS.get(self.cfg.get("wifi_bands", "all"))
         self._stop = threading.Event()
@@ -267,6 +281,10 @@ class Wardrive:
     def _begin(self):
         if shutil.disk_usage(self.logs).free < MIN_FREE_BYTES:
             raise RuntimeError("Storage is almost full (under 32 MB free)")
+        if self.lora_only:
+            if not self._mesh_wanted(checked=False):
+                raise RuntimeError("The %s is not ready" % getattr(self.cap, "label", "LoRa cap"))
+            self.adapters = []
         self._hotplug = self.adapters is None
         if self.adapters is None:
             hardware.forget_radios()
@@ -294,12 +312,16 @@ class Wardrive:
             self._later(plan["sky"], self._sky_turn)
         if self._mesh_wanted():
             self._listen_mesh()
-        if self.nodes is not None:
+        if self.nodes is not None and not self.lora_only:
             self._later(plan["nodes"], self._attach_nodes)
         self._threads = [threading.Thread(target=self._housekeeping, daemon=True, name="wardrive-housekeeping")]
         if self.cfg.get("ble", True):
             if self.ble is None:
-                self.ble = BleScanner()
+                if self.display_profile == "r36max":
+                    from quartermaster.radio.broadcom_recovery import BroadcomRecovery
+                    self.ble = BleScanner(recovery=BroadcomRecovery(active=lambda: not self._stop.is_set()))
+                else:
+                    self.ble = BleScanner()
             self._threads.append(threading.Thread(target=self._ble_loop, daemon=True, name="ble"))
         for thread in self._threads:
             thread.start()
@@ -462,6 +484,7 @@ class Wardrive:
             watch.stop()
         elif watch is not None:
             watch.configure(self.cfg)
+            watch.prepare()
         elif self.state == "running":
             self._watch_on()
         replan = getattr(self.mesh, "replan", None)
@@ -517,6 +540,7 @@ class Wardrive:
                                   epoch=lambda fix: gps_epoch(fix, self.clock()), gate=self._counting)
         self.mesh.lorawan_sink = self._lorawan_heard
         self.mesh.presence = self._cap_presence
+        self.mesh.own = self.mesh_own
         self.mesh.start(gps_epoch(self.gps.snapshot(), self.clock()))
 
     def _cap_presence(self, present):
@@ -591,13 +615,24 @@ class Wardrive:
                 self._write_summary(final=False)
             except Exception:
                 faults.note("Saving the summary")
+            mesh_fault = None
             for side, what in ((self.aircraft, "aircraft"), (self.mesh, "mesh")):
                 try:
                     if side is not None and hasattr(side, "checkpoint"):
                         side.checkpoint()
-                except Exception:
+                except Exception as exc:
                     faults.note("Saving the %s journal" % what)
+                    if what == "mesh":
+                        mesh_fault = exc
             self._save_took = time.monotonic() - began
+            if self.lora_only:
+                # The mesh file is all a LoRa wardrive has: say so when it could not be written, until it can.
+                if mesh_fault is not None:
+                    self.error = "%s: %s" % (MESH_UNSAVED, getattr(mesh_fault, "strerror", None) or mesh_fault)
+                elif self.error.startswith(MESH_UNSAVED):
+                    self.error = ""
+        if self.lora_only:
+            return bool(self.mesh is not None and self.mesh.count) and not self.error
         return self.log_path is not None and not self.error
 
     def _keep_saving(self):
@@ -976,6 +1011,9 @@ class Wardrive:
         _, now, fix = self._position()
         arrived = self.node_clock()
         min_rssi = self.cfg.get("min_rssi", -100)
+        watch = self.watch
+        if watch is not None:
+            watch.offer_wifi(networks)      # first, so an alert never waits for the sweep to be logged
         for net in () if self.waiting else networks:
             try:
                 when, place = self._placed(net, now, fix)
@@ -983,9 +1021,6 @@ class Wardrive:
                     self._wifi_seen(net, when, place, min_rssi)
             except Exception:
                 faults.note("Logging a Wi-Fi network")
-        watch = self.watch
-        if watch is not None:
-            watch.offer_wifi(networks)
 
     def _wifi_seen(self, net, now, fix, min_rssi):
         if net["rssi"] < min_rssi or (self._bands and net["band"] not in self._bands):
@@ -1037,6 +1072,8 @@ class Wardrive:
 
     def _node_ble(self, seen):
         """A node reports a device again only when it has something new to say."""
+        if seen:
+            self._node_ble_at = time.monotonic()
         self._ble_sink(seen, {})
 
     def _ble_sink(self, seen, last_rssi):
@@ -1092,10 +1129,17 @@ class Wardrive:
                        watch=self.watch.status() if self.watch is not None else None,
                        deep=self.deep.status() if self.deep is not None else None,
                        power=self._power_status(),
-                       adapters=self.radio_status(), ble_error=self.ble_error,
+                       adapters=self.radio_status(), ble_error=self.ble_error, ble_nodes=self._nodes_hear_ble(),
                        error=self.error, failed=self.failed, gps=fix,
                        gps_weak=bool(fix.get("valid") and limit and isinstance(hdop, (int, float)) and hdop > limit))
+        if self.lora_only:
+            summary["lora_only"] = True
         return summary
+
+    def _nodes_hear_ble(self):
+        """Whether a node sent Bluetooth sightings lately, so a stopped built-in scan is not the whole picture."""
+        heard = self._node_ble_at
+        return heard is not None and time.monotonic() - heard < NODE_BLE_SECONDS
 
     def _power_status(self):
         guard = self.guard

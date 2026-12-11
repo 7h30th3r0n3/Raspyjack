@@ -40,6 +40,24 @@ ALARM_FILL, WATCH_FILL, GLASS_FILL = (70, 12, 14), (60, 44, 8), (40, 28, 70)
 BANNER_TEXT = (230, 220, 210)
 
 
+# The heat of a fox hunt, from very cold to holy moly: ice blue through yellow and red to white hot.
+HEAT = ((96, 156, 255), (60, 205, 232), (255, 220, 60), (255, 166, 44), (255, 110, 40), (255, 52, 72),
+        (255, 244, 214))
+
+
+def mix(color, ground, part):
+    """The color laid over the ground at this strength, from 0 to 1."""
+    return tuple(int(round(g + (c - g) * part)) for c, g in zip(color, ground))
+
+
+def heat_dim(colors, ground):
+    """The heat colors as unlit marks on the ground."""
+    return tuple(mix(color, ground, 0.26) for color in colors)
+
+
+HEAT_DIM = heat_dim(HEAT, BG)
+
+
 def dim(color):
     """The color at half its light, for a mark that blinks."""
     return tuple(part // 2 for part in color)
@@ -61,6 +79,10 @@ LIGHT = {
     dim(RED): (232, 150, 150), dim(AMBER): (226, 186, 130),
     lift(ALARM_FILL): (226, 150, 150), lift(WATCH_FILL): (214, 184, 120), lift(GLASS_FILL): (188, 170, 236),
 }
+LIGHT_HEAT = ((24, 88, 214), (0, 122, 160), (150, 116, 0), (190, 96, 0), (204, 62, 0), (196, 18, 44),
+              (140, 0, 120))
+LIGHT.update(zip(HEAT, LIGHT_HEAT))
+LIGHT.update(zip(HEAT_DIM, heat_dim(LIGHT_HEAT, LIGHT[BG])))
 BWM = {
     BG: (0, 0, 0), SURFACE: (18, 4, 5), SURFACE_2: (44, 8, 10), LINE: (92, 16, 18),
     TEXT: (255, 238, 234), MUTED: (196, 128, 124), FAINT: (132, 72, 70),
@@ -72,6 +94,10 @@ BWM = {
     dim(RED): (127, 40, 40), dim(AMBER): (127, 70, 20),
     lift(ALARM_FILL): (150, 20, 20), lift(WATCH_FILL): (104, 44, 6), lift(GLASS_FILL): (120, 0, 44),
 }
+BWM_HEAT = ((150, 150, 164), (205, 205, 212), (255, 214, 204), (255, 156, 136), (255, 96, 84), (253, 16, 16),
+            (255, 255, 255))
+BWM.update(zip(HEAT, BWM_HEAT))
+BWM.update(zip(HEAT_DIM, heat_dim(BWM_HEAT, BWM[BG])))
 WDGWARS = {
     BG: (0, 0, 0), SURFACE: (8, 10, 20), SURFACE_2: (24, 18, 50), LINE: (0, 72, 84),
     TEXT: (224, 224, 224), MUTED: (139, 148, 158), FAINT: (96, 104, 118),
@@ -83,6 +109,10 @@ WDGWARS = {
     dim(RED): (127, 0, 38), dim(AMBER): (125, 95, 18),
     lift(ALARM_FILL): (128, 0, 40), lift(WATCH_FILL): (104, 80, 0), lift(GLASS_FILL): (84, 42, 124),
 }
+WDGWARS_HEAT = ((0, 128, 255), (0, 229, 255), (168, 85, 247), (206, 72, 236), (255, 45, 149), (255, 0, 77),
+                (255, 250, 252))
+WDGWARS.update(zip(HEAT, WDGWARS_HEAT))
+WDGWARS.update(zip(HEAT_DIM, heat_dim(WDGWARS_HEAT, WDGWARS[BG])))
 THEMES = {"dark": None, "light": LIGHT, "bwm": BWM, "wdgwars": WDGWARS}
 ON_LIGHT = {"quartermaster-logo-dark.png": "quartermaster-logo.png"}
 WHITE_ART = ("biscuitshop-logo.png", "jcmk-logo.png")

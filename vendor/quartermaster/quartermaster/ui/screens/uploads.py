@@ -1,4 +1,4 @@
-"""Uploads and the upload keys, typed on the device or pasted from a phone."""
+"""The upload sites of Logs and the upload keys, typed on the device or pasted from a phone."""
 
 import time
 
@@ -19,38 +19,47 @@ def test_line(app, service):
     return detail, color
 
 
+def headline(status, now, send="Press OK to send"):
+    """Where the uploads stand, in one line: (text, color). send says how waiting logs are sent by hand."""
+    if status["current"]:
+        name, service = status["current"]
+        return "Sending %s to %s" % (name[14:29], accounts.SERVICE_NAMES[service]), GOLD
+    if not status["keys"]:
+        return "Add a key to start uploading", AMBER
+    if not status["files"]:
+        return "No finished logs yet", MUTED
+    if status["waiting"]:
+        if status["next_try"]:
+            wait = clock(max(0, status["next_try"] - now))[3:]
+            return "%s waiting. Next try in %s" % (plural(status["waiting"], "upload"), wait), AMBER
+        if not status["auto"] and send:
+            return "%s waiting. %s" % (plural(status["waiting"], "upload"), send), AMBER
+        return "%s waiting" % plural(status["waiting"], "upload"), AMBER
+    refused = sum(info["refused"] for info in status["services"].values())
+    if refused:
+        return "%s refused. Open the log to see why" % plural(refused, "upload"), RED
+    return "Every log has been sent", GREEN
+
+
+def upload_line(c, app, status, send="Press OK to send"):
+    """The line over Logs and over its upload sites: where the uploads stand, and whether they go by themselves."""
+    text, color = headline(status, app.uploader.clock(), send)
+    c.text((8, TOP - 2), text, font("bold", 10), color, width=W - 100)
+    c.text_right(W - 8, TOP - 1, "Automatic" if status["auto"] else "Manual", font("ui", 9), MUTED)
+
+
 class Uploads(Screen):
-    title = "UPLOADS"
+    """The upload sites of Logs: the key of each, what it has taken and what it said last."""
+
+    title = "UPLOAD SITES"
+    headline = staticmethod(headline)
 
     def hints(self, app):
         return [("OK", "Upload now"), ("T", "Test keys"), ("K", "Keys"), ("Esc", "Back")]
 
-    @staticmethod
-    def headline(status, now):
-        if status["current"]:
-            name, service = status["current"]
-            return "Sending %s to %s" % (name[14:29], accounts.SERVICE_NAMES[service]), GOLD
-        if not status["keys"]:
-            return "Add a key to start uploading", AMBER
-        if not status["files"]:
-            return "No finished logs yet", MUTED
-        if status["waiting"]:
-            if status["next_try"]:
-                wait = clock(max(0, status["next_try"] - now))[3:]
-                return "%s waiting. Next try in %s" % (plural(status["waiting"], "upload"), wait), AMBER
-            if not status["auto"]:
-                return "%s waiting. Press OK to send" % plural(status["waiting"], "upload"), AMBER
-            return "%s waiting" % plural(status["waiting"], "upload"), AMBER
-        refused = sum(info["refused"] for info in status["services"].values())
-        if refused:
-            return "%s refused. Open the log to see why" % plural(refused, "upload"), RED
-        return "Every log has been sent", GREEN
-
     def render(self, c, app):
         status = app.upload_status()
-        text, color = self.headline(status, app.uploader.clock())
-        c.text((8, TOP - 2), text, font("bold", 10), color, width=W - 100)
-        c.text_right(W - 8, TOP - 1, "Automatic" if status["auto"] else "Manual", font("ui", 9), MUTED)
+        upload_line(c, app, status)
         for i, service in enumerate(uploads.SERVICES):
             info = status["services"][service]
             y = TOP + 14 + i * 38
@@ -198,10 +207,10 @@ class PhoneSetup(Screen):
             return empty_state(c, "phone", "Setup page unavailable", self.error)
         if self.server is None or not self.addresses:
             return empty_state(c, "phone", "Not on a network",
-                               "Join a network first. Log in to the Pi and run sudo nmtui. This screen updates by "
-                               "itself. You can also type keys with the on-screen keyboard." if app.square else
-                               "Join Wi-Fi in the CardputerZero settings first. This screen updates by itself. "
-                               "You can also type keys on the Cardputer.")
+                               "Join a network first in Settings > Home Wi-Fi. This screen updates by itself. You "
+                               "can also type keys with the on-screen keyboard." if app.square else
+                               "Join Wi-Fi first in Settings > Home Wi-Fi. This screen updates by itself. You can "
+                               "also type keys on the Cardputer.")
         url = "http://%s:%d" % (self.addresses[0], self.server.port)
         link = "%s/#%s" % (url, self.server.pin)
         if self.code[0] != link:

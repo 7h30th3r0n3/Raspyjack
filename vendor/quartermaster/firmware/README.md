@@ -66,7 +66,7 @@ The hub's side of their protocol is written from the Dual Band Wardriver's MIT-l
 
 - **From Quartermaster.** Quartermaster ships the firmware in `quartermaster/assets/node/` and can install and update a node plugged into the CardputerZero.
 - **From a browser.** The [flasher page](https://valleytechsolutions.github.io/Quartermaster/flasher/) (below) flashes from Chrome or Edge on a computer, or Chrome on Android.
-- **By hand.** With ESP-IDF 5.5.6: `idf.py -B build-esp32c3 -D SDKCONFIG=build-esp32c3/sdkconfig -p PORT flash` in `quartermaster-node/` (or the build folder of another chip), or write the chip's merged image at offset 0 with esptool: `esptool.py --chip esp32c3 write_flash 0x0 quartermaster-node-1.2.1-esp32c3.bin`.
+- **By hand.** With ESP-IDF 5.5.6: `idf.py -B build-esp32c3 -D SDKCONFIG=build-esp32c3/sdkconfig -p PORT flash` in `quartermaster-node/` (or the build folder of another chip), or write the chip's merged image at offset 0 with esptool: `esptool.py --chip esp32c3 write_flash 0x0 quartermaster-node-1.3.0-esp32c3.bin`.
 
 If a board does not enter the download mode by itself, hold BOOT while plugging it in.
 

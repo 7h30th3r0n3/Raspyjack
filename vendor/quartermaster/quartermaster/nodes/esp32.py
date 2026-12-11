@@ -22,6 +22,7 @@ from quartermaster.system import faults, hardware
 from quartermaster.system.config import MAX_NODES, MAX_TOTAL, MAX_WIRELESS, NODE_NAME_MAX, cluster_key, node_entries
 
 BAUD = 921600
+TOP_BAUD = 115200
 READ_SECONDS = 0.2
 PROBE_SECONDS = 1.5
 HELLO_SECONDS = 10.0
@@ -213,11 +214,16 @@ def status_record(fields):
     return record
 
 
-def open_port(path, factory):
-    """Open a node's port without resetting the board: DTR stays up until RTS is down, so RTS is never up alone."""
+def open_port(path, factory, top=False):
+    """Open a node's port without resetting the board: DTR stays up until RTS is down, so RTS is never up alone.
+
+    The top port is a bare UART with no such lines, at the slower speed of a Stamp C5 wired to it."""
     port = factory()
-    port.port, port.baudrate, port.timeout, port.write_timeout = path, BAUD, READ_SECONDS, 0.5
+    port.port, port.baudrate, port.timeout, port.write_timeout = path, TOP_BAUD if top else BAUD, READ_SECONDS, 0.5
     port.exclusive = True
+    if top:
+        port.open()
+        return port
     port.dtr = True
     port.rts = False
     port.open()
@@ -487,8 +493,12 @@ class NodeManager:
     their share of the channels, and what they hear goes to the sinks given to attach()."""
 
     def __init__(self, cfg=None, serial_factory=None, sys_tty=hardware.SYS_TTY, dev=Path("/dev"),
-                 by_id=hardware.BY_ID, clock=time.monotonic, threads=True, on_change=None, bridge_wait=BRIDGE_SECONDS):
+                 by_id=hardware.BY_ID, clock=time.monotonic, threads=True, on_change=None, bridge_wait=BRIDGE_SECONDS,
+                 rails=None, top_port=hardware.top_port):
         cfg = cfg or {}
+        self.rails, self.top_port = rails, top_port
+        self.top_on = cfg.get("top_port") == "node"
+        self.top_real = None
         self.factory = serial_factory
         self.no_serial = False
         self.bridge_wait = bridge_wait
@@ -586,9 +596,50 @@ class NodeManager:
             present[real] = (name, links.get(real, str(self.dev / name)))
         return present
 
+    def set_top_port(self, on):
+        """A Stamp C5 on the top port's TX, RX, 5 V and GND is looked for, or no longer: the GPS may have the UART."""
+        with self.lock:
+            self.top_on = bool(on)
+        self._wake.set()
+
+    def _top(self):
+        """The top port's UART while it is set for a node, held for the nodes and with its 5 V on. None otherwise."""
+        real = self.top_port() if self.top_on and self.top_port is not None else None
+        if real is not None:
+            real = os.path.realpath(real)
+        if real != self.top_real:
+            self._top_off()
+            if real is not None:
+                hardware.mark_port(real, "node")
+                if self.rails is not None:
+                    self.rails.on("node", [hardware.TOP_PORT_POWER])
+            self.top_real = real
+        return real
+
+    def _top_off(self):
+        real = self.top_real
+        if real is None:
+            return
+        self.top_real = None
+        with self.lock:
+            links = [link for link in self.links.values() if link.real == real]
+        for link in links:
+            link.send("STOP")
+            link.stop("")
+        self.ports.pop(real, None)
+        self.tries.pop(real, None)
+        self.twins.pop(real, None)
+        hardware.let_go_port(real, "node")
+        hardware.mark_port(real, None)
+        if self.rails is not None:
+            self.rails.restore("node")
+
     def scan(self):
         """One look at the USB serial ports: ask each new one that may be a node whether it is."""
         present = self._present()
+        top = self._top()
+        if top is not None:
+            present[top] = ("top", top)
         now = self.clock()
         gone = [real for real in self.ports if real not in present]
         for real in gone:
@@ -602,7 +653,8 @@ class NodeManager:
             self.twins.pop(real, None)
         for real, (name, path) in present.items():
             if real not in self.ports or self.ports[real]["path"] != path:
-                self.ports[real] = {"path": path, "usb_id": hardware.usb_id_of(name, self.sys_tty), "seen": now}
+                usb_id = hardware.NODE_GPIO if real == top else hardware.usb_id_of(name, self.sys_tty)
+                self.ports[real] = {"path": path, "usb_id": usb_id, "seen": now}
         gps = os.path.realpath(self.gps_source) if self.gps_source.startswith("/") else None
         with self.lock:
             for real, port in self.ports.items():
@@ -616,11 +668,12 @@ class NodeManager:
             busy = {link.real for link in self.links.values()} | set(self.away) | set(self.twins) | set(self.dragons)
         for real, port in sorted(self.ports.items(), key=lambda item: item[1]["usb_id"] != hardware.NODE_NATIVE):
             native = port["usb_id"] == hardware.NODE_NATIVE
+            wired = port["usb_id"] == hardware.NODE_GPIO
             if self._stop.is_set():
                 return
-            if real in busy or not (native or port["usb_id"] in hardware.NODE_BRIDGES):
+            if real in busy or not (native or wired or port["usb_id"] in hardware.NODE_BRIDGES):
                 continue
-            if hardware.port_holder(real) is not None or not native and self._gps_port(real, port, gps):
+            if hardware.port_holder(real) is not None or not (native or wired) and self._gps_port(real, port, gps):
                 continue
             count, after = self.tries.get(real, (0, now))
             if now < after or count >= len(RETRIES) and hardware.port_mark(real) != "node":
@@ -628,7 +681,7 @@ class NodeManager:
             if self._factory() is None:
                 return
             self.error = ""
-            if not self._probe(real, port["path"]):
+            if not self._probe(real, port["path"], wired):
                 retry = RETRIES[min(count + 1, len(RETRIES) - 1)]
                 if hardware.port_mark(real) == "node":
                     retry = NODE_RETRY_SECONDS
@@ -641,11 +694,11 @@ class NodeManager:
             return True
         return mark not in ("node", "checked") and self.clock() - port["seen"] < self.bridge_wait
 
-    def _probe(self, real, path):
+    def _probe(self, real, path, top=False):
         if not hardware.hold_port(real, "node"):
             return False
         try:
-            port = open_port(path, self.factory)
+            port = open_port(path, self.factory, top)
         except (OSError, ValueError):
             hardware.let_go_port(real, "node")
             return False
@@ -1181,6 +1234,7 @@ class NodeManager:
             info.update({
                 "id": node_id, "name": self._name(node_id), "configured": entry is not None,
                 "connected": connected, "port": link.path if link is not None else "", "state": state,
+                "top_port": link is not None and link.real == self.top_real,
                 "capabilities": list(hello["capabilities"]) if hello else [],
                 "ble": bool(entry and entry["ble"]), "led": entry.get("led", "") if entry else "",
                 "wireless": bool(entry and entry.get("wireless")), "hub": hub,
