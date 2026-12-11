@@ -110,7 +110,7 @@ class Hardware(Screen):
                               "detail": "Bluetooth devices cannot be logged."})
             else:
                 cards.append({"tag": "BT", "color": CYAN, "title": "%s  %s" % (radio["name"], radio["label"]),
-                              "detail": "Scans Bluetooth LE and classic" if app.cfg.get("ble", True)
+                              "detail": "Bluetooth scanning is enabled" if app.cfg.get("ble", True)
                               else "Bluetooth scan is off in Settings"})
         return cards
 
@@ -277,7 +277,9 @@ class Hardware(Screen):
         if live is None and not cap.found and on is not True:
             return None
         country = app.cfg.get("country", "US")
-        card = {"tag": "LORA", "color": GOLD, "title": "Cap LoRa-1262 for mesh nodes",
+        title = "%s for mesh nodes" % cap.label if getattr(cap, "kind", "cap") == "stick" else \
+            "Cap LoRa-1262 for mesh nodes"
+        card = {"tag": "LORA", "color": GOLD, "title": title,
                 "right": sx1262.region_name(country)}
         if on is False:
             return dict(card, color=FAINT, detail=mesh.WORDS[sx1262.OFF], detail_color=FAINT, right="")
@@ -393,6 +395,9 @@ def sky_ready(app):
         return False, "No RTL-SDR stick is plugged in"
     if use == adsb.BUSY:
         return False, adsb.WORDS[adsb.BUSY]
+    if getattr(getattr(app, "sticks", None), "holder", ""):
+        # A check of the stick ends with its screen, and the stick rests for a moment before the next reader.
+        return False, "One moment. The stick is still being let go"
     if "rtl_adsb" not in os.path.basename(getattr(app.hw, "decoder", "") or ""):
         return False, adsb.WORDS[adsb.NO_TOOLS]
     return True, ""

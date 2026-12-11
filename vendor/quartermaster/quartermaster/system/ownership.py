@@ -1,10 +1,10 @@
-"""One mode owns the radios at a time, so a wardrive and Recon can never overlap."""
+"""One mode owns the radios at a time, so a wardrive, Recon and a fox hunt can never overlap."""
 
 import threading
 
 _lock = threading.Lock()
 _owner = None
-NAMES = {"wardrive": "the wardrive", "recon": "Recon"}
+NAMES = {"wardrive": "the wardrive", "recon": "Recon", "foxhunt": "the fox hunt"}
 
 
 class Busy(RuntimeError):

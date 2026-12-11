@@ -1,0 +1,503 @@
+"""LoRa, in Radio: the mesh nodes the Cap LoRa-1262 hears, the public chat and the packets as they come in.
+
+During a wardrive it shows what the wardrive's own listener hears and changes nothing about it: it never sends
+then. Outside one it listens by itself for as long as the screen is open, and keeps nothing. Public chat is read
+only while this screen is open, kept in memory, and gone when it closes. Once sending is switched on, S in the chat
+sends a public message, and only then: nothing is ever sent by itself.
+"""
+
+import time
+
+from quartermaster.lora import mesh, session, sx1262
+from quartermaster.ui.gfx import AMBER, CYAN, FAINT, GOLD, GREEN, MUTED, RED, TEXT, VIOLET, W, ago, font
+from quartermaster.ui.screens import TOP, Details, ListMixin, Picker, Screen, TextInput, empty_state, plural
+
+NETWORK_COLOR = {"meshtastic": GREEN, "meshcore": VIOLET}
+NETWORK_NAME = {"meshtastic": "Meshtastic", "meshcore": "MeshCore"}
+ROLE_WORDS = {"CLIENT": "Client", "CLIENT_MUTE": "Client, mute", "ROUTER": "Router", "ROUTER_CLIENT": "Router",
+              "REPEATER": "Repeater", "TRACKER": "Tracker", "SENSOR": "Sensor", "TAK": "TAK",
+              "CLIENT_HIDDEN": "Client, hidden", "LOST_AND_FOUND": "Lost and found", "TAK_TRACKER": "TAK tracker",
+              "ROUTER_LATE": "Router, late", "CLIENT_BASE": "Client, base", "COMPANION": "Companion",
+              "ROOM_SERVER": "Room server"}
+STRONG_DBM, FAIR_DBM = -90, -110
+VIEWS = ("nodes", "chat", "packets")
+VIEW_NAMES = {"nodes": "Nodes", "chat": "Chat", "packets": "Packets"}
+SEND_NAMES = {"longfast": "Meshtastic LongFast", "longturbo": "Meshtastic LongTurbo", "meshcore": "MeshCore Public"}
+SEND_ON = ("Messages go out by radio on public channels that anyone can read, under a name made for this "
+           "Cardputer. Nothing is sent by itself, and a wardrive never sends.")
+NAME_FIELDS = (("long_name", "Meshtastic name", 39), ("short_name", "Short name", 4),
+               ("meshcore_name", "MeshCore name", 31))
+
+
+def signal_color(rssi):
+    """LoRa is heard far weaker than Wi-Fi, so its own steps."""
+    if rssi is None:
+        return FAINT
+    return GREEN if rssi >= STRONG_DBM else TEXT if rssi >= FAIR_DBM else MUTED
+
+
+def hops_words(hops):
+    return "—" if hops is None else "direct" if hops == 0 else plural(hops, "hop")
+
+
+def shown_name(node):
+    return node.name or node.short_name or ("!" + node.id if node.network == "meshtastic" else node.id[:8])
+
+
+def radio_name(app):
+    """What the LoRa radio in use is called: the LoRa cap, or the stick by its name."""
+    return getattr(app.cap, "label", "LoRa cap")
+
+
+def why_quiet(app):
+    """Why nothing listens right now, as (title, detail), or None when something does or soon will."""
+    cap, on = app.cap, app.cfg.get("lora", "auto")
+    country = app.cfg.get("country", "US")
+    if on is False:
+        return "LoRa is off", "Turn on LoRa mesh nodes in Settings to listen."
+    stick = getattr(cap, "kind", "cap") == "stick"
+    if cap.state == sx1262.CHECKING:
+        return "Looking for the %s" % ("stick" if stick else "cap"), "This takes a few seconds."
+    if not cap.found and not (on is True and cap.state == sx1262.ABSENT):
+        # On, unlike Auto, never looks for the cap again: there the listening itself finds out, as in a wardrive.
+        if getattr(cap, "stick_failed", False) and cap.state == sx1262.ABSENT:
+            return "The stick did not answer", "It is not a LoRa stick Quartermaster knows. Plug it in again."
+        if cap.state in (sx1262.ABSENT, sx1262.OFF):
+            return "No LoRa cap", "Fit the Cap LoRa-1262 or plug in a LoRa stick to hear mesh nodes."
+        return "The %s cannot listen" % ("stick" if stick else "cap"), \
+            mesh.WORDS.get(cap.state, mesh.WORDS[mesh.FAILED])
+    if not sx1262.plan(country):
+        return "No LoRa band", mesh.WORDS[mesh.NO_BAND] + "."
+    if app.wardriving:
+        return ("Starting", "The wardrive starts listening in a moment.") if app.drive.mesh is None else None
+    if not app.cfg.get("country_set"):
+        return "Set your country", "LoRa uses a different band in each region. Set your country in Settings."
+    return None
+
+
+def value(app):
+    """What the Radio list says beside LoRa: (text, color)."""
+    if app.cfg.get("lora", "auto") is False:
+        return "Off", MUTED
+    live = app.drive.mesh if app.wardriving else app.lora
+    if live is not None:
+        status = live.status()
+        if status["state"] == mesh.LISTENING:
+            return ("%d heard" % status["nodes"], GREEN) if app.wardriving else ("Listening", GREEN)
+        if status["state"] == mesh.STARTING:
+            return "Starting", MUTED
+        return ("No band", MUTED) if status["state"] == mesh.NO_BAND else ("Restarting", AMBER)
+    state = app.cap.state
+    if state == sx1262.FOUND:
+        if not sx1262.plan(app.cfg.get("country", "US")):
+            return "No band", MUTED
+        return ("Starting", MUTED) if app.wardriving else ("Ready", GOLD)
+    if state == sx1262.CHECKING:
+        return "Checking", MUTED
+    return ("No cap", MUTED) if state in (sx1262.ABSENT, sx1262.OFF) else ("Unavailable", AMBER)
+
+
+def sent_words(feed, said, now):
+    """What stands beside a message of our own: (words, whether it is a problem)."""
+    from quartermaster.lora import sending
+    if feed is None:
+        return sending.state_words(None, now - said.at)
+    # "No repeat heard" is counted from when it went on air, not from when it was typed: it may have waited.
+    # The state is read first: one that goes on air between the two looks is then still "Sending" this once.
+    status = feed.status(said.id)
+    since = feed.sent_at(said.id)
+    return sending.state_words(status, now - (since if since is not None else said.at))
+
+
+class LoraScreen(Screen, ListMixin):
+    title = "LORA"
+    VISIBLE = 7
+    refresh = 1.0
+
+    def __init__(self, app):
+        self.index = self.top = 0
+        self.view, self.chosen = "nodes", None
+        self._rows = []
+        app.lora_open()
+
+    def hints(self, app):
+        other = [("Tab", VIEW_NAMES[VIEWS[(VIEWS.index(self.view) + 1) % len(VIEWS)]])]
+        if not app.wardriving and app.lora is not None:
+            other.append(("L", "Listen"))
+            if self.view == "nodes":
+                other.append(("W", "Drive"))
+            elif self.view == "chat":
+                other.append(("S", "Send"))
+        if self.view == "nodes" and self._rows:
+            return [("OK", "Details")] + other + [("Esc", "Back")]
+        if self.view == "chat" and self._rows:
+            return [("OK", "Read")] + other + [("Esc", "Back")]
+        return other + [("Esc", "Back")]
+
+    @staticmethod
+    def listen(app):
+        """Choose what to listen to: one network all the time, or each in turn."""
+        if app.wardriving:
+            return app.toast("A wardrive listens to each network in turn.")
+        if app.lora is None:
+            return None
+        country = app.cfg.get("country", "US")
+        choices = []
+        for value, text in sx1262.LISTEN:
+            found = sx1262.listen(country, value)
+            if found and (value != "all" or len(found) > 1):
+                choices.append((value, text, "%d s each" % sx1262.DWELL_SECONDS if value == "all" else
+                                "%.3f MHz" % (found[0].frequency_hz / 1e6)))
+        current = app.cfg.get("lora_listen", "all")
+        return app.push(Picker("Listen to", choices, current if any(c[0] == current for c in choices) else "all",
+                               app.lora_listen))
+
+    @staticmethod
+    def drive(app):
+        """Start a LoRa wardrive: mesh nodes alone are logged, and no other radio is started for it."""
+        if app.wardriving:
+            return None
+        quiet = why_quiet(app)
+        if quiet:
+            return app.toast(quiet[0], AMBER, 5)
+        if app.lora is not None and app.lora.state in (mesh.FAILED, mesh.REMOVED, mesh.NO_BAND):
+            return app.toast("The %s is not listening" % radio_name(app), AMBER, 5)
+        return app.confirm("Start a LoRa wardrive?", "Only mesh nodes are logged. Wi-Fi and Bluetooth are not "
+                           "scanned on this drive. Your settings stay as they are.", "Start",
+                           lambda: app.start_wardrive(lora_only=True), default=1)
+
+    @staticmethod
+    def send(app):
+        """Send a public message: ask first to switch sending on, then on which network, then for the words."""
+        if app.wardriving:
+            return app.toast("Sending is off during a wardrive", AMBER, 4)
+        if app.lora is None:
+            return None
+        if app.cfg.get("lora_tx") is not True:
+            from quartermaster.lora import sending
+            if sending.rule(app.cfg.get("country")) is None or not app.cfg.get("country_set"):
+                # Nothing is switched on and no name is made where nothing could be sent.
+                return app.toast(sending.WORDS["region" if app.cfg.get("country_set") else "country"], AMBER, 5)
+            return app.confirm("Turn on LoRa sending?", SEND_ON, "Turn on", lambda: LoraScreen.send_on(app))
+        return LoraScreen.send_where(app)
+
+    @staticmethod
+    def send_on(app):
+        # The name is made before the switch goes on: where it cannot be saved, sending stays off.
+        try:
+            app.lora_sending().ensure()
+        except OSError:
+            return app.toast("The LoRa name could not be read or saved", RED, 5)
+        app.change("lora_tx", True)
+        return LoraScreen.send_where(app)
+
+    @staticmethod
+    def send_off(app):
+        app.change("lora_tx", False)
+        return app.toast("LoRa sending is off", GOLD, 4)
+
+    @staticmethod
+    def send_where(app):
+        from quartermaster.lora import sending
+        sender, live = app.lora_sending(), app.lora
+        if live is None:
+            return None
+        off = [("off", "Sending", "On")]
+
+        def chosen(choice):
+            if choice == "off":
+                return LoraScreen.send_off(app)
+            return LoraScreen.setup(app) if choice == "setup" else LoraScreen.compose(app, choice)
+        if sending.rule(app.cfg.get("country")) is None or not app.cfg.get("country_set"):
+            # Sending was switched on in another country. Nothing can go out here, so no name is made or
+            # replaced: only the names there are, and the switch to turn sending off, are offered.
+            app.toast(sending.WORDS["region" if app.cfg.get("country_set") else "country"], AMBER, 5)
+            options = [("setup", "Names and power", "%d dBm" % sending.power(app.cfg))] if sender.load() else off
+            return app.push(Picker("Send a message", options, None, chosen))
+        try:
+            sender.ensure()
+        except OSError:
+            # Without a name nothing is sent, but the switch can still be turned off.
+            app.toast("The LoRa name could not be read or saved", RED, 5)
+            return app.push(Picker("Send a message", off, None, chosen))
+        app.lora_arm()      # the node just made is this device's own from here on
+        if sender.replaced:
+            sender.replaced = False
+            app.toast("A new LoRa name and node number were made", AMBER, 5)
+        options = [(choice, SEND_NAMES[choice], "as " + sender.name_on(choice)) for choice in SEND_NAMES
+                   if sending.profile_for(app.cfg, choice) in live.plan]
+        options.append(("setup", "Names and power", "%d dBm" % sending.power(app.cfg)))
+        current = app.lora_send_choice if any(o[0] == app.lora_send_choice for o in options) else options[0][0]
+        return app.push(Picker("Send a message", options, current, chosen))
+
+    @staticmethod
+    def compose(app, choice):
+        from quartermaster.lora import meshsend, sending
+        sender = app.lora_sending()
+        reason = sender.why_not(app.lora, choice)
+        if reason:
+            return app.toast(sending.WORDS[reason], AMBER, 5)
+        app.lora_send_choice = choice
+
+        def ask(initial=""):
+            used, limit = sender.budget()
+            return app.push(TextInput(SEND_NAMES[choice], submit, initial=initial, limit=sender.room(choice),
+                                      ok="Send", hint="Public: anyone can read it. Sent as %s. On air this hour: "
+                                      "%d of %d s." % (sender.name_on(choice), round(used), limit)))
+
+        def submit(text):
+            try:
+                sender.send(app.lora, choice, text)
+            except meshsend.SendError as exc:
+                # What was typed is not lost with the try: it is offered again.
+                if text.strip():
+                    ask(text)
+                app.toast(str(exc), AMBER, 5)
+            except OSError:
+                ask(text)
+                app.toast("The LoRa name could not be read or saved", RED, 5)
+        return ask()
+
+    @staticmethod
+    def setup(app):
+        """The names this Cardputer sends under, how strongly it sends, and the switch to stop sending."""
+        from quartermaster.lora import sending
+        sender = app.lora_sending()
+        identity = sender.identity
+        names = {"long_name": identity["meshtastic"]["long_name"], "short_name": identity["meshtastic"]["short_name"],
+                 "meshcore_name": identity["meshcore"]["name"]}
+        options = [(field, label, names[field]) for field, label, _ in NAME_FIELDS]
+        options.append(("power", "Power", next("%s, %s" % (word, dbm) for value, word, dbm in sending.POWERS
+                                               if value == sending.power(app.cfg))))
+        options.append(("off", "Sending", "On"))
+
+        def chosen(what):
+            if what == "off":
+                return LoraScreen.send_off(app)
+            if what == "power":
+                return app.push(Picker("Power", [(value, word, dbm) for value, word, dbm in sending.POWERS],
+                                       sending.power(app.cfg), lambda value: app.change("lora_tx_dbm", value)))
+            limit = next(size for field, _, size in NAME_FIELDS if field == what)
+
+            def named(value):
+                try:
+                    sender.rename(what, value)
+                except ValueError as exc:
+                    app.toast(str(exc), AMBER, 5)
+                except OSError:
+                    app.toast("The LoRa name could not be read or saved", RED, 5)
+            return app.push(TextInput(next(label for field, label, _ in NAME_FIELDS if field == what), named,
+                                      initial=names[what], limit=limit,
+                                      hint="Everyone on the mesh sees this name. Do not use your own."))
+        return app.push(Picker("Names and power", options, None, chosen))
+
+    def source(self, app):
+        """The listener to show: the wardrive's own, or the one this screen keeps while no wardrive runs."""
+        return app.lora_open()
+
+    def rows(self, app, live):
+        if live is None:
+            rows = []
+        elif self.view == "nodes":
+            rows = session.nodes(live)
+            keys = [(node.network, node.id) for node in rows]
+            if self.chosen in keys:
+                self.index = keys.index(self.chosen)
+        elif self.view == "chat":
+            rows = app.lora_feed.said()
+        else:
+            rows = app.lora_feed.rows()
+        self.clamp(len(rows), self.VISIBLE)
+        if self.view == "nodes":
+            self.chosen = (rows[self.index].network, rows[self.index].id) if rows else None
+        self._rows = rows
+        return rows
+
+    def header(self, c, app, live, rows):
+        status = live.status()
+        listening = status["state"] == mesh.LISTENING
+        words = status["detail"] or mesh.WORDS.get(status["state"], "")
+        c.text_right(W - 10, TOP - 1, words, font("bold", 7), FAINT if listening else AMBER)
+        if self.view == "nodes":
+            left = "%s · %s" % (plural(len(live.mesh), "node"), plural(status["packets"], "packet"))
+        elif self.view == "chat":
+            left = "%s · newest first" % plural(app.lora_feed.messages + app.lora_feed.mine, "public message")
+        else:
+            left = "%s · newest first" % plural(app.lora_feed.total, "packet")
+        c.text((11, TOP - 1), left, font("bold", 7), FAINT, width=W - 30 - c.text_width(words, font("bold", 7)))
+
+    def render(self, c, app):
+        live = self.source(app)
+        quiet = why_quiet(app) if live is None else None
+        rows = self.rows(app, live)
+        if live is None:
+            title, detail = quiet or ("Starting", "LoRa starts listening in a moment.")
+            return empty_state(c, "tower", title, detail)
+        if not rows:
+            status = live.status()
+            if status["state"] not in (mesh.LISTENING, mesh.STARTING):
+                return empty_state(c, "tower", "Not listening",
+                                   mesh.WORDS.get(status["reason"] or status["state"], mesh.WORDS[mesh.FAILED]))
+            if app.wardriving and app.drive.waiting:
+                return empty_state(c, "tower", "Waiting for the GPS fix",
+                                   "Mesh nodes are counted once the wardrive has its fix.")
+            self.header(c, app, live, rows)
+            if self.view == "chat":
+                return empty_state(c, "tower", "No messages yet", "Public Meshtastic and MeshCore messages show "
+                                   "here while this screen is open. Private channels stay private." +
+                                   ("" if app.wardriving else " S sends one."))
+            turns = len(getattr(live, "plan", ())) > 1
+            return empty_state(c, "tower", "Listening", "Nothing heard yet. Mesh nodes show here as they talk. " +
+                               ("It listens to each network in turn." if turns else "It listens to one network."))
+        self.header(c, app, live, rows)
+        feed = app.lora_feed
+        draw = {"nodes": self.node_row, "chat": lambda c, y, said, now: self.chat_row(c, y, said, now, feed)}.get(
+            self.view, self.packet_row)
+        now = live.now() if self.view == "nodes" else app.lora_feed.clock()
+        for line, row in enumerate(rows[self.top:self.top + self.VISIBLE]):
+            y = TOP + 10 + line * 17
+            if self.top + line == self.index:
+                c.select(y, 15)
+            draw(c, y, row, now)
+        self.scrollbar(c, len(rows), self.VISIBLE, y0=TOP + 10)
+
+    @staticmethod
+    def node_row(c, y, node, now):
+        c.tag(10, y + 2, session.SHORT.get(node.network, "?"), NETWORK_COLOR.get(node.network, MUTED))
+        c.text((34, y + 2), shown_name(node), font("mono", 10), TEXT if node.name or node.short_name else CYAN,
+               width=128)
+        best = node.best
+        c.text_right(214, y + 3, hops_words(best[2]) if best else "—", font("mono", 9), MUTED)
+        c.text_right(268, y + 3, "%d dBm" % round(best[0]) if best else "—", font("mono", 9),
+                     signal_color(best[0] if best else None))
+        c.text_right(W - 12, y + 3, ago(now - node.last), font("mono", 9), MUTED)
+
+    @staticmethod
+    def packet_row(c, y, heard, now):
+        c.tag(10, y + 2, session.SHORT.get(heard.network, "?"), NETWORK_COLOR.get(heard.network, MUTED))
+        who = heard.name or (("!" + heard.node if heard.network == "meshtastic" else heard.node[:8])
+                             if heard.node else "")
+        c.text((34, y + 2), heard.kind, font("mono", 10), TEXT, width=104)
+        c.text((142, y + 3), who, font("mono", 9), MUTED, width=76)
+        c.text_right(268, y + 3, "%d dBm" % round(heard.rssi), font("mono", 9), signal_color(heard.rssi))
+        c.text_right(W - 12, y + 3, ago(now - heard.at), font("mono", 9), MUTED)
+
+    @staticmethod
+    def chat_row(c, y, said, now, feed=None):
+        c.tag(10, y + 2, session.SHORT.get(said.network, "?"), NETWORK_COLOR.get(said.network, MUTED))
+        if not said.mine:
+            used = c.text((34, y + 2), said.sender, font("mono", 10), CYAN, width=84)
+            c.text((40 + used, y + 2), said.text, font("ui", 10), TEXT, width=W - 46 - used - 44)
+            c.text_right(W - 12, y + 3, ago(now - said.at), font("mono", 9), MUTED)
+            return
+        # A message of our own: how it stands is said where the others say how long ago they came.
+        words, trouble = sent_words(feed, said, now)
+        state = c.text_width(words, font("mono", 9))
+        used = c.text((34, y + 2), "You", font("mono", 10), GOLD, width=84)
+        c.text((40 + used, y + 2), said.text, font("ui", 10), TEXT, width=W - 46 - used - state - 12)
+        c.text_right(W - 12, y + 3, words, font("mono", 9), AMBER if trouble else MUTED)
+
+    def handle(self, key, app):
+        live = self.source(app)
+        rows = self.rows(app, live)
+        if self.move(key, len(rows), self.VISIBLE):
+            if self.view == "nodes":
+                self.chosen = (rows[self.index].network, rows[self.index].id)
+            return True
+        if key == "ENTER":
+            if rows and self.view == "nodes" and not key.repeat:
+                app.push(NodeDetail(*self.chosen))
+            elif rows and self.view == "chat" and not key.repeat:
+                app.push(MessageDetail(rows[self.index]))
+        elif key.name == "TAB":
+            if not key.repeat:
+                self.view = VIEWS[(VIEWS.index(self.view) + 1) % len(VIEWS)]
+                self.index = self.top = 0
+        elif key == "L":
+            if not key.repeat:
+                self.listen(app)
+        elif key == "W":
+            if not key.repeat:
+                self.drive(app)
+        elif key == "S" and self.view == "chat":
+            if not key.repeat:
+                self.send(app)
+        else:
+            return super().handle(key, app)
+        return True
+
+    def closed(self, app):
+        app.lora_close()
+
+
+class NodeDetail(Details):
+    VISIBLE = 10
+    refresh = 1.0
+
+    def __init__(self, network, node_id):
+        self.key = (network, node_id)
+        super().__init__("MESH NODE")
+
+    def rows(self, app):
+        live = app.lora_open()
+        node = live.mesh.nodes.get(self.key) if live is not None else None
+        if node is None:
+            return [("", "This node is no longer in the list.", AMBER)]
+        rows = [("Network", NETWORK_NAME.get(node.network, node.network), NETWORK_COLOR.get(node.network, TEXT)),
+                ("Name", node.name or "Not heard yet", TEXT if node.name else MUTED)]
+        if node.short_name:
+            rows.append(("Short name", node.short_name))
+        rows.append(("ID", "!" + node.id if node.network == "meshtastic" else node.id))
+        if node.role:
+            rows.append(("Kind", ROLE_WORDS.get(node.role, node.role.replace("_", " ").capitalize())))
+        best = node.best
+        if best is not None:
+            rows.append(("Signal", "%d dBm · SNR %.1f dB" % (round(best[0]), best[1]), signal_color(best[0])))
+            rows.append(("Reached you", "Directly" if best[2] == 0 else "Hops not told" if best[2] is None
+                         else "Through %s" % plural(best[2], "node")))
+        rows.append(("Heard", "%s · last %s ago" % (plural(node.heard, "time"), ago(live.now() - node.last))))
+        rows.append(("First heard", time.strftime("%H:%M:%S", time.localtime(node.first))))
+        if node.own is not None:
+            rows.append(("Says it is at", "%.5f, %.5f" % (node.own[0], node.own[1])))
+        if node.near is not None:
+            rows.append(("Heard best at", "%.5f, %.5f" % (node.near[3], node.near[4])))
+        return rows
+
+
+class MessageDetail(Details):
+    """One public message, whole."""
+
+    VISIBLE = 10
+    refresh = 1.0
+
+    def __init__(self, said):
+        self.said = said
+        super().__init__("MESSAGE")
+
+    def rows(self, app):
+        said = self.said
+        if said.mine:
+            from quartermaster.lora import sending
+            status = app.lora_feed.status(said.id)
+            words, trouble = sent_words(app.lora_feed, said, app.lora_feed.clock())
+            rows = [("From", "You, as %s" % said.sender, GOLD),
+                    ("On", "%s, public" % NETWORK_NAME.get(said.network, said.network),
+                     NETWORK_COLOR.get(said.network, TEXT)),
+                    ("Status", words, AMBER if trouble else TEXT)]
+            if trouble and status is not None and status[1]:
+                rows.append(("Why", sending.WORDS.get(status[1], "It could not be sent")))
+            elif status is not None and status[0] == session.SENT and not status[2]:
+                rows.append(("", "A repeat is only heard while a relay is in reach and this network is listened "
+                             "to. No repeat does not mean it was not received.", MUTED))
+            rows.append(("Typed", "%s ago" % ago(app.lora_feed.clock() - said.at)))
+            rows.append(("", said.text))
+            return rows
+        rows = [("From", said.sender, CYAN),
+                ("On", "%s, public" % NETWORK_NAME.get(said.network, said.network),
+                 NETWORK_COLOR.get(said.network, TEXT))]
+        if said.to:
+            rows.append(("To", "!" + said.to))
+        rows.append(("Heard", "%s ago · %d dBm · %s" % (ago(app.lora_feed.clock() - said.at), round(said.rssi),
+                                                        hops_words(said.hops))))
+        rows.append(("", said.text))
+        return rows

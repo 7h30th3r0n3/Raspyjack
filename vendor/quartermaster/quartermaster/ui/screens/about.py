@@ -98,6 +98,11 @@ class Tips(Details):
                         ("K3", "Open actions. Choose Pan details to read a wider screen."),
                         ("Text", "K3 opens the keyboard. Move to a character and press K1. K3 closes it."),
                         ("USB", "An external keyboard works too.")]
+            if app.square.handheld:
+                controls = [("D-pad", "Move through menus."), ("A", "Select or confirm."),
+                            ("B", "Go back. On the main menu, open the quit prompt."),
+                            ("X", "Open actions or open the on-screen keyboard."),
+                            ("Text", "Move to a character and press A. Press X to close the keyboard.")]
         return [("", "Keys", GOLD), *controls,
             ("", "Wardrive", GOLD),
             ("", "Every Wi-Fi adapter scans at once, with Bluetooth beside them. Rows are logged only with a GPS "

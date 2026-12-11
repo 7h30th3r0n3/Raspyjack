@@ -34,8 +34,6 @@ FOLLOW_MIN_SECONDS = 600
 FOLLOW_MIN_METERS = 800
 MAX_DEVICES = 3000
 ACTIVE_SECONDS = 60
-# Kinds whose alerts sound their own tone from Alert me about in Recon. Every other kind sounds the Recon beep.
-RECON_TONES = ("flock", "axon", "adult")
 
 
 class SignalHistory:
@@ -69,6 +67,17 @@ class AlertSound:
 
     def play(self, volume="medium", tone="beep", kind="recon"):
         return self.player.play(tone, volume, kind=kind)
+
+    def prepare(self, cfg):
+        """Make the Recon tones ahead, as Drive Alerts does, so the first alert of each kind sounds at once: a tone
+        made when its first alert comes takes up to two seconds on a CardputerZero."""
+        volume = cfg.get("drive_alert_volume", "medium")
+        prepare = getattr(self.player, "prepare", None)
+        if prepare is None or not cfg.get("recon_sound", True) or volume == "off":
+            return None
+        muted = cfg.get("drive_alert_mute", ())
+        return prepare([("beep", volume)] + [(drive_watch.tone_for(cfg, kind), volume)
+                                             for kind in sorted(drive_watch.DEFAULT_TONES) if kind not in muted])
 
 
 class Recon:
@@ -141,6 +150,8 @@ class Recon:
             self.fleet.start()
             if self.nodes is not None:
                 self.nodes.attach(self, self._wifi_sink, self._node_ble)
+            if hasattr(self.sound, "prepare"):
+                self.sound.prepare(self.cfg)
             self._threads = [threading.Thread(target=self._housekeeping, daemon=True, name="recon-housekeeping")]
             if self.ble is None:
                 self.ble = BleScanner()
@@ -404,7 +415,8 @@ class Recon:
                 self._write(record)
         if alert and self.cfg.get("recon_sound", True):
             volume = self.cfg.get("drive_alert_volume", "medium")
-            if category in RECON_TONES:
+            # Every kind with a tone in Settings > Alert me about sounds that tone here too; a kind without one beeps.
+            if category in drive_watch.DEFAULT_TONES:
                 tone = drive_watch.tone_for(self.cfg, category)
                 if tone != "silent" and category not in self.cfg.get("drive_alert_mute", ()):
                     self.sound.play(volume, tone, "recon-" + category)

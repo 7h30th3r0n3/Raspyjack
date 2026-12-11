@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "driver/gpio.h"
 #include "driver/uart.h"
 #include "driver/usb_serial_jtag.h"
 #include "freertos/FreeRTOS.h"
@@ -18,12 +19,16 @@
 #define UART_TX CHIP_UART_TX
 #define UART_RX CHIP_UART_RX
 #define BAUD 921600
+#define GPIO_PORT UART_NUM_1
+#define GPIO_RX 6
+#define GPIO_TX 7
+#define GPIO_BAUD 115200
 #define HOST_RETRY_MS 500
 #define DETAIL_MAX 32
 #define LOG_MAX 64
 #define RAW_POLL_MS 10
 
-enum { PORT_USB, PORT_UART, PORTS, PORT_UNKNOWN = -1 };
+enum { PORT_USB, PORT_UART, PORT_GPIO, PORTS, PORT_UNKNOWN = -1 };
 
 typedef struct {
     char kind;
@@ -48,6 +53,7 @@ static RingbufHandle_t raw;
 static uint32_t seq;
 static volatile int host_port = PORT_UNKNOWN;
 static volatile bool writing;
+static bool gpio_link;
 
 static int port_write(int port, const char *s, size_t n)
 {
@@ -57,11 +63,18 @@ static int port_write(int port, const char *s, size_t n)
         }
         return usb_serial_jtag_write_bytes(s, n, 0) == (int)n;
     }
+    uart_port_t uart = UART_PORT;
+    if (port == PORT_GPIO) {
+        if (!gpio_link) {
+            return -1;
+        }
+        uart = GPIO_PORT;
+    }
     size_t room = 0;
-    if (uart_get_tx_buffer_free_size(UART_PORT, &room) != ESP_OK || room < n) {
+    if (uart_get_tx_buffer_free_size(uart, &room) != ESP_OK || room < n) {
         return 0;
     }
-    return uart_write_bytes(UART_PORT, s, n) == (int)n;
+    return uart_write_bytes(uart, s, n) == (int)n;
 }
 
 static void emit(const char *s, int n)
@@ -196,13 +209,36 @@ static void rx_task(void *arg)
             rx_bytes(PORT_UART, &lines[PORT_UART], b, n);
             got += n;
         }
+        if (gpio_link) {
+            n = uart_read_bytes(GPIO_PORT, b, sizeof(b), 0);
+            if (n > 0) {
+                rx_bytes(PORT_GPIO, &lines[PORT_GPIO], b, n);
+                got += n;
+            }
+        }
         if (!got) {
             vTaskDelay(pdMS_TO_TICKS(10));
         }
     }
 }
 
-void uplink_init(size_t tx_buf)
+static void gpio_init(size_t tx_buf, const uart_config_t *cfg)
+{
+    uart_config_t gpio = *cfg;
+    gpio.baud_rate = GPIO_BAUD;
+    if (uart_driver_install(GPIO_PORT, RX_BUF, tx_buf, 0, NULL, 0) != ESP_OK) {
+        return;
+    }
+    if (uart_param_config(GPIO_PORT, &gpio) != ESP_OK ||
+        uart_set_pin(GPIO_PORT, GPIO_TX, GPIO_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE) != ESP_OK) {
+        uart_driver_delete(GPIO_PORT);
+        return;
+    }
+    gpio_set_pull_mode(GPIO_RX, GPIO_PULLUP_ONLY);
+    gpio_link = true;
+}
+
+void uplink_init(size_t tx_buf, bool gpio)
 {
     usb_serial_jtag_driver_config_t usb = {.tx_buffer_size = tx_buf, .rx_buffer_size = RX_BUF};
     ESP_ERROR_CHECK(usb_serial_jtag_driver_install(&usb));
@@ -217,6 +253,9 @@ void uplink_init(size_t tx_buf)
     ESP_ERROR_CHECK(uart_driver_install(UART_PORT, RX_BUF, tx_buf, 0, NULL, 0));
     ESP_ERROR_CHECK(uart_param_config(UART_PORT, &cfg));
     ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_TX, UART_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    if (gpio) {
+        gpio_init(tx_buf, &cfg);
+    }
     queue = xQueueCreate(QUEUE_LEN, sizeof(rec_t));
     raw = xRingbufferCreate(tx_buf, RINGBUF_TYPE_NOSPLIT);
     assert(queue && raw);
@@ -288,6 +327,9 @@ void uplink_flush(uint32_t ms)
         vTaskDelay(1);
     } while (node_ms() - start < ms);
     uart_wait_tx_done(UART_PORT, pdMS_TO_TICKS(50));
+    if (gpio_link) {
+        uart_wait_tx_done(GPIO_PORT, pdMS_TO_TICKS(50));
+    }
     usb_serial_jtag_wait_tx_done(pdMS_TO_TICKS(50));
     vTaskDelay(pdMS_TO_TICKS(20));
 }

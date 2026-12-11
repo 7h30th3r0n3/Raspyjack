@@ -382,14 +382,15 @@ class GPS:
     def _try(self, serial, candidate, mode, stopped):
         """Read one port at each speed in turn. True once a receiver that answered there has gone quiet."""
         path = candidate["path"]
-        usb = bool(_USB_PORT.search(path))
+        usb = candidate.get("kind") == "usb" or bool(_USB_PORT.search(path))
+        open_serial = candidate.get("open_serial", serial.Serial)
         if not usb and self.power and self.rails is not None and self.rails.on():
             stopped.wait(WAKE_SECONDS)
         for baud in UART_BAUDS:
             if stopped.is_set() or self.mode != mode:
                 return False
             try:
-                with serial.Serial(path, baud, timeout=0.5, exclusive=True) as port:
+                with open_serial(path, baud, timeout=0.5, exclusive=True) as port:
                     valid_until = time.monotonic() + 3
                     seen = False
                     lines = LineReader(port)

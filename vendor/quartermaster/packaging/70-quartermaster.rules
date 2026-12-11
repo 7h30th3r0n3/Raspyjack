@@ -16,3 +16,6 @@ SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0e8d", ATTR{idPro
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="b812", GROUP="quartermaster-usbreset", MODE="0664"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0bda", ATTR{idProduct}=="c811", GROUP="quartermaster-usbreset", MODE="0664"
 SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="0cf3", ATTR{idProduct}=="9271", GROUP="quartermaster-usbreset", MODE="0664"
+# Let Quartermaster open a USB LoRa stick (an SX1262 behind a CH341 bridge, such as the MeshStick or the MeshToad)
+# from the user it runs as, who is in plugdev, as Debian's flashrom package does for the same bridge.
+SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}=="1a86", ATTR{idProduct}=="5512", GROUP="plugdev", MODE="0660"

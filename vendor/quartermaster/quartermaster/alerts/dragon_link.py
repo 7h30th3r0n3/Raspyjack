@@ -13,7 +13,7 @@ import threading
 import time
 
 from quartermaster.alerts import recon
-from quartermaster.alerts.recon_vendors import VENDOR_PREFIXES
+from quartermaster.radio.vendor_prefixes import VENDOR_PREFIXES
 from quartermaster.system import faults
 
 MAX_LINE = 512

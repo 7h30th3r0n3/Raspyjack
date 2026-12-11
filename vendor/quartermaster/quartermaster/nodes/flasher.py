@@ -83,6 +83,10 @@ class FlashError(Exception):
     """A failure in words the user can act on."""
 
 
+class RestartNeeded(FlashError):
+    """The firmware verified, but the board needs a manual reset."""
+
+
 class Refused(Exception):
     def __init__(self, reason):
         super().__init__(reason)
@@ -309,7 +313,10 @@ class Flasher:
         for data, offset in parts:
             self.write(data, offset, progress and (lambda n, _t, before=done: progress(before + n, total)))
             done += len(data)
-        self.hard_reset()
+        try:
+            self.hard_reset()
+        except FlashError as exc:
+            raise RestartNeeded("Firmware verified. Reset the board with BOOT released.") from exc
 
     def hard_reset(self):
         """Pulses EN so the new firmware starts, then lets go of the port."""

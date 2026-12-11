@@ -31,8 +31,11 @@ class Picker(Modal, ListMixin):
             selected = self.top + row == self.index
             if selected:
                 c.rect((x0 + 4, y, x1 - 4, y + 15), fill=GOLD, radius=4)
-            c.text((x0 + 10, y + 2), label, font("ui", 10), GOLD_INK if selected else TEXT, width=x1 - x0 - 24)
+            wide = c.text((x0 + 10, y + 2), label, font("ui", 10), GOLD_INK if selected else TEXT,
+                          width=x1 - x0 - 24)
             if detail:
+                # What is beside a label never runs over it: it is cut to the room that is left.
+                detail = c.fit(detail, max(0, x1 - x0 - 28 - wide), font("mono", 8))
                 c.text_right(x1 - 10, y + 3, detail, font("mono", 8), GOLD_INK if selected else MUTED)
         self.scrollbar(c, len(self.options), self.VISIBLE, x=x1 - 3, y0=y0 + 25, y1=y1 - 4)
 

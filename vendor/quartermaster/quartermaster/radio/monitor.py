@@ -4,7 +4,9 @@ It runs in a process of its own, so reading frames never holds up the screen or 
 probe responses become network records shaped exactly like the ones `iw` scans give, so the wardrive logs them the
 same way. Probe requests, data frames and disconnect frames only get quick byte checks here; the few that may be a
 Flock camera, and the beacons and NaN frames that carry a drone's Remote ID, go to the main process with their bytes
-for Recon's classifier.
+for Recon's classifier. A camera, doorbell, body camera or drone that is a Wi-Fi client, not an access point, is
+only heard this way: the sender of a probe request and both ends of a data frame are looked up in the maker
+prefixes, and a match goes on by its address alone, at most every 2 seconds for each address.
 
 The Flock rules follow flock-you by colonelpanichacks (MIT), with community research by @NitekryDPaul and
 DeFlockJoplin. The disconnect flood counter is ported from SquachWatch-CYD (GPL-3.0).
@@ -13,6 +15,7 @@ DeFlockJoplin. The disconnect flood counter is ported from SquachWatch-CYD (GPL-
 from collections import deque
 import time
 
+from quartermaster.radio.vendor_prefixes import VENDOR_PREFIXES
 from quartermaster.radio.wifi import band_of, capabilities, channel_of, security_label
 
 FLOCK_OUIS = frozenset((
@@ -21,6 +24,11 @@ FLOCK_OUIS = frozenset((
     0x700894, 0x588e81, 0xec1bbd, 0x5800e3, 0x9035ea, 0x5c93a2, 0x646e69, 0x14b5cd, 0xb41e52, 0x00037f,
     0x826bf2))
 ESPRESSIF_LEFT_OUT = frozenset((0x3c71bf, 0x4827ea, 0xa4cf12))
+# Makers whose devices are Wi-Fi clients worth a look, by their first three address bytes. The Flock prefixes have
+# rules of their own above.
+CLIENT_OUIS = frozenset(prefix for prefix, _, _, _ in VENDOR_PREFIXES
+                        if prefix not in FLOCK_OUIS and not prefix >> 16 & 3)
+CLIENT_GAP, CLIENT_LIMIT = 2.0, 4096
 RSSI_FLOOR = -95
 FRAME_BYTES = 512
 DRONE_BYTES = 1024
@@ -47,6 +55,11 @@ RSN_OUI, WPA_OUI = b"\x00\x0f\xac", b"\x00\x50\xf2"
 
 def mac_text(raw):
     return ":".join("%02X" % b for b in raw)
+
+
+def client_oui(raw):
+    """A globally administered single address of a maker in CLIENT_OUIS. Works on bytes and memoryviews alike."""
+    return not raw[0] & 3 and (raw[0] << 16 | raw[1] << 8 | raw[2]) in CLIENT_OUIS
 
 
 def flock_oui(raw):
@@ -278,6 +291,7 @@ class Worker:
         self.flushed_at = None
         self.probes = {}
         self.sent = {}
+        self.clients = {}
         self.beacons = {}
         self.clashed = {}
         self.deauth = DeauthCounter()
@@ -343,7 +357,24 @@ class Worker:
             out.extend(self._event("addr1", addr1, rssi, freq, frame, now))
         if kind == 0 and flock_oui(addr3) and addr3 != addr2 and addr3 != addr1:
             out.extend(self._event("addr3", addr3, rssi, freq, frame, now))
+        if kind == 2 or fc == 0x40:
+            if client_oui(addr2):
+                out.extend(self._client(addr2, rssi, freq, now))
+            if kind == 2 and client_oui(addr1):
+                out.extend(self._client(addr1, rssi, freq, now))
         return out
+
+    def _client(self, addr, rssi, freq, now):
+        """A device of a watched maker heard as a Wi-Fi client: its address, at most every CLIENT_GAP seconds."""
+        key = bytes(addr)
+        last = self.clients.get(key)
+        if last is not None and now - last < CLIENT_GAP:
+            return ()
+        self.clients[key] = now
+        if len(self.clients) > CLIENT_LIMIT:
+            self.clients = {k: v for k, v in self.clients.items() if now - v < CLIENT_GAP}
+        return (("frame", {"rule": "client", "address": mac_text(addr), "rssi": rssi, "channel": channel_of(freq),
+                           "frequency": freq, "frame": b"", "hopping": False}),)
 
     def _hopping(self, addr, freq, now):
         seen = self.probes.setdefault(bytes(addr), deque(maxlen=32))
@@ -389,6 +420,9 @@ class Worker:
             out = self._clash(key, net, now)
             if drone and frame[0] == 0x80:
                 out += self._event("drone", frame[10:16], rssi, freq, frame, now, keep=DRONE_BYTES)
+            elif frame[0] == 0x80 and b"pwnd_tot" in bytes(frame):
+                # A Pwnagotchi's beacon carries its name and counters; read no more often than the beacon is.
+                out += self._event("pwnagotchi", frame[10:16], rssi, freq, frame, now, keep=DRONE_BYTES)
         else:
             net, out = cached[2], ()
         held = self.pending.get(key)

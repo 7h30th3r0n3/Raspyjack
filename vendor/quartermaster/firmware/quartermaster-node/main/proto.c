@@ -269,6 +269,11 @@ static int pin_ok(unsigned long g)
     return g < 64 && (led_pins >> g & 1);
 }
 
+int proto_led_pin_ok(unsigned g)
+{
+    return pin_ok(g);
+}
+
 const char *proto_led(const proto_cmd_t *c, proto_led_t *l)
 {
     unsigned long g = 0, al = 0;
