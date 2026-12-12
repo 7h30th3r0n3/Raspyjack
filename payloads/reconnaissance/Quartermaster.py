@@ -5,12 +5,21 @@ import json
 import os
 from pathlib import Path
 import pwd
+import select
+import socket
 import subprocess
+import time
 
 
 CARDPUTER = "/usr/share/APPLaunch/bin/quartermaster"
 DIY = "/usr/bin/quartermaster"
 HATS = {"ST7735_128": "st7735-128", "ST7789_240": "st7789-240"}
+HAT_LINK = Path("/usr/lib/quartermaster/app/quartermaster/ui/hat_link.py")
+HAT_KEYS = ("KEY_UP_PIN", "KEY_DOWN_PIN", "KEY_LEFT_PIN", "KEY_RIGHT_PIN",
+            "KEY_PRESS_PIN", "KEY1_PIN", "KEY2_PIN", "KEY3_PIN")
+HAT_CODES = (0, 1, 2, 3, 4, 4, 5, 7)
+HOME, ACTIONS = 7, 6
+ACTION_HOLD = 0.6
 INSTALLER = Path(__file__).resolve().parents[2] / "scripts/install_quartermaster.sh"
 
 
@@ -73,6 +82,98 @@ def prepare(display, framebuffer):
     return command, {"user": user.pw_uid, "group": user.pw_gid,
                      "extra_groups": os.getgrouplist(user.pw_name, user.pw_gid),
                      "env": env, "cwd": user.pw_dir, "stdin": subprocess.DEVNULL}
+
+
+class HatKeys:
+    """Use RaspyJack's live mapping, including any display flip. Ignore held launch keys."""
+
+    def __init__(self, pins, read):
+        self.pins = [pins[name] for name in HAT_KEYS]
+        self.read = read
+        self.down = [not read(pin) for pin in self.pins]
+        self.changed = [0.0] * len(self.pins)
+        self.repeat = [float("inf")] * len(self.pins)
+        self.home_at = None
+
+    def poll(self, now):
+        result = bytearray()
+        for i, pin in enumerate(self.pins):
+            down = not self.read(pin)
+            if down != self.down[i]:
+                if now - self.changed[i] < 0.04:
+                    continue
+                self.down[i], self.changed[i] = down, now
+                if HAT_CODES[i] == HOME:
+                    if down:
+                        self.home_at = now
+                    elif self.home_at is not None:
+                        result.append(ACTIONS if now - self.home_at >= ACTION_HOLD else HOME)
+                        self.home_at = None
+                elif down:
+                    result.append(HAT_CODES[i])
+                    self.repeat[i] = now + 0.4
+            elif down and HAT_CODES[i] == HOME and self.home_at is not None and now - self.home_at >= ACTION_HOLD:
+                result.append(ACTIONS)
+                self.home_at = None
+            elif down and i < 4 and now >= self.repeat[i]:
+                result.append(0x80 | HAT_CODES[i])
+                self.repeat[i] = now + 0.4
+        return result
+
+
+def _frames(link, panel, keys, startup=45):
+    from PIL import Image
+
+    side = {"ST7735_128": 128, "ST7789_240": 240}[panel.display_type]
+    # The unprivileged child supplies pixels only. No paths, sizes or commands.
+    frame = bytearray(side * side * 3)
+    view = memoryview(frame)
+    offset = 0
+    deadline = time.monotonic() + startup
+    link.settimeout(1)
+    while True:
+        now = time.monotonic()
+        if deadline is not None and now >= deadline:
+            raise LaunchError("No display frame.\nCheck app version.")
+        buttons = keys.poll(now)
+        if buttons and deadline is None:
+            try:
+                link.sendall(buttons)
+            except (BrokenPipeError, ConnectionResetError):
+                return
+        if not select.select([link], [], [], 0.015)[0]:
+            continue
+        count = link.recv_into(view[offset:])
+        if not count:
+            if offset or deadline is not None:
+                raise LaunchError("No complete frame.\nCheck the journal.")
+            return
+        offset += count
+        if offset == len(frame):
+            panel.LCD_ShowImage(Image.frombytes("RGB", (side, side), bytes(frame)), 0, 0, mirror=False)
+            offset, deadline = 0, None
+
+
+def run_hat(command, options, panel, pins, read):
+    """Keep the already working HAT with RaspyJack until the Pi app exits."""
+    keys = HatKeys(pins, read)
+    parent, child = socket.socketpair()
+    with parent, child:
+        env = dict(options["env"], QUARTERMASTER_HAT_FD=str(child.fileno()))
+        with subprocess.Popen(command, **dict(options, env=env, pass_fds=(child.fileno(),))) as process:
+            child.close()
+            try:
+                _frames(parent, panel, keys)
+                return process.wait(timeout=15)
+            except BaseException:
+                parent.close()
+                if process.poll() is None:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=8)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                raise
 
 
 def install(target, log_path):

@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -29,6 +30,93 @@ def menu_functions(names, **namespace):
 
 
 class QuartermasterTests(unittest.TestCase):
+    def test_joystick_uses_the_live_map_and_never_repeats_confirmation(self):
+        held = {13}
+        for order in [(6, 19, 5, 26, 13, 21, 20, 16), (19, 6, 26, 5, 13, 16, 20, 21)]:
+            held.add(13)
+            keys = launcher.HatKeys(dict(zip(launcher.HAT_KEYS, order)), lambda pin: pin not in held)
+            self.assertFalse(keys.poll(1))
+            held.clear()
+            keys.poll(2)
+            for n, (pin, code) in enumerate(zip(order, [0, 1, 2, 3, 4, 4, 5])):
+                now = 3 + n
+                held.add(pin)
+                self.assertEqual(keys.poll(now), bytes([code]))
+                held.clear()
+                self.assertFalse(keys.poll(now + 0.01))
+                held.add(pin)
+                self.assertFalse(keys.poll(now + 0.05))
+                self.assertEqual(keys.poll(now + 0.41), bytes([code | 128]) if n < 4 else b"")
+                held.clear()
+                self.assertFalse(keys.poll(now + 0.6))
+            home = order[7]
+            held.add(home)
+            self.assertFalse(keys.poll(11))
+            held.clear()
+            self.assertEqual(keys.poll(11.1), bytes([7]))
+            held.add(home)
+            self.assertFalse(keys.poll(12))
+            self.assertEqual(keys.poll(12.65), bytes([6]))
+            held.clear()
+            self.assertFalse(keys.poll(13))
+
+    def test_linked_child_renders_two_private_frames_and_returns(self):
+        pins = dict(zip(launcher.HAT_KEYS, range(8)))
+        for display, side in (("ST7735_128", 128), ("ST7789_240", 240)):
+            panel = Mock(display_type=display)
+            program = (
+                "import os, socket\n"
+                "s = socket.socket(fileno=int(os.environ['QUARTERMASTER_HAT_FD']))\n"
+                f"for pixel in (b'ABC', b'XYZ'):\n"
+                f"    frame = pixel * {side * side}\n"
+                "    s.sendall(frame[:113])\n"
+                "    s.sendall(frame[113:])\n"
+                "s.close()\n"
+            )
+            for _ in range(2):
+                panel.reset_mock()
+                self.assertEqual(launcher.run_hat([sys.executable, "-c", program], {"env": {}},
+                                                  panel, pins, lambda pin: True), 0)
+                self.assertEqual(panel.LCD_ShowImage.call_count, 2)
+                for call, rgb in zip(panel.LCD_ShowImage.call_args_list, ((65, 66, 67), (88, 89, 90))):
+                    self.assertEqual(call.args[0].size, (side, side))
+                    self.assertEqual(call.args[0].getpixel((side - 1, side - 1)), rgb)
+                    self.assertEqual(call.kwargs, {"mirror": False})
+
+    def test_display_start_timeout_and_partial_frame_never_draw(self):
+        for partial in (False, True):
+            panel = Mock(display_type="ST7735_128")
+            host, child = socket.socketpair()
+            with host, child, self.assertRaises(launcher.LaunchError):
+                if partial:
+                    child.sendall(b"broken")
+                    child.close()
+                launcher._frames(host, panel, Mock(**{"poll.return_value": b""}), startup=1 if partial else 0)
+            panel.LCD_ShowImage.assert_not_called()
+
+    def test_menu_keeps_the_panel_and_returns_after_link_failure_or_exit(self):
+        for failure in (None, launcher.LaunchError("No complete frame."), OSError("disconnected")):
+            lock = threading.Event()
+            guard = threading.Lock()
+            menu = menu_functions({"launch_quartermaster"}, LCD=Mock(display_type="ST7789_240"),
+                                  LCD_Config=Mock(), PINS={}, image=object(), GPIO=Mock(),
+                                  subprocess=subprocess, screen_lock=lock, draw_lock=guard,
+                                  _setup_gpio=Mock(), rj_input=Mock(), _wait_for_button_release=Mock(),
+                                  _mark_user_activity=Mock(), RenderCurrentMenuOnce=Mock(),
+                                  mark_display_dirty=Mock(), Dialog=Mock(), Dialog_info=Mock())
+            with patch.object(launcher, "prepare", return_value=(["app"], {})), \
+                    patch.object(launcher, "upgrade_target", return_value=None), \
+                    patch.object(launcher, "HAT_LINK", Mock(**{"is_file.return_value": True})), \
+                    patch.object(launcher, "run_hat", return_value=0, side_effect=failure) as run:
+                menu["launch_quartermaster"]()
+            run.assert_called_once()
+            self.assertFalse(lock.is_set() or guard.locked())
+            menu["LCD_Config"].quartermaster_display.assert_not_called()
+            menu["_setup_gpio"].assert_not_called()
+            menu["RenderCurrentMenuOnce"].assert_called_once()
+            menu["rj_input"].flush.assert_called_once()
+            self.assertEqual(menu["Dialog"].called, failure is not None)
+
     def test_discovery_and_normal_dispatch_restore_payload_status(self):
         state, launch = Mock(), Mock()
         menu = menu_functions({"list_payloads", "list_payloads_by_category", "exec_payload"},

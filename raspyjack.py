@@ -4179,22 +4179,33 @@ def launch_quartermaster():
         Dialog("Cannot start app.\nCheck system journal.")
         return
 
+    linked_hat = display in Quartermaster.HATS and Quartermaster.HAT_LINK.is_file()
     _wait_for_button_release()
+    if linked_hat:
+        Dialog_info("Starting\nQuartermaster…", wait=False)
     screen_lock.set()
     problem = ""
     try:
         # A refresh may already be writing a frame when screen_lock is set.
         with draw_lock:
             try:
-                with LCD_Config.quartermaster_display(PINS.values()):
-                    result = subprocess.run(command, **options)
-                if result.returncode:
-                    problem = f"App exit {result.returncode}\nCheck system journal."
-            except (OSError, subprocess.SubprocessError) as exc:
+                if linked_hat:
+                    LCD.LCD_ShowImage(image, 0, 0, mirror=False)
+                    code = Quartermaster.run_hat(command, options, LCD, PINS, GPIO.input)
+                else:
+                    # Cardputer and earlier Pi packages still own their display directly.
+                    with LCD_Config.quartermaster_display(PINS.values()):
+                        code = subprocess.run(command, **options).returncode
+                if code:
+                    problem = f"App exit {code}\nCheck system journal."
+            except Quartermaster.LaunchError as exc:
+                problem = str(exc)
+            except (OSError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
                 print(f"[Quartermaster] {exc}", flush=True)
                 problem = "Cannot start app.\nCheck system journal."
             finally:
-                _setup_gpio()
+                if not linked_hat:
+                    _setup_gpio()
     finally:
         screen_lock.clear()
     # evdev delivers separate events to each reader. No RaspyJack menu polls during the child.
