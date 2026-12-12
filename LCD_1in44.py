@@ -546,7 +546,7 @@ class LCD:
         for i in range(0,len(_buffer),4096):
             LCD_Config.SPI_Write_Byte(_buffer[i:i+4096])
 
-    def LCD_ShowImage(self,Image,Xstart,Ystart):
+    def LCD_ShowImage(self,Image,Xstart,Ystart, *, mirror=True):
         if (Image == None):
             return
         if _FLIP_180:
@@ -575,7 +575,7 @@ class LCD:
                 LCD_Config.SPI_Write_Byte(pix[i:i+4096])
 
         # Mirror the LCD frame for remote clients (throttled)
-        if _FRAME_MIRROR_ENABLED or _CARDPUTER_FRAME_ENABLED:
+        if mirror and (_FRAME_MIRROR_ENABLED or _CARDPUTER_FRAME_ENABLED):
             global _last_frame_save
             try:
                 now = time.monotonic()
