@@ -1,6 +1,6 @@
 """Small icons, drawn large and scaled down so their edges stay smooth at any size."""
 
-from functools import lru_cache
+from functools import lru_cache, partial
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -34,9 +34,17 @@ def eye(d, s):
     _disc(d, s * 0.5, s * 0.5, s * 0.08)
 
 
-def folder(d, s):
-    d.rounded_rectangle((s * 0.06, s * 0.18, s * 0.46, s * 0.42), radius=s * 0.06, fill=INK)
-    d.rounded_rectangle((s * 0.06, s * 0.32, s * 0.94, s * 0.84), radius=s * 0.08, fill=INK)
+def _rounded(d, box, radius, snap):
+    # Pillow 9 and 11 round fractional corners differently. On the small
+    # Waveshare tiles this can move an entire edge of the icon.
+    if snap:
+        box = tuple(map(round, box))
+    d.rounded_rectangle(box, radius=radius, fill=INK)
+
+
+def folder(d, s, *, snap=False):
+    _rounded(d, (s * 0.06, s * 0.18, s * 0.46, s * 0.42), s * 0.06, snap)
+    _rounded(d, (s * 0.06, s * 0.32, s * 0.94, s * 0.84), s * 0.08, snap)
 
 
 def cloud(d, s):
@@ -48,8 +56,8 @@ def cloud(d, s):
     d.rectangle((s * 0.445, s * 0.54, s * 0.555, s * 0.72), fill=HOLE)
 
 
-def chip(d, s):
-    d.rounded_rectangle((s * 0.22, s * 0.22, s * 0.78, s * 0.78), radius=s * 0.08, fill=INK)
+def chip(d, s, *, snap=False):
+    _rounded(d, (s * 0.22, s * 0.22, s * 0.78, s * 0.78), s * 0.08, snap)
     d.rectangle((s * 0.37, s * 0.37, s * 0.63, s * 0.63), fill=HOLE)
     w = s * 0.045
     for t in (0.34, 0.50, 0.66):
@@ -157,6 +165,7 @@ def speaker(d, s):
 
 
 ICONS = {"speaker": speaker, "wifi": wifi, "eye": eye, "folder": folder, "cloud": cloud, "chip": chip, "sliders": sliders, "key": key,
+         "hat-folder": partial(folder, snap=True), "hat-chip": partial(chip, snap=True),
          "anchor": anchor, "pin": pin, "alert": alert, "record": record, "phone": phone, "bolt": bolt,
          "podium": podium, "tower": tower, "plane": plane, "mesh": mesh}
 

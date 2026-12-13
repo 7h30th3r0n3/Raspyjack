@@ -156,7 +156,7 @@ class Recon(Screen, ListMixin):
                           font("ui", 8), MUTED)
             if summary["wifi"] or summary["ble"]:
                 heard = summary["wifi"] + summary["ble"]
-                said = "Press K3 and choose All to list all %d devices heard." if app.square else \
+                said = "Hold K3 and choose All to list all %d devices heard." if app.square else \
                     "Press A to list all %d devices heard."
                 c.text_center(W // 2, y + 45, said % heard, font("ui", 8), FAINT)
             return
@@ -714,7 +714,7 @@ class AlertTypes(Screen, ListMixin):
 class MyAlerts(Screen, ListMixin):
     title = "MY ALERTS"
     VISIBLE = 7
-    EMPTY = ("Nothing on your list", "To add a Wi-Fi or Bluetooth name or address, press K3 and choose Add. veh "
+    EMPTY = ("Nothing on your list", "To add a Wi-Fi or Bluetooth name or address, hold K3 and choose Add. veh "
              "matches every name that starts with veh, and * or ? match any text. A match always alerts.")
 
     def square(self, ui, c, app):
@@ -741,7 +741,7 @@ class MyAlerts(Screen, ListMixin):
         entries = app.cfg.get("drive_watch", [])
         if not entries:
             empty_state(c, "alert", "Nothing on your list",
-                        "To add a Wi-Fi or Bluetooth name or address, press K3 and choose Add. veh matches every name "
+                        "To add a Wi-Fi or Bluetooth name or address, hold K3 and choose Add. veh matches every name "
                         "that starts with veh, and * or ? match any text. A match always alerts." if app.square else
                         "Press A to add a Wi-Fi or Bluetooth name or address. veh matches every name that starts "
                         "with veh, and * or ? match any text. A match always alerts.")
@@ -782,7 +782,7 @@ class MyAlerts(Screen, ListMixin):
 class SkipList(Screen, ListMixin):
     title = "NO ALERTS FOR"
     VISIBLE = 7
-    EMPTY = ("Nothing is silenced", "To stop alerts for a device, open its alert from the wardrive alert list, press "
+    EMPTY = ("Nothing is silenced", "To stop alerts for a device, open its alert from the wardrive alert list, hold "
              "K3 and choose No alerts. It is still logged.")
 
     def square(self, ui, c, app):
@@ -809,7 +809,7 @@ class SkipList(Screen, ListMixin):
         entries = app.cfg.get("drive_alert_skip", [])
         if not entries:
             empty_state(c, "alert", "Nothing is silenced",
-                        "To stop alerts for a device, open its alert from the wardrive alert list, press K3 and "
+                        "To stop alerts for a device, open its alert from the wardrive alert list, hold K3 and "
                         "choose No alerts. It is still logged." if app.square else
                         "Open an alert from the wardrive alert list and press N to stop alerts for that device. "
                         "It is still logged.")

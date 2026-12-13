@@ -6,7 +6,7 @@ import re
 
 from quartermaster import __version__
 
-REGISTRY = "https://cardputerzero.github.io/generated/registry.json"
+REGISTRY = "https://cardputer.cc/generated/registry.json"
 RELEASES = "https://api.github.com/repos/valleytechsolutions/Quartermaster/releases/latest"
 PI_RELEASES = "https://api.github.com/repos/valleytechsolutions/Quartermaster/releases?per_page=100"
 PACKAGE = "quartermaster"

@@ -25,10 +25,12 @@ CAP_SETTLE_SECONDS = 15.0       # a cap that dies sooner than this after it open
 
 class Lora:
     _OWN = frozenset(("cap", "_find", "_radio_class", "clock", "stick", "stick_state", "_wanted", "_failed",
-                      "_answered", "_cap_turn", "_cap_misses", "_cap_since", "_cap_counted", "_opened", "_last_stick", "_deferred", "_scanned", "_looked", "_thread", "_lock"))
+                      "_answered", "_cap_turn", "_cap_misses", "_cap_since", "_cap_counted", "_opened", "_last_stick", "_deferred", "_scanned", "_looked", "_thread", "_lock", "usb_supported", "source"))
 
-    def __init__(self, cap, find=None, radio_class=None, clock=time.monotonic):
+    def __init__(self, cap, find=None, radio_class=None, clock=time.monotonic, *, usb_supported=None):
         self.cap = cap
+        self.usb_supported = bool(usb_supported)
+        self.source = "auto"
         self._find = find or usbstick.find
         self._radio_class = radio_class or usbstick.UsbRadio
         self.clock = clock
@@ -68,7 +70,7 @@ class Lora:
     def _scan(self, force=True):
         """The stick plugged in now, from sysfs, read at most every SCAN_SECONDS unless forced. The first one that has
         not failed is the one used. Another stick, or the same one plugged in again, is looked at afresh."""
-        if not getattr(self.cap, "cardputer", True):
+        if not self.cardputer and not self.usb_supported:
             self.stick = None
             return None
         now = self.clock()
@@ -94,6 +96,8 @@ class Lora:
     def kind(self):
         """'stick' when a stick is the radio in use or to be used, else 'cap'. The cap's own state, whatever it is,
         comes first unless it is plainly not there; a stick that did not answer is as good as not there."""
+        if self.source != "auto":
+            return "stick" if self.source == "usb" else "cap"
         if self.cap.state in (sx1262.FOUND, sx1262.CHECKING, sx1262.OFF):
             return "cap"
         if self._opened == "stick":
@@ -110,12 +114,16 @@ class Lora:
     def wants_look(self):
         """Whether a look for a radio plugged in later can find something: the cap is not there, or the stick in
         use was not found."""
+        if self.source == "usb":
+            return self._wanted and self.stick_state == sx1262.ABSENT
         return self._wanted and (self.cap.state == sx1262.ABSENT or
                                  (self.kind == "stick" and self.stick_state == sx1262.ABSENT))
 
     @property
     def label(self):
-        return usbstick.label(self.stick or self._last_stick) if self.kind == "stick" else "LoRa cap"
+        if self.kind == "stick":
+            return usbstick.label(self.stick or self._last_stick)
+        return "LoRa cap" if self.cardputer else "USB LoRa"
 
     @property
     def cardputer(self):
@@ -153,7 +161,8 @@ class Lora:
         # cap turns out not to be there, by look_again.
         stick = self._scan()
         self._deferred = stick is not None and self.cap.state == sx1262.CHECKING
-        if stick is not None and self.cap.state not in (sx1262.FOUND, sx1262.CHECKING):
+        if self.source != "cap" and stick is not None and (self.source == "usb" or
+                                                         self.cap.state not in (sx1262.FOUND, sx1262.CHECKING)):
             self._look_stick(at_start=True)
 
     def _look_stick(self, at_start=False):
@@ -207,8 +216,10 @@ class Lora:
         for again, and only while nothing listens: the callers make sure of that, as for the cap."""
         if not self._wanted:
             return False
-        if self.cap.look_again():
+        if self.source != "usb" and self.cap.look_again():
             return True
+        if self.source == "cap":
+            return False
         if self._scan(force=False) is None:
             return False
         if self.stick_state == sx1262.ABSENT and self.kind == "stick":
@@ -236,6 +247,11 @@ class Lora:
     def radio(self):
         """A new radio for a listener to open: the cap when it was found, or when there is no stick that may still
         answer, otherwise the stick. After a stick failed to open, the cap is tried next, then the stick again."""
+        if self.source == "cap":
+            return self._watched(self.cap.radio(), None)
+        if self.source == "usb":
+            stick = self._scan()
+            return self._watched(self._radio_class(stick), stick) if self._usable(stick) else _AbsentRadio()
         if self.cap.found:
             return self._watched(self.cap.radio(), None)
         stick = self._scan()
@@ -251,6 +267,10 @@ class Lora:
                 self._cap_misses += 1
             if self._cap_misses >= 2:
                 self._cap_turn = False
+        if not self.cardputer and self.usb_supported:
+            # A USB-only host must never fall back to Cardputer GPIO/SPI, including
+            # between an unplug and the listener's next recovery attempt.
+            return self._watched(self._radio_class(stick), stick) if self._usable(stick) else _AbsentRadio()
         if not self._usable(stick) or self._cap_turn:
             return self._watched(self.cap.radio(), None)
         return self._watched(self._radio_class(stick), stick)
@@ -314,3 +334,11 @@ class Lora:
             return opened
         radio.open = open_and_tell
         return radio
+
+
+class _AbsentRadio:
+    def open(self, *args, **kwargs):
+        raise sx1262.RadioError(sx1262.ABSENT)
+
+    def close(self):
+        pass

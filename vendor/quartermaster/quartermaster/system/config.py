@@ -36,6 +36,9 @@ SECTIONS = [
                                              (-80, "-80 dBm"), (-70, "-70 dBm")],
          "Ignore sightings weaker than this."),
         ("ble", "Bluetooth scan", ON_OFF, "Log Bluetooth LE and classic devices."),
+        ("ble_source", "Bluetooth radio", [("auto", "Auto"), ("external", "USB only"),
+                                           ("internal", "Built-in only")],
+         "Auto keeps the current BlueZ choice. USB and built-in filter that radio; nodes scan independently."),
         ("ble_random", "Random BLE addresses", [(True, "Log"), (False, "Skip")],
          "Phones rotate random addresses. Skip keeps logs smaller."),
         ("ble_interval", "Bluetooth check", [(0.5, "0.5 s"), (1.0, "1 s"), (2.0, "2 s"), (5.0, "5 s")],
@@ -121,6 +124,12 @@ SECTIONS = [
         ("drive_alert_skip", "No alerts for", None, "Devices you silenced from an alert, such as your own glasses. "
          "They are still logged."),
     ]),
+    ("SYSTEM ALERTS", [
+        ("storage_alert_sounds", "Storage sounds", ON_OFF,
+         "Play a sound when storage is low or a log cannot be written."),
+        ("gps_alert_sounds", "GPS fix sounds", [(False, "Off"), (True, "On")],
+         "Play a sound when the GPS loses or regains its fix."),
+    ]),
     ("RECON", [
         ("recon_display_min", "Show devices from", [("low", "Weak hints"), ("medium", "Medium evidence"),
                                                     ("high", "Strong only")], "Weakest evidence listed in Recon."),
@@ -156,7 +165,7 @@ NODE_SETTINGS = [
 SETTINGS = [item for _, items in SECTIONS for item in items] + NODE_SETTINGS
 DEFAULTS = {key: choices[0][0] for key, _, choices, _ in SETTINGS if choices}
 DEFAULTS.update(min_rssi=-100, rssi_step=4, relog_meters=25, relog_seconds=30, ble_interval=1.0,
-                drive_alert_volume="medium", lora_listen="all", lora_tx=False, lora_tx_dbm=17, sdr_ppm=0,
+                drive_alert_volume="medium", lora_listen="all", lora_source="auto", lora_tx=False, lora_tx_dbm=17, sdr_ppm=0,
                 listen_hz=0, listen_mode="wfm", listen_band="", listen_step=0, listen_squelch=0, listen_gain=-1,
                 listen_volume="medium", listen_told=False)
 # What Listen may be set to. The same lists as in quartermaster.sdr.listen, which is a layer above this one.
@@ -302,6 +311,8 @@ def load(path=PATH):
             cfg[key] = data[key]
     if data.get("lora_listen") in ("all", "longfast", "longturbo", "meshcore"):
         cfg["lora_listen"] = data["lora_listen"]
+    if data.get("lora_source") in ("auto", "cap", "usb"):
+        cfg["lora_source"] = data["lora_source"]
     # Sending on LoRa is off unless the file says a plain true, and the power is one of the three offered.
     cfg["lora_tx"] = data.get("lora_tx") is True
     if data.get("lora_tx_dbm") in (10, 17, 22) and type(data["lora_tx_dbm"]) is int:

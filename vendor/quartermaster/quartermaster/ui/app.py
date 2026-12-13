@@ -23,19 +23,20 @@ from quartermaster.online import accounts, updates_check, uploads
 from quartermaster.online.setup_server import SetupServer
 from quartermaster.online.stats import Stats, path_for
 from quartermaster.sdr import runner as stick_runner
-from quartermaster.system import config, faults, hardware, power, powerguard, selfupdate
+from quartermaster.system import config, faults, hardware, launcher, power, powerguard, selfupdate
 from quartermaster.ui import fox_screen, icons, lora_screens, recon_screens, screens
 from quartermaster.ui.gfx import (ALARM_FILL, AMBER, FOOTER_H, GOLD, GREEN, H, LINE, MUTED, RED, STATUS_H, SURFACE,
                                   TEXT, W, Canvas, clock, dim, font, set_theme)
 from quartermaster.ui.keys import navigation
 from quartermaster.ui.node_screen import NodeMenu
 from quartermaster.ui.radio_screens import RadioMenu
+from quartermaster.ui.recording_alerts import RecordingAlerts, storage_status
 from quartermaster.ui.stats_screen import StatsPages
 
 STALL_SECONDS = 10
 FAULT_LIMIT, FAULT_WINDOW = 3, 10.0
 LOW, VERY_LOW, EMPTY = 20, 10, 3
-# From here down a running wardrive is put on disk in full, and it keeps doing so until it ends or a charger holds.
+# The Cardputer stops here. Square handhelds keep recording with frequent checkpoints.
 SAVE_LEVEL = 5
 EMPTY_SECONDS, CLOSING_SECONDS = 15, 10
 BATTERY_SILENCE = 60
@@ -80,6 +81,7 @@ class HardwareWatch:
         self.power = None
         self.hub_power = lambda: False
         self.battery, self._battery_read = None, 0.0
+        self.log_folder = self.storage = None
         self._since, self._why = {}, {}
         self._module_index = ()
         self._stop = threading.Event()
@@ -92,6 +94,8 @@ class HardwareWatch:
             self.battery, self._battery_read = level, now
         elif now - self._battery_read > BATTERY_SILENCE:
             self.battery = None
+        if self.log_folder is not None:
+            self.storage = storage_status(self.log_folder)
         try:
             self.adapters = hardware.wifi_adapters()
             self.bluetooth = hardware.bluetooth_adapters()
@@ -247,7 +251,7 @@ class App:
     def __init__(self, display, keyboard, gps, cfg, root=DEFAULT_ROOT, splash=True, wardrive=None, recon=None,
                  uploader=None, hw=None, accounts_path=None, config_path=None, tester=uploads.test,
                  setup=SetupServer, nodes=None, flasher_class=flasher.Flasher, updates=updates_check.check, cap=None,
-                 viewer=None, intro=None, stats=None, fox=None, stick=None):
+                 viewer=None, intro=None, stats=None, fox=None, stick=None, launcher_link=None):
         self.display, self.keyboard, self.gps, self.cfg = display, keyboard, gps, cfg
         self._restored = cfg.pop("config_restored", None)
         set_theme(cfg.get("theme"))
@@ -300,6 +304,8 @@ class App:
         self._home_wifi = None
         self.uploader.reporter.on_change = lambda: self.call_soon(self.save)
         self.hw = hw or HardwareWatch()
+        self.hw.log_folder = self.logs_dir
+        self.recording_alerts = RecordingAlerts()
         self.hw.hub_power = lambda: bool(self.cfg.get("hub_power"))
         self.tester = tester
         self.stats = stats if stats is not None else Stats(path_for(accounts_path))
@@ -325,12 +331,15 @@ class App:
         self._faults = []
         self._battery_step, self._empty_since, self._charger_since, self._closing = None, None, None, None
         self._low_since, self._low_charger, self._low_saved = None, None, None
+        self._battery_warned = False
+        self._battery_notice = None
         self._pressed = None
         self.recon_hidden = None
         self._banners, self._banners_gone, self._banners_on = (), None, None
         self._banner_held = None
         self._deaf = False
         self._finisher = None
+        self.launcher = launcher_link if launcher_link is not None else launcher.Awake()
 
     @property
     def screen(self):
@@ -974,6 +983,7 @@ class App:
     @cap.setter
     def cap(self, cap):
         self._cap = cap if isinstance(cap, radios.Lora) else radios.Lora(cap)
+        self._cap.source = self.cfg.get("lora_source", "auto")
         self.top_usb = topusb.TopUsb(self._cap.cap)
         self.top_usb.want = bool(self.cfg.get("top_usb"))
 
@@ -1004,6 +1014,10 @@ class App:
                 self.home()
                 self.push(screens.Wardrive(self))
             return True
+        battery = self.hw.battery
+        if not self.square and battery and not battery["charging"] and battery["percent"] <= SAVE_LEVEL:
+            self.toast("Low battery. Plug in to start a wardrive.", RED, 5)
+            return False
         if lora_only:
             quiet = lora_screens.why_quiet(self)
             if quiet:
@@ -1041,6 +1055,8 @@ class App:
             self.toast("The logs folder cannot be used: %s" % (exc.strerror or exc), RED, 5)
             return False
         self.drive = drive
+        self.recording_alerts = RecordingAlerts()
+        self._battery_warned = False
         self.stale()
         self.home()
         self.push(screens.Wardrive(self))
@@ -1109,6 +1125,7 @@ class App:
         self.busy("Stopping the wardrive…")
         drive = self.drive
         drive.discard()
+        self.recording_alerts.notice = None
         sent = self.sent_early(drive.removed)
         for name in drive.removed:
             self.uploader.ledger.forget(name)
@@ -1121,11 +1138,26 @@ class App:
         else:
             self.toast("Wardrive thrown away. Nothing was saved.", GOLD, 5)
 
-    def stop_wardrive(self, show=True, upload=True):
+    def stop_wardrive(self, show=True, upload=True, *, low_battery=False):
         if not self.wardriving:
             return
-        self.busy("Saving the wardrive…")
+        if low_battery:
+            self._deaf = True
+            try:
+                self.display.show(self.compose())
+            except Exception:
+                faults.note("Showing the low battery warning")
+            # Preserve buffered rows before stop waits for devices and finishes the files.
+            try:
+                self.drive.checkpoint()
+            except Exception:
+                faults.note("Saving the wardrive on a low battery")
+        else:
+            self.busy("Saving the wardrive…")
         self.drive.stop()
+        self.recording_alerts.notice = None
+        if not low_battery and self._closing is None:
+            self.recording_alerts.check_write(self)
         status = self.drive.status()
         self.stale()
         if upload:
@@ -1259,7 +1291,18 @@ class App:
             top.render(c, self)
         if under.chrome:
             self.footer(c, top)
-        if self.toast_text and time.monotonic() < self.toast_until:
+        if self._battery_notice:
+            message, _ = self._battery_notice
+            battery = self.hw.battery
+            title = "LOW BATTERY" + ("  %d%%" % battery["percent"] if battery else "")
+            c.image.paste(self._shade, (0, 0), self._shade)
+            c.rect((18, 42, W - 18, 128), fill=ALARM_FILL, outline=RED, radius=9, width=2)
+            c.text_center(W // 2, 53, title, font("bold", 16), RED)
+            c.text_center(W // 2, 79, message, font("bold", 12), TEXT)
+            c.text_center(W // 2, 102, "Plug in the charger.", font("ui", 11), TEXT)
+        elif self.recording_alerts.notice:
+            self.recording_alerts.draw(c, STATUS_H)
+        elif self.toast_text and time.monotonic() < self.toast_until:
             f = font("bold", 10)
             width = min(W - 16, int(c.text_width(self.toast_text, f)) + 24)
             x, y = (W - width) // 2, recon_screens.BANNER_TOP - 22 if banner else H - FOOTER_H - 24
@@ -1402,12 +1445,14 @@ class App:
         """Say so as the battery runs down. Almost empty, save what is running and close.
 
         The system's own low battery warning and safe power-off wait for as long as an app is open.
-        A weak charger comes and goes with the load, so before the save one reading of it settles nothing:
-        that wait ends only when the charger has held for as long as the wait itself. After the save one
-        reading calls the close off, as it does for the system's own countdown.
+        A weak charger comes and goes with the load. Reset the 3% timer only when the charger holds
+        for as long as the timer itself. Once the closing notice is up, plugging in cancels the close.
         """
         battery, now = self.hw.battery, time.monotonic()
         charging = bool(battery) and battery["charging"]
+        if self._battery_notice and (charging or now >= self._battery_notice[1]):
+            self._battery_notice = None
+            self.dirty = True
         if self._closing is not None:
             if charging:
                 self._empty_since = self._closing = None
@@ -1422,6 +1467,8 @@ class App:
         if not battery:
             return
         level = battery["percent"]
+        if level >= VERY_LOW:
+            self._battery_warned = False
         if level > EMPTY:
             self._empty_since = None
         elif not charging:
@@ -1441,7 +1488,39 @@ class App:
             self._battery_step = step
             self.toast("Battery at %d%%. Plug in %s." % (level, "soon" if step == VERY_LOW else "to keep going"),
                        RED if step == VERY_LOW else AMBER, 5)
-        self.watch_low(level, charging, now)
+        if self.square:
+            self.watch_low(level, charging, now)
+        elif level <= SAVE_LEVEL and not charging and (
+                not self._battery_warned or self.wardriving and self._battery_notice is None):
+            self.warn_low_battery()
+
+    def warn_low_battery(self):
+        """Warn once per discharge. A new drive started on the charger needs its own protection if unplugged."""
+        self.dirty = True
+        self.toast_text = ""
+        if not self._battery_warned:
+            self._battery_warned = True
+            try:
+                self.player.play("battery", "high", priority=tones.BATTERY_PRIORITY)
+            except Exception:
+                faults.note("Playing the low battery warning")
+        message = "Quartermaster closes at 3%."
+        if self.wardriving:
+            self._battery_notice = ("Saving the wardrive…", time.monotonic() + CLOSING_SECONDS)
+            try:
+                self.stop_wardrive(low_battery=True)
+            except Exception:
+                # A still-running drive gets another attempt after the notice, without another alarm.
+                faults.note("Stopping the wardrive on a low battery")
+                message = "Could not confirm the save."
+            else:
+                if self.drive.failed:
+                    message = "Stopped. Log may be incomplete."
+                elif self.screen.saved:
+                    message = "Wardrive stopped and saved."
+                else:
+                    message = "Stopped. Nothing to save."
+        self._battery_notice = (message, time.monotonic() + CLOSING_SECONDS)
 
     def watch_low(self, level, charging, now):
         """At SAVE_LEVEL or less and off the charger for EMPTY_SECONDS, a running wardrive is put on disk in full
@@ -1494,6 +1573,7 @@ class App:
 
     def close_soon(self):
         """Save, say so, and after a moment leave the screen to the system."""
+        self._battery_notice = None
         self._closing = time.monotonic() + CLOSING_SECONDS
         drive = self.drive if self.wardriving else None
         self.stop_wardrive()
@@ -1528,8 +1608,14 @@ class App:
             self.watch_nodes()
             self.watch_cap()
             self.watch_plugs()
+            self.recording_alerts.update(self)
         self._listen()
         for key in self.keyboard.poll(timeout):
+            if self._battery_notice and key != "QUIT":
+                if not key.repeat:
+                    self._battery_notice = None
+                    self.dirty = True
+                continue
             if key == "QUIT":
                 self.ask_quit()
                 self.dirty = True
@@ -1547,6 +1633,13 @@ class App:
             if self._deaf or not self.running:
                 break
         self._listen()
+        self.keep_awake()
+
+    def keep_awake(self):
+        """Keep Gh0st's foreground app running while a radio or drive is active."""
+        self.launcher.update(self.wardriving or self.recon_running or self.fox_running or self.flashing() or
+                             self.biscuit.running or self.jcmk.running or self.lora is not None or
+                             self.sky is not None or bool(getattr(self.sticks, "holder", "")))
 
     def _listen(self):
         """Keys pressed while a notice held the screen were meant for nothing on it."""
@@ -1593,7 +1686,7 @@ class App:
         """Ends the run so __main__ starts the new copy, once a newer Quartermaster is installed and nothing is
         recording, flashing or acting as a node."""
         version = self.update_watch.ready()
-        if version is None or self.restart_for is not None:
+        if version is None or self.restart_for is not None or self._battery_notice:
             return
         if self.wardriving or self.recon_running or self.fox_running or self.flashing() or self.biscuit.running or \
                 self.jcmk.running or getattr(self.sticks, "holder", ""):
@@ -1618,6 +1711,12 @@ class App:
         self.toast("That screen hit a problem. Back at the menu.", AMBER, 5)
 
     def shutdown(self):
+        try:
+            self._shutdown()
+        finally:
+            self.launcher.close(preserve=self.restart_for is not None)
+
+    def _shutdown(self):
         self.biscuit.stop(wait=True)
         self.jcmk.stop(wait=True)
         if self.wardriving:

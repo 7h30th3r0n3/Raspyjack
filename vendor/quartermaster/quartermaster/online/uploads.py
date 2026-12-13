@@ -608,8 +608,8 @@ class Uploader:
         return path.name in self._with_rows
 
     def _accounts(self):
-        accounts = keys.load(self.accounts_path)
         stamp = keys.stamp(self.accounts_path)
+        accounts = keys.load(self.accounts_path)
         if stamp != self._stamp:
             self._stamp = stamp
             self.blocked.clear()

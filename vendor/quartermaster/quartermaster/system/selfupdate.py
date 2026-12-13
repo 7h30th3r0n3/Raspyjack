@@ -10,6 +10,7 @@ import sys
 import time
 
 from quartermaster import __version__
+from quartermaster.system import launcher
 
 CHECK_EVERY = 2.0
 SETTLE = 5.0
@@ -80,7 +81,8 @@ def restart(argv=None):
     args = [sys.executable, "-m", "quartermaster"] + list(sys.argv[1:] if argv is None else argv)
     try:
         os.chdir(os.path.dirname(os.path.dirname(_INIT)))
-        os.execv(sys.executable, args)
+        with launcher.across_exec():
+            os.execv(sys.executable, args)
     except OSError:
         os.environ.pop(NOTICE, None)
 

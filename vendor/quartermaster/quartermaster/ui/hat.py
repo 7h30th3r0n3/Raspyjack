@@ -2,6 +2,7 @@
 
 import select
 import socket
+import threading
 from contextlib import ExitStack
 from functools import partial
 
@@ -10,9 +11,11 @@ from quartermaster.ui.keys import EvdevInput, Key
 
 # BCM numbers. Both HATs have the same joystick and three active-low buttons.
 BUTTONS = {6: "UP", 19: "DOWN", 5: "LEFT", 26: "RIGHT", 13: "ENTER",
-           21: "ENTER", 20: "ESC", 16: "TAB"}
+           21: "ENTER", 20: "ESC", 16: "HAT_HOME"}
 STICK = (6, 19, 5, 26)
 HELD = 0x80
+HOME_PIN = 16
+ACTION_HOLD = 0.6
 
 
 class HatDisplay:
@@ -88,8 +91,17 @@ class HatInput:
                 opened.callback(self._write.close)
                 self._read.setblocking(False)
                 self._write.setblocking(False)
+                self._home_lock = threading.Lock()
+                self._home_pending = False
                 for pin in BUTTONS:
-                    if pin in STICK:
+                    if pin == HOME_PIN:
+                        button = Button(pin, pull_up=True, bounce_time=0.04, hold_time=ACTION_HOLD, hold_repeat=False)
+                        opened.callback(button.close)
+                        button.when_activated = self._home_down
+                        button.when_held = partial(self._home_finish, True)
+                        button.when_deactivated = partial(self._home_finish, False)
+                        continue
+                    elif pin in STICK:
                         button = Button(pin, pull_up=True, bounce_time=0.04, hold_time=0.4, hold_repeat=True)
                         button.when_held = partial(self._pressed, pin | HELD)
                     else:
@@ -99,6 +111,17 @@ class HatInput:
                 self._resources = opened.pop_all()
         except Exception as exc:
             raise OSError("Cannot open the Waveshare joystick and buttons: %s" % exc) from exc
+
+    def _home_down(self):
+        with self._home_lock:
+            self._home_pending = True
+
+    def _home_finish(self, held):
+        # gpiozero reports hold and release on separate threads. Send just one.
+        with self._home_lock:
+            if self._home_pending:
+                self._home_pending = False
+                self._pressed(HOME_PIN | HELD if held else HOME_PIN)
 
     def _pressed(self, pin):
         try:
@@ -118,12 +141,15 @@ class HatInput:
         keys = []
         if self._read in ready:
             ready.remove(self._read)
-            keys = [Key(BUTTONS[pin & ~HELD], repeat=bool(pin & HELD)) for pin in self._read_buttons()]
+            keys = [Key("TAB") if pin == (HOME_PIN | HELD) else Key(BUTTONS[pin & ~HELD], repeat=bool(pin & HELD))
+                    for pin in self._read_buttons()]
         if ready:
             keys.extend(self.keyboard.poll(0))
         return keys
 
     def flush(self):
+        with self._home_lock:
+            self._home_pending = False
         while self._read_buttons():
             pass
         self.keyboard.flush()

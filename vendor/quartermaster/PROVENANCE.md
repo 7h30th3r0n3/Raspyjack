@@ -1,12 +1,12 @@
 # Quartermaster source and rebuild instructions
 
-RaspyJack builds Debian package version `1.5.2` for CardputerZero and DIY Raspberry Pi. The bundled files are the unmodified files of the upstream 1.5.2 release, with the same Git blobs and file modes. An installed official 1.5.2 release and this bundle are the same version, so neither replaces the other.
+RaspyJack builds Debian package version `1.5.3` for CardputerZero and DIY Raspberry Pi. The bundled upstream files are unmodified, with the same Git blobs and file modes as the source below. An installed official 1.5.3 release and this bundle are the same version, so neither replaces the other. Older releases and 1.5.3 preview revisions are offered the update.
 
 | Source | Commit |
 | --- | --- |
-| Quartermaster 1.5.2 | [f3defcb](https://github.com/valleytechsolutions/Quartermaster/tree/f3defcb1fdc9aeadbc8fc0862f82332ca1d8f393) |
+| Quartermaster 1.5.3 | [1b7461f](https://github.com/valleytechsolutions/Quartermaster/tree/1b7461f46fbda6a2342d35fed9c31bf0736a392f) |
 
-The bundle holds the application, the node firmware source, the packaging files, the Debian package builder, the DIY guide and its screenshots, the package manifest and the license. Earlier bundles left out the standalone Fox hunt mode. This one includes it, with everything else in the release. [Official CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.2) · [Official DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.2)
+The bundle holds the application, the node firmware source, the packaging files, the Debian package builder, the DIY guide and its screenshots, the package manifest and the license. Earlier bundles left out the standalone Fox hunt mode. This one includes it, with everything else in the release. [Official CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.3) · [Official DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.3)
 
 To build either package on Debian, run the following from the RaspyJack repository. Each command prints the path to its output.
 

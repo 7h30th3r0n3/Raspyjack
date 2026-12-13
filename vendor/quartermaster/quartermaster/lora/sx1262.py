@@ -41,6 +41,7 @@ MIN_DBM, MAX_DBM = -9, 22
 SENT, TX_TIMEOUT, TX_STOPPED, TX_BUSY = "sent", "timeout", "stopped", "busy"
 POLL = 0.02
 BAND_MHZ = (868.0, 923.0)
+RECEIVE_BAND_MHZ = (868.0, 923.2)  # Brazil's tested 923.125 MHz MeshCore channel is receive-only.
 DWELL_SECONDS = 30.0
 LOOK_AGAIN_SECONDS = 10.0
 MESHTASTIC_SYNC, MESHCORE_SYNC, LORAWAN_SYNC = 0x2B, 0x12, 0x34
@@ -69,9 +70,9 @@ class Profile(namedtuple("Profile", "protocol label frequency_hz bandwidth_hz sp
     def short(self):
         return "%s %.3f MHz" % (self.name, self.frequency_hz / 1e6)
 
-    def fits(self):
+    def fits(self, band=BAND_MHZ):
         half, mhz = self.bandwidth_hz / 2e6, self.frequency_hz / 1e6
-        return mhz - half >= BAND_MHZ[0] - 1e-6 and mhz + half <= BAND_MHZ[1] + 1e-6
+        return mhz - half >= band[0] - 1e-6 and mhz + half <= band[1] + 1e-6
 
 
 # Meshtastic region: (lowest MHz, highest MHz). LongFast: 250 kHz, SF11, CR 4/5.
@@ -144,7 +145,7 @@ def plan(country, lorawan_too=False):
     found = [meshtastic(region)] + ([meshcore(region)] if region in MESHCORE else [])
     if lorawan_too and region in LORAWAN:
         found.append(lorawan(region))
-    return [profile for profile in found if profile.fits()]
+    return [profile for profile in found if profile.fits(RECEIVE_BAND_MHZ)]
 
 
 # What the LoRa screen can listen to while no wardrive runs: one network all the time hears every message of it,
@@ -165,7 +166,7 @@ def listen(country, choice="all"):
         found = meshcore(region) if region in MESHCORE else None
     else:
         found = meshtastic(region, {"longfast": "LongFast", "longturbo": "LongTurbo"}[choice])
-    return [found] if found is not None and found.fits() else []
+    return [found] if found is not None and found.fits(RECEIVE_BAND_MHZ) else []
 
 
 def region_name(country):

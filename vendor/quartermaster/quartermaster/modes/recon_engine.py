@@ -90,6 +90,7 @@ class Recon:
         self.root = Path(root)
         self.adapters = adapters
         self.ble = ble
+        self._own_ble = ble is None
         self.fleet_class = fleet
         self.fleet = None
         self.sound = sound or AlertSound()
@@ -153,8 +154,12 @@ class Recon:
             if hasattr(self.sound, "prepare"):
                 self.sound.prepare(self.cfg)
             self._threads = [threading.Thread(target=self._housekeeping, daemon=True, name="recon-housekeeping")]
+            source = self.cfg.get("ble_source", "auto")
+            if self._own_ble and self.ble is not None and getattr(self.ble, "source", "auto") != source:
+                self.ble.close()
+                self.ble = None
             if self.ble is None:
-                self.ble = BleScanner()
+                self.ble = BleScanner() if source == "auto" else BleScanner(source=source)
             self._threads.append(threading.Thread(target=self._ble_loop, daemon=True, name="recon-ble"))
             for thread in self._threads:
                 thread.start()

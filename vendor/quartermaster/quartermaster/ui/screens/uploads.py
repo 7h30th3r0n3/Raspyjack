@@ -82,7 +82,7 @@ class Uploads(Screen):
             if line is None:
                 line = (info["last"], MUTED) if info["last"] else \
                     (("Ready", FAINT) if info["configured"] else
-                     ("Press K3 and choose Keys" if app.square else "Press K to add your key", FAINT))
+                     ("Hold K3 and choose Keys" if app.square else "Press K to add your key", FAINT))
             c.text_right(W - 10, y + 18, c.fit(line[0], W - 30 - x, font("ui", 8)), font("ui", 8), line[1])
 
     def handle(self, key, app):
@@ -91,7 +91,7 @@ class Uploads(Screen):
         elif key == "T":
             ready = accounts.ready(app.accounts())
             if not ready:
-                app.toast("Add a key first: K3, then Keys" if app.square else "Add a key first: press K", AMBER)
+                app.toast("Add a key first: hold K3, then Keys" if app.square else "Add a key first: press K", AMBER)
             for service in ready:
                 app.test_key(service)
         elif key == "K":
@@ -144,7 +144,7 @@ class Keys(Screen, ListMixin):
             field, _, where = accounts.FIELDS[self.index - 1]
             lines = [("Find it at " + where, MUTED)]
             line = test_line(app, FIELD_SERVICE[field])
-            lines.append(line or ("Press K3 and choose Test to check that the key works." if app.square
+            lines.append(line or ("Hold K3 and choose Test to check that the key works." if app.square
                                   else "Press T to check that the key works.", FAINT))
         for i, (text, color) in enumerate(lines):
             c.text((10, y + 5 + i * 13), text, font("ui", 9), color, width=W - 20)

@@ -4,7 +4,7 @@ from contextlib import suppress
 import time
 
 from quartermaster.radio.wifi import ScanUnavailable
-from quartermaster.system import faults
+from quartermaster.system import faults, hardware
 
 RESTART_SECONDS = 5.0
 RECONNECTING = "Bluetooth controller timed out. Reconnecting…"
@@ -27,12 +27,14 @@ class BleScanner:
 
     name = "BLE"
 
-    def __init__(self, recovery=None):
+    def __init__(self, recovery=None, source="auto", adapters=None):
         self.bus = self.adapter = self.manager = None
         self.adapter_path = None
         self.started = False
         self._restarted = None
         self.recovery = recovery
+        self.source = source
+        self.adapters = hardware.bluetooth_adapters if adapters is None else adapters
 
     def open(self):
         """Connect to BlueZ and start LE discovery. Safe to call again after a refusal."""
@@ -70,10 +72,18 @@ class BleScanner:
 
     def _start_discovery(self, bus, manager, objects, calls):
         dbus = self.dbus
-        path = next((p for p, ifaces in objects.items() if "org.bluez.Adapter1" in ifaces), None)
+        available = [p for p, ifaces in objects.items() if "org.bluez.Adapter1" in ifaces]
+        if self.source == "auto":
+            path = next(iter(available), None)
+        else:
+            eligible = {item["name"] for item in self.adapters()
+                        if item["external"] == (self.source == "external")}
+            path = next((p for p in available if str(p).rsplit("/", 1)[-1] in eligible), None)
         if path is None:
             self._recover_if_stalled(self.adapter_path, objects)
-            raise ScanUnavailable("No Bluetooth adapter found")
+            missing = {"external": "No USB Bluetooth adapter found",
+                       "internal": "No built-in Bluetooth adapter found"}
+            raise ScanUnavailable(missing.get(self.source, "No Bluetooth adapter found"))
         self.adapter_path = path
         adapter = dbus.Interface(bus.get_object("org.bluez", path), "org.bluez.Adapter1")
         props = dbus.Interface(bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties")

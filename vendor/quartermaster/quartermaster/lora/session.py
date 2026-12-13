@@ -60,7 +60,8 @@ def epoch_now(listener):
     elif listener._offset is not None:
         stamp = listener.now()
     else:
-        return None
+        # Only the chat Session supplies this fallback. A wardrive still uses its GPS clock and fix gate.
+        return getattr(listener, "system_time", lambda: None)()
     return int(stamp) if stamp >= wigle.MIN_EPOCH else None
 
 
@@ -222,5 +223,11 @@ class Session(mesh.Listener):
         pass
 
     def begin(self):
+        self.system_time()  # Begin a bounded, asynchronous clock check while the radio opens.
         self.start(gps_epoch(self.gps.snapshot(), self.clock()))
         return self
+
+    @staticmethod
+    def system_time():
+        from quartermaster.lora.clock import MESSAGE_CLOCK
+        return MESSAGE_CLOCK.now()

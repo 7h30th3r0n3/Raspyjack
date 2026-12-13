@@ -27,7 +27,7 @@ CHOICES = {"longfast": ("meshtastic", "LongFast"), "longturbo": ("meshtastic", "
            "meshcore": ("meshcore", "Public")}
 WORDS = {"off": "Sending is off", "country": "Set your country first", "region": "Sending is not offered in this "
          "country", "band": "This channel is outside your country's band", "budget": "The airtime limit for this "
-         "hour is reached", "time": "Waiting for the time from the GPS", "expired": "No free moment to send came",
+         "hour is reached", "time": "MeshCore needs GPS time or an internet-synchronized clock", "expired": "No free moment to send came",
          "no turn": "That network is not listened to now", "timeout": "The radio did not finish sending",
          "stopped": "Listening stopped before it went out", "radio": "The radio failed", "full": "Too many messages "
          "are waiting", "quiet": "LoRa is not listening", "drive": "Sending is off during a wardrive",

@@ -24,9 +24,63 @@ VIEWS = ("nodes", "chat", "packets")
 VIEW_NAMES = {"nodes": "Nodes", "chat": "Chat", "packets": "Packets"}
 SEND_NAMES = {"longfast": "Meshtastic LongFast", "longturbo": "Meshtastic LongTurbo", "meshcore": "MeshCore Public"}
 SEND_ON = ("Messages go out by radio on public channels that anyone can read, under a name made for this "
-           "Cardputer. Nothing is sent by itself, and a wardrive never sends.")
+           "device. Nothing is sent by itself, and a wardrive never sends.")
 NAME_FIELDS = (("long_name", "Meshtastic name", 39), ("short_name", "Short name", 4),
                ("meshcore_name", "MeshCore name", 31))
+SOURCES = (("auto", "Auto", "Cap first, then USB"), ("cap", "LoRa cap only", "Keep USB sticks free"),
+           ("usb", "USB LoRa only", "MeshStick, MeshToad, Glytch"))
+
+
+class LoraMenu(Picker):
+    """Make messaging and the active hardware discoverable without keyboard shortcuts."""
+
+    def __init__(self, app):
+        options = [("chat", "Messaging", "Meshtastic / MeshCore"), ("nodes", "Mesh nodes", "Discover nearby nodes"),
+                   ("packets", "Packets", "Live receive feed"), ("radio", "Radio device", radio_name(app))]
+        super().__init__("LoRa", options, None, lambda choice: self.open(app, choice))
+
+    @staticmethod
+    def open(app, choice):
+        if choice == "radio":
+            return LoraMenu.device(app)
+        if choice != "chat" or app.wardriving:
+            return app.push(LoraScreen(app, view=choice))
+        choices = [(key, SEND_NAMES[key], "Stay on this network") for key in SEND_NAMES
+                   if sx1262.listen(app.cfg.get("country", "US"), key)]
+        if not choices:
+            return app.toast("Set a supported country in Settings first", AMBER, 5)
+
+        def selected(network):
+            app.lora_listen(network)
+            app.push(LoraScreen(app, view="chat"))
+        current = app.cfg.get("lora_listen")
+        return app.push(Picker("Message on", choices, current, selected))
+
+    @staticmethod
+    def device(app):
+        if app.wardriving:
+            return app.toast("Stop and save the wardrive before changing its radio", AMBER, 5)
+        choices = [row for row in SOURCES if row[0] != "cap" or app.cap.cardputer]
+
+        def selected(source):
+            if app.wardriving:
+                return app.toast("Save and stop the wardrive before changing its radio", AMBER, 5)
+            live = app.lora
+            app.lora_close()
+            if live is not None and live._thread is not None and live._thread.is_alive():
+                app.lora = live
+                return app.toast("The radio is still stopping. Try again.", AMBER, 5)
+            # A probe also owns its radio. Let it finish before starting another one.
+            app.cap.wait(1)
+            threads = [getattr(owner, "_thread", None) for owner in (app.cap, app.cap.cap)]
+            if any(thread is not None and thread.is_alive() for thread in threads):
+                return app.toast("The radio is still being checked. Try again.", AMBER, 5)
+            app.cap.source = source
+            app.cap.refresh()
+            app.change("lora_source", source)
+            app.cap.start(app.cfg.get("lora", "auto") is not False)
+            app.toast("LoRa radio: " + next(row[1] for row in SOURCES if row[0] == source), GOLD, 4)
+        return app.push(Picker("LoRa radio", choices, app.cfg.get("lora_source", "auto"), selected))
 
 
 def signal_color(rssi):
@@ -63,7 +117,11 @@ def why_quiet(app):
         if getattr(cap, "stick_failed", False) and cap.state == sx1262.ABSENT:
             return "The stick did not answer", "It is not a LoRa stick Quartermaster knows. Plug it in again."
         if cap.state in (sx1262.ABSENT, sx1262.OFF):
-            return "No LoRa cap", "Fit the Cap LoRa-1262 or plug in a LoRa stick to hear mesh nodes."
+            if not getattr(cap, "cardputer", True):
+                return "No USB LoRa radio", "Connect a supported MeshStick or MeshToad USB radio."
+            if getattr(cap, "source", "auto") == "usb":
+                return "No USB LoRa radio", "Plug in a MeshStick, MeshToad or Glytch Mod. Auto also allows the cap."
+            return "No LoRa cap", "Fit the Cap LoRa-1262 or choose Auto to use a USB LoRa stick."
         return "The %s cannot listen" % ("stick" if stick else "cap"), \
             mesh.WORDS.get(cap.state, mesh.WORDS[mesh.FAILED])
     if not sx1262.plan(country):
@@ -94,7 +152,10 @@ def value(app):
         return ("Starting", MUTED) if app.wardriving else ("Ready", GOLD)
     if state == sx1262.CHECKING:
         return "Checking", MUTED
-    return ("No cap", MUTED) if state in (sx1262.ABSENT, sx1262.OFF) else ("Unavailable", AMBER)
+    if getattr(app.cap, "source", "auto") == "usb" and state in (sx1262.ABSENT, sx1262.OFF):
+        return "No USB radio", MUTED
+    missing = "No cap" if getattr(app.cap, "cardputer", True) else "No USB radio"
+    return (missing, MUTED) if state in (sx1262.ABSENT, sx1262.OFF) else ("Unavailable", AMBER)
 
 
 def sent_words(feed, said, now):
@@ -114,9 +175,9 @@ class LoraScreen(Screen, ListMixin):
     VISIBLE = 7
     refresh = 1.0
 
-    def __init__(self, app):
+    def __init__(self, app, view="nodes"):
         self.index = self.top = 0
-        self.view, self.chosen = "nodes", None
+        self.view, self.chosen = view, None
         self._rows = []
         app.lora_open()
 
@@ -409,6 +470,8 @@ class LoraScreen(Screen, ListMixin):
                 app.push(NodeDetail(*self.chosen))
             elif rows and self.view == "chat" and not key.repeat:
                 app.push(MessageDetail(rows[self.index]))
+            elif self.view == "chat" and not key.repeat:
+                self.send(app)
         elif key.name == "TAB":
             if not key.repeat:
                 self.view = VIEWS[(VIEWS.index(self.view) + 1) % len(VIEWS)]

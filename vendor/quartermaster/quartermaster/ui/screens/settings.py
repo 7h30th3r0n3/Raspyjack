@@ -29,7 +29,7 @@ class Settings(Screen, ListMixin):
                "country": "Nodes use the Wi-Fi channels allowed in this country.",
                "check_updates": "Checks GitHub for a newer DIY package.",
                "auto_upload": "Automatic sends finished logs whenever the Pi is online.",
-               "alert_place": "Where alerts appear. K3 opens the alert controls.",
+               "alert_place": "Where alerts appear. Hold K3 for alert controls.",
                "power_guard": "Starts USB radios one by one and eases extra ones when power runs short, so the GPS "
                               "keeps going.",
                "adsb": "Auto listens when an RTL-SDR stick is plugged in. Aircraft go to WDGWars and Wardrift only.",
@@ -211,7 +211,7 @@ class IgnoreList(Screen, ListMixin):
     short_title = "IGNORED"
     VISIBLE = 7
     EMPTY = ("Nothing is ignored", "To add a Wi-Fi name or MAC address, such as your home network or phone hotspot, "
-             "press K3 and choose Add. It still shows on screen but is never logged or uploaded.")
+             "hold K3 and choose Add. It still shows on screen but is never logged or uploaded.")
 
     def square(self, ui, c, app):
         """On a square HAT: the entries as a list, with what the list does under it. The 1.44 inch HAT leaves out
@@ -237,7 +237,7 @@ class IgnoreList(Screen, ListMixin):
         entries = app.cfg.get("ignore", [])
         if not entries:
             empty_state(c, "wifi", "Nothing is ignored",
-                        "To add a Wi-Fi name or MAC address, such as your home network or phone hotspot, press K3 "
+                        "To add a Wi-Fi name or MAC address, such as your home network or phone hotspot, hold K3 "
                         "and choose Add. It still shows on screen but is never logged or uploaded." if app.square else
                         "Press A to add a Wi-Fi name or MAC address, such as your home network or phone hotspot. "
                         "It still shows on screen but is never logged or uploaded.")

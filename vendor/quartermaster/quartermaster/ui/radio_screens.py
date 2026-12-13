@@ -9,22 +9,24 @@ from quartermaster.ui.screens import TOP, ListMixin, Screen, sky_ready
 
 ENTRIES = (
     ("aircraft", "Aircraft", "plane", "Aircraft in range, heard with an RTL-SDR stick"),
-    ("lora", "LoRa", "mesh", "Mesh nodes in range, heard with the LoRa cap"),
+    ("lora", "LoRa", "mesh", "Messaging, nodes and packets with a cap or USB radio"),
     ("listen", "Listen", "speaker", "A frequency, heard through the speaker"),
     ("stick", "Stick", "chip", "The RTL-SDR stick itself, and a check of it"),
+    ("spectrum", "Spectrum", "tower", "A short band check with RTL-SDR or HackRF"),
 )
 HELP = {
     "aircraft": "Every aircraft heard, its details and route, and captures.",
     "lora": "Meshtastic and MeshCore nodes, chat and packets, live.",
     "listen": "Receive only. What you may listen to differs by country.",
     "stick": "Which stick it is, who uses it, a health check and its clock.",
+    "spectrum": "Receive only. Stops for collection; no raw recording.",
 }
 ROW = 27
 
 
 def entries(app):
     """The entries this device can use. The LoRa cap only fits the Cardputer."""
-    fits = getattr(app.cap, "cardputer", not app.square)
+    fits = getattr(app.cap, "cardputer", not app.square) or getattr(app.cap, "usb_supported", False)
     return tuple(entry for entry in ENTRIES if entry[0] != "lora" or fits)
 
 
@@ -60,6 +62,8 @@ def stick(app):
 
 def value(app, key):
     """What an entry says on the right, and its color."""
+    if key == "spectrum":
+        return "On demand", MUTED
     if key == "stick":
         return stick_screens.value(app)
     if key == "listen":
@@ -78,8 +82,11 @@ def tile(app):
 
 
 def open_entry(app, key):
+    if key == "spectrum":
+        from quartermaster.ui.spectrum_screens import Spectrum
+        return app.push(Spectrum())
     if key == "lora":
-        return app.push(lora_screens.LoraScreen(app))
+        return app.push(lora_screens.LoraMenu(app))
     if key == "stick":
         return app.push(stick_screens.StickScreen(app))
     if key == "listen":
@@ -103,7 +110,7 @@ class RadioMenu(Screen, ListMixin):
 
     def handle(self, key, app):
         shown = entries(app)
-        if self.move(key, len(shown), len(shown)):
+        if self.move(key, len(shown), 4):
             return True
         if key == "ENTER" and not key.repeat:
             open_entry(app, shown[self.index][0])
@@ -112,10 +119,10 @@ class RadioMenu(Screen, ListMixin):
 
     def render(self, c, app):
         size, shown = ROW - 9, entries(app)
-        self.clamp(len(shown), len(shown))
-        for i, (key, label, icon, line) in enumerate(shown):
+        self.clamp(len(shown), 4)
+        for i, (key, label, icon, line) in enumerate(shown[self.top:self.top + 4]):
             y = TOP + 1 + i * ROW
-            selected = i == self.index
+            selected = self.top + i == self.index
             if selected:
                 c.select(y, ROW - 2)
             icons.draw(c, icon, 12, y + (ROW - 2 - size) // 2, size, GOLD if selected else TEXT)
@@ -127,9 +134,10 @@ class RadioMenu(Screen, ListMixin):
             if text:
                 c.text_right(W - 22, y + 8, text, face, GOLD if selected and color == MUTED else color)
             c.text((W - 18, y + 6), "›", font("bold", 11), FAINT)
-        y = TOP + 1 + len(shown) * ROW + 2
+        y = TOP + 1 + min(4, len(shown)) * ROW + 2
         c.line((8, y, W - 8, y))
         c.text((10, y + 5), HELP[shown[self.index][0]], font("ui", 9), MUTED, width=W - 20)
+        self.scrollbar(c, len(shown), 4, y1=y - 2)
 
     def square(self, ui, c, app):
         """On a square HAT: the entries as a list, and under it what the chosen one says."""

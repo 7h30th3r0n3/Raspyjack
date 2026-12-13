@@ -64,6 +64,7 @@ def main(argv=None):
     cfg = config.load()
     if not cardputer and cfg.get("gps_source") == "/dev/ttyS0":
         cfg["gps_source"] = "auto"  # A setting carried over from a Cardputer's Cap / Grove connector.
+    linked_hat = not cardputer and not handheld and "QUARTERMASTER_HAT_FD" in os.environ
     with ExitStack() as cleanup:
         try:
             if cardputer:
@@ -75,6 +76,9 @@ def main(argv=None):
             elif handheld:
                 from quartermaster.ui.r36max import HandheldIO
                 display = keyboard = HandheldIO()
+            elif linked_hat:
+                from quartermaster.ui.hat_link import HatLink
+                display = keyboard = HatLink(args.display)
             else:
                 # lgpio opens a notification FIFO relative to its working directory at import.
                 # Keep the pipe private, then return to the caller's directory before opening logs.
@@ -137,6 +141,17 @@ def main(argv=None):
         if replaced and replaced != __version__:
             app.toast("Updated from %s to %s." % (replaced, __version__), GREEN, 6)
         app.run()
+        if linked_hat and isinstance(getattr(app, "restart_for", None), str):
+            # The app is updating in place. Keep only the HAT link across this exec.
+            with display.link.dup() as link:
+                cleanup.close()
+                link.set_inheritable(True)
+                os.environ["QUARTERMASTER_HAT_FD"] = str(link.fileno())
+                try:
+                    selfupdate.restart()
+                finally:
+                    os.environ.pop("QUARTERMASTER_HAT_FD", None)
+            return 0
     if isinstance(getattr(app, "restart_for", None), str):
         selfupdate.restart()
     return 0

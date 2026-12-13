@@ -33,7 +33,7 @@ def radio_name(app):
 
 
 def gps_help(app):
-    if app.square:
+    if app.square or not getattr(getattr(app, "cap", None), "cardputer", True):
         return "Plug in a USB GPS or connect a receiver through gpsd."
     return "Plug in a USB GPS, the LoRa cap or a Grove GPS."
 
@@ -141,12 +141,14 @@ class Wardrive(Screen):
     @staticmethod
     def notices(app, s):
         """Say once what the power guard did, and that alerts have no speaker to play on."""
+        if app.recording_alerts.notice or app._battery_notice:
+            return  # Wait until the notice can actually be seen.
         drive, watch = app.drive, s.get("watch")
         guard, notice = drive.guard, (s.get("power") or {}).get("notice")
         if notice and guard is not None and guard.said != notice["id"]:
             guard.said = notice["id"]
             app.toast(notice["text"], AMBER, 6)
-        if watch and watch["speaker"] is False and not drive.watch.speaker_said:
+        if watch and watch["speaker"] is False and not drive.watch.speaker_said and time.monotonic() >= app.toast_until:
             drive.watch.speaker_said = True
             app.toast("No speaker found: alerts show on screen only", AMBER, 5)
 
@@ -415,7 +417,7 @@ class Summary(Screen):
             text, color = ("Add your upload keys under Settings > Keys." if app.square
                            else "Press K to add your upload keys."), AMBER
         elif not status["auto"]:
-            text, color = ("Automatic uploads are off. Press K3 and choose Upload now." if app.square
+            text, color = ("Automatic uploads are off. Hold K3 and choose Upload now." if app.square
                            else "Automatic uploads are off. Press U to send it."), MUTED
         else:
             text, color = "Uploading to %s." % ", ".join(sites), GREEN

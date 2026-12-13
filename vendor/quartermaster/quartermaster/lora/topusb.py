@@ -30,6 +30,8 @@ class TopUsb:
 
     def sync(self):
         """Called when the setting changes and every time the cap is looked at."""
+        if not getattr(self.cap, "cardputer", True):
+            return
         with self._lock:
             state = self.cap.state
             if not self.want:
