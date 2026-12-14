@@ -28,7 +28,7 @@ import time
 import sys
 import requests  # For Discord webhook integration
 import rj_input  # Virtual input bridge (WebSocket → Unix socket)
-from webui_mode import merge_webui_mode
+from webui_mode import apply_webui_mode, merge_webui_mode, read_webui_mode
 
 # WiFi Integration - Add dual interface support
 try:
@@ -802,6 +802,23 @@ def Leave(poweroff: bool = False) -> None:
         os.system("sync && poweroff")
     print("Bye!")
     sys.exit(0)
+
+
+def SetWebuiMode(mode):
+    Dialog("Applying...", False)
+    status, detail = apply_webui_mode(
+        mode, default.config_file, os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "set_webui_mode.sh")
+    )
+    if status == "ok":
+        Dialog_info(f"WebUI services:\n{mode}", wait=True, timeout=3)
+    elif status == "fallback":
+        Dialog_info(f"{mode} unsupported\non this install.\nRunning: always", wait=True, timeout=4)
+    else:
+        Dialog_info(f"WebUI mode failed:\n{detail[:60]}", wait=True, timeout=5)
+
+
+def ShowWebuiMode():
+    Dialog_info(f"WebUI services:\n{read_webui_mode(default.config_file)}", wait=True, timeout=3)
 
 
 def Restart():
@@ -4513,7 +4530,14 @@ class DisposableMenu:
 
         "af": (
             [" Shutdown system", [Leave, True]],
-            [" Restart UI",      Restart]
+            [" Restart UI",      Restart],
+            [" WebUI services",  "afa"]
+        ),
+        "afa": (
+            [" Always",   partial(SetWebuiMode, "always")],
+            [" With app", partial(SetWebuiMode, "with-app")],
+            [" Off",      partial(SetWebuiMode, "off")],
+            [" Show mode", ShowWebuiMode]
         ),
 
         "ah": (

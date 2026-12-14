@@ -61,6 +61,90 @@ class WebuiModeTests(unittest.TestCase):
         self.assertEqual(merged["WEBUI_MODE"], "always")
 
 
+class WriteWebuiModeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config_path = pathlib.Path(self.tmp.name) / "gui_conf.json"
+
+    def test_write_preserves_other_keys(self):
+        self.config_path.write_text(json.dumps({"DISPLAY": {"flip": True}, "WEBUI_MODE": "always"}), encoding="utf-8")
+        webui_mode.write_webui_mode(str(self.config_path), "off")
+        data = json.loads(self.config_path.read_text(encoding="utf-8"))
+        self.assertEqual(data, {"DISPLAY": {"flip": True}, "WEBUI_MODE": "off"})
+
+    def test_write_creates_missing_file(self):
+        webui_mode.write_webui_mode(str(self.config_path), "with-app")
+        self.assertEqual(json.loads(self.config_path.read_text(encoding="utf-8")), {"WEBUI_MODE": "with-app"})
+
+    def test_write_rejects_invalid_mode_without_touching_file(self):
+        self.config_path.write_text('{"A": 1}', encoding="utf-8")
+        with self.assertRaises(ValueError):
+            webui_mode.write_webui_mode(str(self.config_path), "banana")
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), '{"A": 1}')
+
+    def test_write_refuses_to_overwrite_corrupt_config(self):
+        self.config_path.write_text("{not json", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            webui_mode.write_webui_mode(str(self.config_path), "off")
+        self.assertEqual(self.config_path.read_text(encoding="utf-8"), "{not json")
+
+    def test_write_leaves_no_temporary_file(self):
+        webui_mode.write_webui_mode(str(self.config_path), "off")
+        self.assertEqual([p.name for p in pathlib.Path(self.tmp.name).iterdir()], ["gui_conf.json"])
+
+
+class ApplyWebuiModeTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.config_path = str(pathlib.Path(self.tmp.name) / "gui_conf.json")
+        self.calls = []
+
+    def runner(self, returncode=0, stdout="", stderr=""):
+        def run(command, **kwargs):
+            self.calls.append(command)
+            return subprocess.CompletedProcess(command, returncode, stdout, stderr)
+
+        return run
+
+    def test_ok_runs_script_with_mode_and_saves_config(self):
+        status, detail = webui_mode.apply_webui_mode(
+            "off", self.config_path, "/x/set_webui_mode.sh", run=self.runner(stdout="WebUI services mode: off\n")
+        )
+        self.assertEqual((status, detail), ("ok", "off"))
+        self.assertEqual(self.calls, [["bash", "/x/set_webui_mode.sh", "off"]])
+        self.assertEqual(webui_mode.read_webui_mode(self.config_path), "off")
+
+    def test_fallback_is_reported_when_script_warns(self):
+        stderr = f"set_webui_mode: raspyjack.service not found; 'with-app' needs systemd, {webui_mode.FALLBACK_MARKER}.\n"
+        status, _detail = webui_mode.apply_webui_mode(
+            "with-app", self.config_path, "/x/s.sh", run=self.runner(stderr=stderr)
+        )
+        self.assertEqual(status, "fallback")
+        self.assertEqual(webui_mode.read_webui_mode(self.config_path), "with-app")
+
+    def test_script_failure_is_reported_with_last_stderr_line(self):
+        status, detail = webui_mode.apply_webui_mode(
+            "off", self.config_path, "/x/s.sh", run=self.runner(returncode=1, stderr="first\nsystemctl failed for: caddy.service\n")
+        )
+        self.assertEqual(status, "error")
+        self.assertEqual(detail, "systemctl failed for: caddy.service")
+
+    def test_unwritable_config_is_an_error_and_script_is_not_run(self):
+        pathlib.Path(self.config_path).write_text("{not json", encoding="utf-8")
+        status, _detail = webui_mode.apply_webui_mode("off", self.config_path, "/x/s.sh", run=self.runner())
+        self.assertEqual(status, "error")
+        self.assertEqual(self.calls, [])
+
+    def test_script_that_cannot_start_is_an_error(self):
+        def run(command, **kwargs):
+            raise FileNotFoundError("bash")
+
+        status, _detail = webui_mode.apply_webui_mode("off", self.config_path, "/x/s.sh", run=run)
+        self.assertEqual(status, "error")
+
+
 SCRIPT = ROOT / "scripts" / "set_webui_mode.sh"
 MANAGED_UNITS = (
     "raspyjack-device",
@@ -194,6 +278,10 @@ class SetWebuiModeScriptTests(unittest.TestCase):
         lines = self.log_lines()
         for unit in MANAGED_UNITS:
             self.assertIn(f"stop {unit}.service", lines)
+
+    def test_fallback_warning_carries_the_marker_the_menu_looks_for(self):
+        result = self.run_script("with-app", app_unit_exists=False)
+        self.assertIn(webui_mode.FALLBACK_MARKER, result.stderr)
 
     def test_with_app_binds_and_orders_after_app(self):
         self.assertEqual(self.run_script("with-app").returncode, 0)
@@ -331,6 +419,16 @@ class InstallerWiringTests(unittest.TestCase):
     def test_build_syntax_check_covers_webui_mode(self):
         text = (ROOT / "scripts" / "packaging" / "build.sh").read_text(encoding="utf-8")
         self.assertIn("webui_mode.py", text)
+
+
+class MenuWiringTests(unittest.TestCase):
+    def test_system_menu_exposes_the_three_modes(self):
+        text = (ROOT / "raspyjack.py").read_text(encoding="utf-8")
+        system_menu = text[text.index('"af": ('):text.index('"ah": (')]
+        self.assertIn('[" WebUI services"', system_menu)
+        for mode in ("always", "with-app", "off"):
+            self.assertIn(f'partial(SetWebuiMode, "{mode}")', system_menu)
+        self.assertIn("ShowWebuiMode", system_menu)
 
 
 class RestartUiTests(unittest.TestCase):
