@@ -435,6 +435,13 @@ class MenuWiringTests(unittest.TestCase):
             self.assertIn(f'partial(SetWebuiMode, "{mode}")', system_menu)
         self.assertIn("ShowWebuiMode", system_menu)
 
+    def test_every_mode_has_an_on_screen_explanation(self):
+        text = (ROOT / "raspyjack.py").read_text(encoding="utf-8")
+        descriptions = text[text.index("WEBUI_MODE_DESCRIPTIONS = {"):text.index("def SetWebuiMode")]
+        for mode in ("always", "with-app", "off"):
+            self.assertIn(f'"{mode}":', descriptions)
+        self.assertIn("WEBUI_MODE_DESCRIPTIONS[mode]", text)
+
     def test_webui_dialogs_hold_the_screen_instead_of_returning_at_once(self):
         text = (ROOT / "raspyjack.py").read_text(encoding="utf-8")
         handlers = text[text.index("def SetWebuiMode"):text.index("def Restart():")]
