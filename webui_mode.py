@@ -9,7 +9,6 @@ DEFAULT_WEBUI_MODE = "always"
 
 
 def normalize_webui_mode(raw: object) -> str:
-    """Return a valid mode; any unknown value falls back to the default."""
     if isinstance(raw, str):
         candidate = raw.strip().lower()
         if candidate in WEBUI_MODES:
@@ -18,7 +17,6 @@ def normalize_webui_mode(raw: object) -> str:
 
 
 def read_webui_mode(config_path: str) -> str:
-    """Read WEBUI_MODE from the file; missing, corrupt or invalid input returns the default."""
     try:
         with open(config_path, "r", encoding="utf-8") as config_file:
             data = json.load(config_file)
@@ -30,7 +28,7 @@ def read_webui_mode(config_path: str) -> str:
 
 
 def merge_webui_mode(data: dict, config_path: str) -> dict:
-    """Copy WEBUI_MODE from the current file into `data`, since SaveConfig rewrites the whole file."""
+    # SaveConfig rewrites the whole file, so the key would be lost without this.
     data["WEBUI_MODE"] = read_webui_mode(config_path)
     return data
 

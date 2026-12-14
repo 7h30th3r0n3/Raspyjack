@@ -235,8 +235,7 @@ UNIT
     /usr/local/sbin/raspyjack-caddy-autoconfig.sh >/dev/null 2>&1 || true
   fi
 
-  # Enable/start the WebUI services according to WEBUI_MODE in gui_conf.json
-  # (defaults to "always", i.e. enabled at boot and kept running).
+  # WEBUI_MODE in gui_conf.json decides what runs (default: always).
   bash "$APP_DIR/scripts/set_webui_mode.sh" >/dev/null 2>&1 || true
 fi
 

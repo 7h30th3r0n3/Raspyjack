@@ -66,7 +66,6 @@ remove_all_dropins() {
   done
 }
 
-# Only touch units that exist (e.g. Caddy may not be installed).
 unit_exists() {
   "$SYSTEMCTL" cat "$1" >/dev/null 2>&1
 }
@@ -119,7 +118,6 @@ case "$MODE" in
     for unit in "${EXISTING_UNITS[@]}"; do
       ctl disable "$unit.service"
     done
-    # Services must follow the app: start them if it is running, stop them if it is not.
     if "$SYSTEMCTL" is-active --quiet "$APP_UNIT" 2>/dev/null; then
       for unit in "${EXISTING_UNITS[@]}"; do
         ctl start "$unit.service"

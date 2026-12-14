@@ -896,8 +896,6 @@ UNIT
   fi
 fi
 
-# Enable/start device server, WebUI and Caddy according to WEBUI_MODE in
-# gui_conf.json (defaults to "always", i.e. enabled at boot and kept running).
 step "Applying WebUI services mode ..."
 sudo bash /root/Raspyjack/scripts/set_webui_mode.sh || warn "Could not apply the WebUI services mode."
 
