@@ -4,6 +4,7 @@
 import json
 import os
 import pathlib
+import re
 import shutil
 import subprocess
 import sys
@@ -434,6 +435,15 @@ class MenuWiringTests(unittest.TestCase):
         for mode in ("always", "with-app", "off"):
             self.assertIn(f'partial(SetWebuiMode, "{mode}")', system_menu)
         self.assertIn("ShowWebuiMode", system_menu)
+
+    def test_every_webui_menu_label_has_an_icon(self):
+        icons = json.loads((ROOT / "menu_icons.json").read_text(encoding="utf-8"))["submenus"]
+        text = (ROOT / "raspyjack.py").read_text(encoding="utf-8")
+        system_menu = text[text.index('"af": ('):text.index('"ah": (')]
+        labels = re.findall(r'\[("[^"]+"),\s', system_menu)
+        self.assertGreaterEqual(len(labels), 7)
+        for label in labels:
+            self.assertTrue(icons.get(json.loads(label)), f"no icon for {label}")
 
     def test_every_mode_has_an_on_screen_explanation(self):
         text = (ROOT / "raspyjack.py").read_text(encoding="utf-8")
