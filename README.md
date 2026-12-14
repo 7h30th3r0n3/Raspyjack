@@ -282,7 +282,14 @@ A missing or invalid `WEBUI_MODE` (including a missing or corrupt `gui_conf.json
 
 `with-app` follows `raspyjack.service`, so it needs the systemd install done by `install_raspyjack.sh`. On the `.deb` / APPLaunch install, where the app is not a systemd service, the script prints a warning and uses `always` instead; `off` works on both.
 
-On the device, pick the mode in **Other features → System → WebUI services** (Always / With app / Off / Show mode). It saves the key and applies it right away.
+On the device, pick the mode in **Other features → System → WebUI services**. It saves the key and applies it right away, and each choice shows a short explanation on screen:
+
+| Menu entry | Mode | What it means |
+|------------|------|---------------|
+| Always on | `always` | WebUI runs at boot and stays up when the app is closed |
+| Only with app | `with-app` | WebUI runs only while RaspyJack is open |
+| Off | `off` | WebUI never runs (web access disabled) |
+| Current mode? | | Shows the saved mode with its explanation |
 
 To change the mode from a shell, set the key in `gui_conf.json` and apply it:
 
