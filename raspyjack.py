@@ -805,7 +805,7 @@ def Leave(poweroff: bool = False) -> None:
 
 
 def SetWebuiMode(mode):
-    Dialog("Applying...", False)
+    Dialog_info("Applying...", wait=True)
     status, detail = apply_webui_mode(
         mode, default.config_file, os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "set_webui_mode.sh")
     )

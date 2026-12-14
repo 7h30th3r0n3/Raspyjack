@@ -439,6 +439,7 @@ class MenuWiringTests(unittest.TestCase):
         text = (ROOT / "raspyjack.py").read_text(encoding="utf-8")
         handlers = text[text.index("def SetWebuiMode"):text.index("def Restart():")]
         self.assertNotIn("wait=True, timeout", handlers)
+        self.assertNotIn('Dialog("Applying', handlers)
         self.assertIn("wait=False, timeout", handlers)
 
 
