@@ -819,7 +819,7 @@ fi
 
 # Install Caddy auto-config service (skip if already present)
 if [ "$TLS_SETUP_OK" -eq 1 ]; then
-  if [[ -f /usr/local/sbin/raspyjack-caddy-autoconfig.sh ]] && systemctl is-enabled raspyjack-caddy-autoconfig.service >/dev/null 2>&1; then
+  if [[ -f /usr/local/sbin/raspyjack-caddy-autoconfig.sh && -f /etc/systemd/system/raspyjack-caddy-autoconfig.service ]]; then
     info "Caddy auto-config service already installed"
   else
     step "Installing Caddy auto-config service …"

@@ -48,8 +48,10 @@ remove_dropin() {
 write_dropin() {
   local file
   file="$(dropin_file "$1")"
-  mkdir -p "$(dirname "$file")"
-  printf '%b' "$2" > "$file"
+  mkdir -p "$(dirname "$file")" && printf '%b' "$2" > "$file" || {
+    echo "set_webui_mode: cannot write $file (are you root?)" >&2
+    exit 1
+  }
 }
 
 # Every systemctl call tolerates failure: a unit may be missing (e.g. Caddy not installed).

@@ -210,6 +210,14 @@ class SetWebuiModeScriptTests(unittest.TestCase):
         self.assertEqual(order[-1], "raspyjack-device.service")
         self.assertLess(order.index("caddy.service"), order.index("raspyjack-webui.service"))
 
+    def test_with_app_fails_when_dropins_cannot_be_written(self):
+        blocker = pathlib.Path(self.tmp.name) / "not-a-directory"
+        blocker.write_text("", encoding="utf-8")
+        self.systemd_dir = blocker
+        result = self.run_script("with-app")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn("WebUI services mode", result.stdout)
+
     def test_off_disables_now(self):
         self.seed_dropins()
         result = self.run_script("off")
@@ -261,6 +269,14 @@ class InstallerWiringTests(unittest.TestCase):
 
     def test_postinst_has_no_unconditional_enable_now(self):
         self.assert_wired(ROOT / "scripts" / "packaging" / "postinst")
+
+    def test_installer_autoconfig_skip_check_does_not_depend_on_enabled_state(self):
+        text = (ROOT / "install_raspyjack.sh").read_text(encoding="utf-8")
+        self.assertNotIn("is-enabled raspyjack-caddy-autoconfig", text)
+
+    def test_build_syntax_check_covers_webui_mode(self):
+        text = (ROOT / "scripts" / "packaging" / "build.sh").read_text(encoding="utf-8")
+        self.assertIn("webui_mode.py", text)
 
 
 class RestartUiTests(unittest.TestCase):
