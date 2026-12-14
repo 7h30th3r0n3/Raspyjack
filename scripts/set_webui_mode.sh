@@ -59,6 +59,17 @@ ctl() {
   "$SYSTEMCTL" "$@" >/dev/null 2>&1 || true
 }
 
+FAILED_UNITS=()
+
+# Units that exist must not fail silently: record the failure and keep going.
+ctl_unit() {
+  local action="$1" unit="$2"
+  shift 2
+  if ! "$SYSTEMCTL" "$action" "$@" "$unit.service" >/dev/null 2>&1; then
+    FAILED_UNITS+=("$unit.service")
+  fi
+}
+
 remove_all_dropins() {
   remove_dropin "$APP_UNIT"
   for unit in "${MANAGED_UNITS[@]}"; do
@@ -96,38 +107,50 @@ case "$MODE" in
   always)
     remove_all_dropins
     ctl daemon-reload
-    for unit in "${EXISTING_UNITS[@]}"; do
-      ctl enable --now "$unit.service"
+    for unit in ${EXISTING_UNITS[@]+"${EXISTING_UNITS[@]}"}; do
+      ctl_unit enable "$unit" --now
     done
     ;;
   off)
     remove_all_dropins
     ctl daemon-reload
-    for unit in "${REVERSED_UNITS[@]}"; do
-      ctl disable --now "$unit.service"
+    for unit in ${REVERSED_UNITS[@]+"${REVERSED_UNITS[@]}"}; do
+      ctl_unit disable "$unit" --now
     done
     ;;
   with-app)
     wants=""
-    for unit in "${EXISTING_UNITS[@]}"; do
+    for unit in ${EXISTING_UNITS[@]+"${EXISTING_UNITS[@]}"}; do
       write_dropin "$unit.service" "[Unit]\nPartOf=$APP_UNIT\nBindsTo=$APP_UNIT\nAfter=$APP_UNIT\n"
       wants="$wants $unit.service"
     done
-    write_dropin "$APP_UNIT" "[Unit]\nWants=${wants# }\n"
-    ctl daemon-reload
-    for unit in "${EXISTING_UNITS[@]}"; do
-      ctl disable "$unit.service"
-    done
-    if "$SYSTEMCTL" is-active --quiet "$APP_UNIT" 2>/dev/null; then
-      for unit in "${EXISTING_UNITS[@]}"; do
-        ctl start "$unit.service"
-      done
-    else
-      for unit in "${REVERSED_UNITS[@]}"; do
-        ctl stop "$unit.service"
-      done
+    # An empty Wants= in a drop-in would reset the app's own Wants (network-online.target).
+    if [ -n "$wants" ]; then
+      write_dropin "$APP_UNIT" "[Unit]\nWants=${wants# }\n"
     fi
+    ctl daemon-reload
+    for unit in ${EXISTING_UNITS[@]+"${EXISTING_UNITS[@]}"}; do
+      ctl_unit disable "$unit"
+    done
+    # is-active exits non-zero while the app is still "activating" (or restarting).
+    case "$("$SYSTEMCTL" is-active "$APP_UNIT" 2>/dev/null)" in
+      active|activating|reloading)
+        for unit in ${EXISTING_UNITS[@]+"${EXISTING_UNITS[@]}"}; do
+          ctl_unit start "$unit"
+        done
+        ;;
+      *)
+        for unit in ${REVERSED_UNITS[@]+"${REVERSED_UNITS[@]}"}; do
+          ctl_unit stop "$unit"
+        done
+        ;;
+    esac
     ;;
 esac
+
+if [ "${#FAILED_UNITS[@]}" -gt 0 ]; then
+  echo "set_webui_mode: mode '$MODE' applied, but systemctl failed for: ${FAILED_UNITS[*]}" >&2
+  exit 1
+fi
 
 echo "WebUI services mode: $MODE"

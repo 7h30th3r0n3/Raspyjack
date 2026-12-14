@@ -89,13 +89,21 @@ BASH = _find_working_bash()
 FAKE_SYSTEMCTL = """#!/bin/bash
 echo "$*" >> "$RJ_FAKE_LOG"
 if [ "$1" = "is-active" ]; then
-  [ "${RJ_FAKE_APP_ACTIVE:-0}" = "1" ]
+  echo "${RJ_FAKE_APP_STATE:-inactive}"
+  [ "${RJ_FAKE_APP_STATE:-inactive}" = "active" ]
   exit $?
 fi
 if [ "$1" = "cat" ] && [ "$2" = "raspyjack.service" ]; then
   [ "${RJ_FAKE_NO_APP_UNIT:-0}" != "1" ]
   exit $?
 fi
+if [ "$1" = "cat" ] && [ "${RJ_FAKE_NO_MANAGED_UNITS:-0}" = "1" ]; then
+  exit 1
+fi
+IFS='|' read -ra failures <<< "${RJ_FAKE_FAIL:-}"
+for failure in "${failures[@]}"; do
+  [ -n "$failure" ] && [ "$*" = "$failure" ] && exit 1
+done
 exit 0
 """
 
@@ -114,9 +122,13 @@ class SetWebuiModeScriptTests(unittest.TestCase):
         self.fake_systemctl = base / "fake-systemctl"
         self.fake_systemctl.write_text(FAKE_SYSTEMCTL, encoding="utf-8", newline="\n")
 
-    def run_script(self, *args, app_active=False, app_unit_exists=True):
+    def run_script(
+        self, *args, app_active=False, app_state=None, app_unit_exists=True, fail=(), managed_units_exist=True
+    ):
         env = dict(os.environ)
         env["RJ_FAKE_NO_APP_UNIT"] = "0" if app_unit_exists else "1"
+        env["RJ_FAKE_NO_MANAGED_UNITS"] = "0" if managed_units_exist else "1"
+        env["RJ_FAKE_FAIL"] = "|".join(fail)
         env.update(
             {
                 "RJ_SYSTEMCTL": self.fake_systemctl.as_posix(),
@@ -125,7 +137,7 @@ class SetWebuiModeScriptTests(unittest.TestCase):
                 "RJ_APP_DIR": ROOT.as_posix(),
                 "RJ_PYTHON": pathlib.Path(sys.executable).as_posix(),
                 "RJ_FAKE_LOG": self.log.as_posix(),
-                "RJ_FAKE_APP_ACTIVE": "1" if app_active else "0",
+                "RJ_FAKE_APP_STATE": app_state or ("active" if app_active else "inactive"),
             }
         )
         return subprocess.run(
@@ -210,6 +222,25 @@ class SetWebuiModeScriptTests(unittest.TestCase):
         self.assertEqual(order[-1], "raspyjack-device.service")
         self.assertLess(order.index("caddy.service"), order.index("raspyjack-webui.service"))
 
+    def test_failed_unit_is_reported_but_others_still_processed(self):
+        result = self.run_script("always", fail=("enable --now caddy.service",))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("caddy.service", result.stderr)
+        self.assertIn("enable --now raspyjack-caddy-autoconfig.service", self.log_lines())
+
+    def test_with_app_treats_activating_app_as_running(self):
+        result = self.run_script("with-app", app_state="activating")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.log_lines()
+        for unit in MANAGED_UNITS:
+            self.assertIn(f"start {unit}.service", lines)
+            self.assertNotIn(f"stop {unit}.service", lines)
+
+    def test_with_app_without_managed_units_writes_no_app_dropin(self):
+        result = self.run_script("with-app", managed_units_exist=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(self.dropin("raspyjack").exists())
+
     def test_with_app_fails_when_dropins_cannot_be_written(self):
         blocker = pathlib.Path(self.tmp.name) / "not-a-directory"
         blocker.write_text("", encoding="utf-8")
@@ -273,6 +304,18 @@ class InstallerWiringTests(unittest.TestCase):
     def test_installer_autoconfig_skip_check_does_not_depend_on_enabled_state(self):
         text = (ROOT / "install_raspyjack.sh").read_text(encoding="utf-8")
         self.assertNotIn("is-enabled raspyjack-caddy-autoconfig", text)
+
+    def test_installer_downgrades_tls_status_when_caddy_is_not_running(self):
+        text = (ROOT / "install_raspyjack.sh").read_text(encoding="utf-8")
+        applied = text[text.index("set_webui_mode.sh"):]
+        self.assertIn("is-active --quiet caddy.service", applied)
+        self.assertIn("TLS_SETUP_OK=0", applied)
+
+    def test_postinst_does_not_hide_script_warnings(self):
+        text = (ROOT / "scripts" / "packaging" / "postinst").read_text(encoding="utf-8")
+        line = next(l for l in text.splitlines() if "set_webui_mode.sh" in l and l.lstrip().startswith("bash"))
+        self.assertNotIn("2>&1", line)
+        self.assertNotIn("/dev/null", line)
 
     def test_build_syntax_check_covers_webui_mode(self):
         text = (ROOT / "scripts" / "packaging" / "build.sh").read_text(encoding="utf-8")

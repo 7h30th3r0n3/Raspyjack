@@ -236,7 +236,7 @@ UNIT
   fi
 
   # WEBUI_MODE in gui_conf.json decides what runs (default: always).
-  bash "$APP_DIR/scripts/set_webui_mode.sh" >/dev/null 2>&1 || true
+  bash "$APP_DIR/scripts/set_webui_mode.sh" || true
 fi
 
 # First-boot provisioning of the heavy payload tools (kismet, dump1090, pyboy,

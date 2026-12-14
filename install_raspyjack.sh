@@ -897,7 +897,13 @@ UNIT
 fi
 
 step "Applying WebUI services mode ..."
-sudo bash /root/Raspyjack/scripts/set_webui_mode.sh || warn "Could not apply the WebUI services mode."
+if ! sudo bash /root/Raspyjack/scripts/set_webui_mode.sh; then
+  warn "Could not apply the WebUI services mode cleanly."
+  if [ "$TLS_SETUP_OK" -eq 1 ] && ! systemctl is-active --quiet caddy.service; then
+    warn "Failed to start caddy.service; keeping HTTP services active."
+    TLS_SETUP_OK=0
+  fi
+fi
 
 if [ "$TLS_SETUP_OK" -eq 1 ]; then
   info "HTTPS proxy is configured. Access WebUI at: https://<device-ip>/ (when running; see WEBUI_MODE)"
