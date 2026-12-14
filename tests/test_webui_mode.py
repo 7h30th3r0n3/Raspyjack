@@ -2,7 +2,10 @@
 """Tests for the WEBUI_MODE setting (webui_mode.py and scripts/set_webui_mode.sh)."""
 
 import json
+import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -55,6 +58,149 @@ class WebuiModeTests(unittest.TestCase):
     def test_merge_without_file_uses_default(self):
         merged = webui_mode.merge_webui_mode({}, str(self.config_path))
         self.assertEqual(merged["WEBUI_MODE"], "always")
+
+
+SCRIPT = ROOT / "scripts" / "set_webui_mode.sh"
+MANAGED_UNITS = (
+    "raspyjack-device",
+    "raspyjack-webui",
+    "caddy",
+    "raspyjack-caddy-autoconfig",
+)
+
+
+def _find_working_bash():
+    candidates = [shutil.which("bash"), r"C:\Program Files\Git\bin\bash.exe", "/bin/bash"]
+    for candidate in candidates:
+        if not candidate:
+            continue
+        try:
+            probe = subprocess.run([candidate, "-c", "exit 0"], capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError):
+            continue
+        if probe.returncode == 0:
+            return candidate
+    return None
+
+
+BASH = _find_working_bash()
+
+FAKE_SYSTEMCTL = """#!/bin/bash
+echo "$*" >> "$RJ_FAKE_LOG"
+if [ "$1" = "is-active" ]; then
+  [ "${RJ_FAKE_APP_ACTIVE:-0}" = "1" ]
+  exit $?
+fi
+exit 0
+"""
+
+
+@unittest.skipUnless(BASH, "a working bash is required")
+class SetWebuiModeScriptTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        base = pathlib.Path(self.tmp.name)
+        self.systemd_dir = base / "systemd"
+        self.systemd_dir.mkdir()
+        self.log = base / "systemctl.log"
+        self.log.write_text("", encoding="utf-8")
+        self.gui_conf = base / "gui_conf.json"
+        self.fake_systemctl = base / "fake-systemctl"
+        self.fake_systemctl.write_text(FAKE_SYSTEMCTL, encoding="utf-8", newline="\n")
+
+    def run_script(self, *args, app_active=False):
+        env = dict(os.environ)
+        env.update(
+            {
+                "RJ_SYSTEMCTL": self.fake_systemctl.as_posix(),
+                "RJ_SYSTEMD_DIR": self.systemd_dir.as_posix(),
+                "RJ_GUI_CONF": self.gui_conf.as_posix(),
+                "RJ_APP_DIR": ROOT.as_posix(),
+                "RJ_PYTHON": pathlib.Path(sys.executable).as_posix(),
+                "RJ_FAKE_LOG": self.log.as_posix(),
+                "RJ_FAKE_APP_ACTIVE": "1" if app_active else "0",
+            }
+        )
+        return subprocess.run(
+            [BASH, SCRIPT.as_posix(), *args], env=env, capture_output=True, text=True, timeout=60
+        )
+
+    def log_lines(self):
+        return self.log.read_text(encoding="utf-8").splitlines()
+
+    def dropin(self, unit):
+        return self.systemd_dir / f"{unit}.service.d" / "mode.conf"
+
+    def seed_dropins(self):
+        for unit in (*MANAGED_UNITS, "raspyjack"):
+            path = self.dropin(unit)
+            path.parent.mkdir()
+            path.write_text("[Unit]\nPartOf=raspyjack.service\n", encoding="utf-8")
+
+    def test_always_removes_dropins_and_enables_all(self):
+        self.seed_dropins()
+        result = self.run_script("always")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for unit in (*MANAGED_UNITS, "raspyjack"):
+            self.assertFalse(self.dropin(unit).exists(), unit)
+        lines = self.log_lines()
+        for unit in MANAGED_UNITS:
+            self.assertIn(f"enable --now {unit}.service", lines)
+
+    def test_with_app_writes_partof_and_wants(self):
+        result = self.run_script("with-app")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for unit in MANAGED_UNITS:
+            self.assertIn("PartOf=raspyjack.service", self.dropin(unit).read_text(encoding="utf-8"))
+        wants = self.dropin("raspyjack").read_text(encoding="utf-8")
+        for unit in MANAGED_UNITS:
+            self.assertIn(f"{unit}.service", wants)
+        self.assertIn("Wants=", wants)
+        lines = self.log_lines()
+        for unit in MANAGED_UNITS:
+            self.assertIn(f"disable {unit}.service", lines)
+        self.assertFalse([line for line in lines if line.startswith("enable")])
+        self.assertFalse([line for line in lines if line.startswith("start")])
+
+    def test_with_app_starts_services_when_app_active(self):
+        result = self.run_script("with-app", app_active=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.log_lines()
+        for unit in MANAGED_UNITS:
+            self.assertIn(f"start {unit}.service", lines)
+
+    def test_off_disables_now(self):
+        self.seed_dropins()
+        result = self.run_script("off")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.log_lines()
+        for unit in MANAGED_UNITS:
+            self.assertIn(f"disable --now {unit}.service", lines)
+            self.assertFalse(self.dropin(unit).exists(), unit)
+
+    def test_no_argument_reads_gui_conf(self):
+        self.gui_conf.write_text(json.dumps({"WEBUI_MODE": "off"}), encoding="utf-8")
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("disable --now raspyjack-webui.service", self.log_lines())
+
+    def test_no_argument_without_gui_conf_behaves_as_always(self):
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("enable --now raspyjack-webui.service", self.log_lines())
+
+    def test_invalid_argument_exits_nonzero_and_writes_nothing(self):
+        result = self.run_script("banana")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(self.log_lines(), [])
+        self.assertEqual(list(self.systemd_dir.iterdir()), [])
+
+    def test_roundtrip_leaves_no_orphans(self):
+        self.assertEqual(self.run_script("with-app").returncode, 0)
+        self.assertEqual(self.run_script("always").returncode, 0)
+        self.assertEqual(list(self.systemd_dir.rglob("mode.conf")), [])
+        self.assertEqual(list(self.systemd_dir.iterdir()), [])
 
 
 if __name__ == "__main__":
