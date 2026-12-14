@@ -311,6 +311,17 @@ class InstallerWiringTests(unittest.TestCase):
         self.assertIn("is-active --quiet caddy.service", applied)
         self.assertIn("TLS_SETUP_OK=0", applied)
 
+    def test_direct_autoconfig_run_is_skipped_in_off_mode(self):
+        for path, marker in (
+            (ROOT / "scripts" / "packaging" / "postinst", "raspyjack-caddy-autoconfig.sh >/dev/null"),
+            (ROOT / "install_raspyjack.sh", "sudo /usr/local/sbin/raspyjack-caddy-autoconfig.sh"),
+        ):
+            lines = path.read_text(encoding="utf-8").splitlines()
+            index = next(i for i, line in enumerate(lines) if marker in line)
+            guard = lines[index - 1]
+            self.assertIn("webui_mode.py", guard, path.name)
+            self.assertIn('"off"', guard, path.name)
+
     def test_postinst_does_not_hide_script_warnings(self):
         text = (ROOT / "scripts" / "packaging" / "postinst").read_text(encoding="utf-8")
         line = next(l for l in text.splitlines() if "set_webui_mode.sh" in l and l.lstrip().startswith("bash"))

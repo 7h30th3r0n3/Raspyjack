@@ -891,8 +891,10 @@ UNIT
 
     sudo systemctl daemon-reload
     sudo systemctl enable raspyjack-caddy-autoconfig.service
-    # Run it now to generate the initial Caddyfile
-    sudo /usr/local/sbin/raspyjack-caddy-autoconfig.sh
+    # Running it restarts Caddy, which must not happen in "off" mode.
+    if [ "$(python3 /root/Raspyjack/webui_mode.py /root/Raspyjack/gui_conf.json 2>/dev/null)" != "off" ]; then
+      sudo /usr/local/sbin/raspyjack-caddy-autoconfig.sh
+    fi
   fi
 fi
 

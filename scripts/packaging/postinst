@@ -232,7 +232,9 @@ ExecStart=/usr/local/sbin/raspyjack-caddy-autoconfig.sh
 WantedBy=multi-user.target
 UNIT
     systemctl daemon-reload >/dev/null 2>&1 || true
-    /usr/local/sbin/raspyjack-caddy-autoconfig.sh >/dev/null 2>&1 || true
+    if [ "$(python3 "$APP_DIR/webui_mode.py" "$LEGACY_DIR/gui_conf.json" 2>/dev/null)" != "off" ]; then
+      /usr/local/sbin/raspyjack-caddy-autoconfig.sh >/dev/null 2>&1 || true
+    fi
   fi
 
   # WEBUI_MODE in gui_conf.json decides what runs (default: always).
