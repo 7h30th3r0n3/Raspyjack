@@ -28,6 +28,7 @@ import time
 import sys
 import requests  # For Discord webhook integration
 import rj_input  # Virtual input bridge (WebSocket → Unix socket)
+from webui_mode import merge_webui_mode
 
 # WiFi Integration - Add dual interface support
 try:
@@ -1078,6 +1079,7 @@ def SaveConfig() -> None:
             "random_screensaver": _random_screensaver,
         },
     }
+    merge_webui_mode(data, default.config_file)
     print(json.dumps(data, indent=4, sort_keys=True))
     _write_config_atomic(data)
     print("Config has been saved!")
