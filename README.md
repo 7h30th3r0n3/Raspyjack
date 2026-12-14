@@ -268,6 +268,28 @@ RaspyJack includes a browser UI and IDE in `web/`.
 - Main WebUI: `https://<device-ip>/` (or fallback `http://<device-ip>:8080`)
 - Payload IDE: `https://<device-ip>/ide` (or `http://<device-ip>:8080/ide`)
 
+### WebUI services mode
+
+The WebUI HTTP server (`raspyjack-webui`), the device server (`raspyjack-device`) and the Caddy HTTPS proxy are controlled by the `WEBUI_MODE` key in `gui_conf.json`:
+
+| Mode | At boot | While RaspyJack is running | When RaspyJack is closed |
+|------|---------|----------------------------|--------------------------|
+| `always` (default) | start | running | keep running |
+| `with-app` | do not start on their own | started with the app | stopped with the app |
+| `off` | do not start | stopped | stopped |
+
+A missing or invalid `WEBUI_MODE` behaves as `always`.
+
+To change the mode, set the key in `gui_conf.json` and apply it:
+
+```bash
+sudo bash /root/Raspyjack/scripts/set_webui_mode.sh with-app   # or: always | off
+```
+
+Running the script without an argument applies the mode stored in `gui_conf.json`. The installer and the `.deb` package do the same, so reinstalling or updating keeps your choice.
+
+With `with-app` or `off` the WebUI is only reachable while the services run. If the app is closed, start it from the device or over SSH (`sudo systemctl start raspyjack`).
+
 ### Local JS sanity check (dev)
 
 ```bash
