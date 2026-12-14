@@ -89,6 +89,11 @@ class WriteWebuiModeTests(unittest.TestCase):
             webui_mode.write_webui_mode(str(self.config_path), "off")
         self.assertEqual(self.config_path.read_text(encoding="utf-8"), "{not json")
 
+    @unittest.skipIf(os.name == "nt", "POSIX file modes")
+    def test_write_keeps_config_private(self):
+        webui_mode.write_webui_mode(str(self.config_path), "off")
+        self.assertEqual(self.config_path.stat().st_mode & 0o777, 0o600)
+
     def test_write_leaves_no_temporary_file(self):
         webui_mode.write_webui_mode(str(self.config_path), "off")
         self.assertEqual([p.name for p in pathlib.Path(self.tmp.name).iterdir()], ["gui_conf.json"])
@@ -429,6 +434,12 @@ class MenuWiringTests(unittest.TestCase):
         for mode in ("always", "with-app", "off"):
             self.assertIn(f'partial(SetWebuiMode, "{mode}")', system_menu)
         self.assertIn("ShowWebuiMode", system_menu)
+
+    def test_webui_dialogs_hold_the_screen_instead_of_returning_at_once(self):
+        text = (ROOT / "raspyjack.py").read_text(encoding="utf-8")
+        handlers = text[text.index("def SetWebuiMode"):text.index("def Restart():")]
+        self.assertNotIn("wait=True, timeout", handlers)
+        self.assertIn("wait=False, timeout", handlers)
 
 
 class RestartUiTests(unittest.TestCase):

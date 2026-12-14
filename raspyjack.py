@@ -810,15 +810,15 @@ def SetWebuiMode(mode):
         mode, default.config_file, os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "set_webui_mode.sh")
     )
     if status == "ok":
-        Dialog_info(f"WebUI services:\n{mode}", wait=True, timeout=3)
+        Dialog_info(f"WebUI services:\n{mode}", wait=False, timeout=3)
     elif status == "fallback":
-        Dialog_info(f"{mode} unsupported\non this install.\nRunning: always", wait=True, timeout=4)
+        Dialog_info(f"{mode} unsupported\non this install.\nRunning: always", wait=False, timeout=4)
     else:
-        Dialog_info(f"WebUI mode failed:\n{detail[:60]}", wait=True, timeout=5)
+        Dialog_info(f"WebUI mode failed:\n{detail[:60]}", wait=False, timeout=5)
 
 
 def ShowWebuiMode():
-    Dialog_info(f"WebUI services:\n{read_webui_mode(default.config_file)}", wait=True, timeout=3)
+    Dialog_info(f"WebUI services:\n{read_webui_mode(default.config_file)}", wait=False, timeout=3)
 
 
 def Restart():

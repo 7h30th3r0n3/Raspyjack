@@ -55,6 +55,10 @@ def write_webui_mode(config_path: str, mode: str) -> str:
         with open(temporary_path, "w", encoding="utf-8") as temporary_file:
             json.dump(data, temporary_file, indent=4)
         os.replace(temporary_path, config_path)
+        try:
+            os.chmod(config_path, 0o600)
+        except OSError:
+            pass
     except OSError as error:
         if os.path.exists(temporary_path):
             os.remove(temporary_path)
