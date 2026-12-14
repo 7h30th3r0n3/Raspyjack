@@ -180,8 +180,6 @@ WantedBy=multi-user.target
 UNIT
 
   systemctl daemon-reload >/dev/null 2>&1 || true
-  systemctl enable --now raspyjack-device.service >/dev/null 2>&1 || true
-  systemctl enable --now raspyjack-webui.service >/dev/null 2>&1 || true
 
   # Optional HTTPS via Caddy (self-signed cert over the auto-detected IPs).
   if command -v caddy >/dev/null 2>&1; then
@@ -234,10 +232,12 @@ ExecStart=/usr/local/sbin/raspyjack-caddy-autoconfig.sh
 WantedBy=multi-user.target
 UNIT
     systemctl daemon-reload >/dev/null 2>&1 || true
-    systemctl enable --now caddy.service >/dev/null 2>&1 || true
-    systemctl enable raspyjack-caddy-autoconfig.service >/dev/null 2>&1 || true
     /usr/local/sbin/raspyjack-caddy-autoconfig.sh >/dev/null 2>&1 || true
   fi
+
+  # Enable/start the WebUI services according to WEBUI_MODE in gui_conf.json
+  # (defaults to "always", i.e. enabled at boot and kept running).
+  bash "$APP_DIR/scripts/set_webui_mode.sh" >/dev/null 2>&1 || true
 fi
 
 # First-boot provisioning of the heavy payload tools (kismet, dump1090, pyboy,

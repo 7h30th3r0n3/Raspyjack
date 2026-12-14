@@ -170,6 +170,13 @@ class SetWebuiModeScriptTests(unittest.TestCase):
         for unit in MANAGED_UNITS:
             self.assertIn(f"start {unit}.service", lines)
 
+    def test_with_app_stops_services_when_app_inactive(self):
+        result = self.run_script("with-app", app_active=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        lines = self.log_lines()
+        for unit in MANAGED_UNITS:
+            self.assertIn(f"stop {unit}.service", lines)
+
     def test_off_disables_now(self):
         self.seed_dropins()
         result = self.run_script("off")
@@ -201,6 +208,26 @@ class SetWebuiModeScriptTests(unittest.TestCase):
         self.assertEqual(self.run_script("always").returncode, 0)
         self.assertEqual(list(self.systemd_dir.rglob("mode.conf")), [])
         self.assertEqual(list(self.systemd_dir.iterdir()), [])
+
+
+class InstallerWiringTests(unittest.TestCase):
+    UNCONDITIONAL = (
+        "enable --now raspyjack-device.service",
+        "enable --now raspyjack-webui.service",
+        "enable --now caddy.service",
+    )
+
+    def assert_wired(self, path):
+        text = path.read_text(encoding="utf-8")
+        for needle in self.UNCONDITIONAL:
+            self.assertNotIn(needle, text, f"{path.name} still has '{needle}'")
+        self.assertIn("set_webui_mode.sh", text)
+
+    def test_installer_has_no_unconditional_enable_now(self):
+        self.assert_wired(ROOT / "install_raspyjack.sh")
+
+    def test_postinst_has_no_unconditional_enable_now(self):
+        self.assert_wired(ROOT / "scripts" / "packaging" / "postinst")
 
 
 if __name__ == "__main__":

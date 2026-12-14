@@ -90,11 +90,15 @@ case "$MODE" in
     for unit in "${MANAGED_UNITS[@]}"; do
       ctl disable "$unit.service"
     done
+    # Services must follow the app: start them if it is running, stop them if it is not.
     if "$SYSTEMCTL" is-active --quiet "$APP_UNIT" 2>/dev/null; then
-      for unit in "${MANAGED_UNITS[@]}"; do
-        ctl start "$unit.service"
-      done
+      action=start
+    else
+      action=stop
     fi
+    for unit in "${MANAGED_UNITS[@]}"; do
+      ctl "$action" "$unit.service"
+    done
     ;;
 esac
 

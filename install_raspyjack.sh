@@ -772,7 +772,6 @@ WantedBy=multi-user.target
 UNIT
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now raspyjack-device.service
 
 # WebUI HTTP server
 WEBUI_SERVICE=/etc/systemd/system/raspyjack-webui.service
@@ -801,7 +800,6 @@ WantedBy=multi-user.target
 UNIT
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now raspyjack-webui.service
 
 # ───── 5-c ▸ optional TLS reverse proxy (Caddy) ─────────────
 step "Setting up optional HTTPS reverse proxy with Caddy ..."
@@ -898,16 +896,14 @@ UNIT
   fi
 fi
 
-if [ "$TLS_SETUP_OK" -eq 1 ]; then
-  if ! sudo systemctl enable --now caddy.service; then
-    warn "Failed to enable/start caddy.service; keeping HTTP services active."
-    TLS_SETUP_OK=0
-  fi
-fi
+# Enable/start device server, WebUI and Caddy according to WEBUI_MODE in
+# gui_conf.json (defaults to "always", i.e. enabled at boot and kept running).
+step "Applying WebUI services mode ..."
+sudo bash /root/Raspyjack/scripts/set_webui_mode.sh || warn "Could not apply the WebUI services mode."
 
 if [ "$TLS_SETUP_OK" -eq 1 ]; then
-  info "HTTPS proxy is enabled. Access WebUI at: https://<device-ip>/"
-  info "Caddy auto-config will detect all IPs on every boot."
+  info "HTTPS proxy is configured. Access WebUI at: https://<device-ip>/ (when running; see WEBUI_MODE)"
+  info "Caddy auto-config will detect all IPs on every start."
 else
   warn "TLS setup incomplete. WebUI remains available on: http://<device-ip>:8080"
   warn "Manual remediation: sudo apt-get install caddy && sudo systemctl restart caddy"
