@@ -64,41 +64,69 @@ remove_all_dropins() {
   done
 }
 
+# Only touch units that exist (e.g. Caddy may not be installed).
+unit_exists() {
+  "$SYSTEMCTL" cat "$1" >/dev/null 2>&1
+}
+
+EXISTING_UNITS=()
+for unit in "${MANAGED_UNITS[@]}"; do
+  if unit_exists "$unit.service"; then
+    EXISTING_UNITS+=("$unit")
+  fi
+done
+
+# Stop dependents before the device server: when this script runs from the WebUI's
+# own terminal (inside raspyjack-device's cgroup), stopping the device server last
+# means it cannot kill the script halfway through.
+REVERSED_UNITS=()
+for ((i=${#EXISTING_UNITS[@]}-1; i>=0; i--)); do
+  REVERSED_UNITS+=("${EXISTING_UNITS[$i]}")
+done
+
+# with-app needs raspyjack.service to follow. The .deb install runs the app from
+# APPLaunch without systemd, so there is nothing to bind the services to.
+if [ "$MODE" = "with-app" ] && ! unit_exists "$APP_UNIT"; then
+  echo "set_webui_mode: $APP_UNIT not found (APPLaunch/.deb install); 'with-app' needs the systemd install, using 'always'." >&2
+  MODE="always"
+fi
+
 case "$MODE" in
   always)
     remove_all_dropins
     ctl daemon-reload
-    for unit in "${MANAGED_UNITS[@]}"; do
+    for unit in "${EXISTING_UNITS[@]}"; do
       ctl enable --now "$unit.service"
     done
     ;;
   off)
     remove_all_dropins
     ctl daemon-reload
-    for unit in "${MANAGED_UNITS[@]}"; do
+    for unit in "${REVERSED_UNITS[@]}"; do
       ctl disable --now "$unit.service"
     done
     ;;
   with-app)
     wants=""
-    for unit in "${MANAGED_UNITS[@]}"; do
-      write_dropin "$unit.service" "[Unit]\nPartOf=$APP_UNIT\n"
+    for unit in "${EXISTING_UNITS[@]}"; do
+      write_dropin "$unit.service" "[Unit]\nPartOf=$APP_UNIT\nBindsTo=$APP_UNIT\nAfter=$APP_UNIT\n"
       wants="$wants $unit.service"
     done
     write_dropin "$APP_UNIT" "[Unit]\nWants=${wants# }\n"
     ctl daemon-reload
-    for unit in "${MANAGED_UNITS[@]}"; do
+    for unit in "${EXISTING_UNITS[@]}"; do
       ctl disable "$unit.service"
     done
     # Services must follow the app: start them if it is running, stop them if it is not.
     if "$SYSTEMCTL" is-active --quiet "$APP_UNIT" 2>/dev/null; then
-      action=start
+      for unit in "${EXISTING_UNITS[@]}"; do
+        ctl start "$unit.service"
+      done
     else
-      action=stop
+      for unit in "${REVERSED_UNITS[@]}"; do
+        ctl stop "$unit.service"
+      done
     fi
-    for unit in "${MANAGED_UNITS[@]}"; do
-      ctl "$action" "$unit.service"
-    done
     ;;
 esac
 

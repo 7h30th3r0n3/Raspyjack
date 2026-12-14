@@ -278,7 +278,9 @@ The WebUI HTTP server (`raspyjack-webui`), the device server (`raspyjack-device`
 | `with-app` | do not start on their own | started with the app | stopped with the app |
 | `off` | do not start | stopped | stopped |
 
-A missing or invalid `WEBUI_MODE` behaves as `always`.
+A missing or invalid `WEBUI_MODE` (including a missing or corrupt `gui_conf.json`) behaves as `always`.
+
+`with-app` follows `raspyjack.service`, so it needs the systemd install done by `install_raspyjack.sh`. On the `.deb` / APPLaunch install, where the app is not a systemd service, the script prints a warning and uses `always` instead; `off` works on both.
 
 To change the mode, set the key in `gui_conf.json` and apply it:
 
@@ -288,7 +290,7 @@ sudo bash /root/Raspyjack/scripts/set_webui_mode.sh with-app   # or: always | of
 
 Running the script without an argument applies the mode stored in `gui_conf.json`. The installer and the `.deb` package do the same, so reinstalling or updating keeps your choice.
 
-With `with-app` or `off` the WebUI is only reachable while the services run. If the app is closed, start it from the device or over SSH (`sudo systemctl start raspyjack`).
+With `with-app` or `off` the WebUI is only reachable while the services run. If the app is closed, start it from the device or over SSH (`sudo systemctl start raspyjack`, systemd install only).
 
 ### Local JS sanity check (dev)
 

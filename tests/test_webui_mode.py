@@ -92,6 +92,10 @@ if [ "$1" = "is-active" ]; then
   [ "${RJ_FAKE_APP_ACTIVE:-0}" = "1" ]
   exit $?
 fi
+if [ "$1" = "cat" ] && [ "$2" = "raspyjack.service" ]; then
+  [ "${RJ_FAKE_NO_APP_UNIT:-0}" != "1" ]
+  exit $?
+fi
 exit 0
 """
 
@@ -110,8 +114,9 @@ class SetWebuiModeScriptTests(unittest.TestCase):
         self.fake_systemctl = base / "fake-systemctl"
         self.fake_systemctl.write_text(FAKE_SYSTEMCTL, encoding="utf-8", newline="\n")
 
-    def run_script(self, *args, app_active=False):
+    def run_script(self, *args, app_active=False, app_unit_exists=True):
         env = dict(os.environ)
+        env["RJ_FAKE_NO_APP_UNIT"] = "0" if app_unit_exists else "1"
         env.update(
             {
                 "RJ_SYSTEMCTL": self.fake_systemctl.as_posix(),
@@ -177,6 +182,33 @@ class SetWebuiModeScriptTests(unittest.TestCase):
         lines = self.log_lines()
         for unit in MANAGED_UNITS:
             self.assertIn(f"stop {unit}.service", lines)
+
+    def test_with_app_binds_and_orders_after_app(self):
+        self.assertEqual(self.run_script("with-app").returncode, 0)
+        for unit in MANAGED_UNITS:
+            content = self.dropin(unit).read_text(encoding="utf-8")
+            self.assertIn("BindsTo=raspyjack.service", content, unit)
+            self.assertIn("After=raspyjack.service", content, unit)
+
+    def test_with_app_falls_back_to_always_without_app_unit(self):
+        result = self.run_script("with-app", app_unit_exists=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("raspyjack.service", result.stderr)
+        for unit in (*MANAGED_UNITS, "raspyjack"):
+            self.assertFalse(self.dropin(unit).exists(), unit)
+        lines = self.log_lines()
+        for unit in MANAGED_UNITS:
+            self.assertIn(f"enable --now {unit}.service", lines)
+
+    def test_off_stops_dependents_before_the_device_server(self):
+        self.assertEqual(self.run_script("off").returncode, 0)
+        order = [
+            line.split()[-1]
+            for line in self.log_lines()
+            if line.startswith("disable --now")
+        ]
+        self.assertEqual(order[-1], "raspyjack-device.service")
+        self.assertLess(order.index("caddy.service"), order.index("raspyjack-webui.service"))
 
     def test_off_disables_now(self):
         self.seed_dropins()
