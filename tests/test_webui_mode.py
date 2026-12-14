@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -228,6 +229,40 @@ class InstallerWiringTests(unittest.TestCase):
 
     def test_postinst_has_no_unconditional_enable_now(self):
         self.assert_wired(ROOT / "scripts" / "packaging" / "postinst")
+
+
+class RestartUiTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        secret = tempfile.NamedTemporaryFile(prefix="rj_test_secret_", delete=False)
+        secret.write(b"test-secret\n")
+        secret.close()
+        cls.secret_path = secret.name
+        cls.previous_secret_env = os.environ.get("RJ_WEB_AUTH_SECRET_FILE")
+        os.environ["RJ_WEB_AUTH_SECRET_FILE"] = secret.name
+        import web_server
+
+        cls.web_server = web_server
+
+    @classmethod
+    def tearDownClass(cls):
+        if cls.previous_secret_env is None:
+            os.environ.pop("RJ_WEB_AUTH_SECRET_FILE", None)
+        else:
+            os.environ["RJ_WEB_AUTH_SECRET_FILE"] = cls.previous_secret_env
+        try:
+            os.unlink(cls.secret_path)
+        except OSError:
+            pass
+
+    def test_restart_ui_uses_no_block(self):
+        responses = []
+        with mock.patch.object(self.web_server.subprocess, "run") as run, mock.patch.object(
+            self.web_server, "_json_response", lambda handler, payload, **kwargs: responses.append(payload)
+        ):
+            self.web_server.RaspyJackHandler._handle_system_restart_ui(object())
+        self.assertEqual(run.call_args.args[0], ["systemctl", "restart", "--no-block", "raspyjack.service"])
+        self.assertEqual(responses, [{"ok": True}])
 
 
 if __name__ == "__main__":

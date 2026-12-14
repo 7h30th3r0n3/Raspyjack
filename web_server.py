@@ -4318,7 +4318,7 @@ a{color:#00ccff;text-decoration:none}</style></head>
     def _handle_system_restart_ui(self) -> None:
         try:
             subprocess.run(
-                ["systemctl", "restart", "raspyjack.service"],
+                ["systemctl", "restart", "--no-block", "raspyjack.service"],
                 check=True,
                 capture_output=True,
                 text=True,
