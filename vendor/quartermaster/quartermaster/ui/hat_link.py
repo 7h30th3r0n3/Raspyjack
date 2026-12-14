@@ -11,6 +11,7 @@ import socket
 import threading
 
 from quartermaster.ui.keys import EvdevInput, Key
+from quartermaster.ui import orientation
 
 
 ENV = "QUARTERMASTER_HAT_FD"
@@ -20,6 +21,7 @@ BUTTONS = ("UP", "DOWN", "LEFT", "RIGHT", "ENTER", "ESC", "TAB", "HAT_HOME")
 class HatLink:
     def __init__(self, profile):
         self.profile = profile
+        self.rotation = 0
         self.width = self.height = {"st7735-128": 128, "st7789-240": 240}[profile]
         try:
             fd = int(os.environ.pop(ENV))
@@ -44,7 +46,7 @@ class HatLink:
     def show(self, img):
         if img.size != (self.width, self.height):
             raise ValueError("Expected a native Waveshare frame")
-        frame = (img if img.mode == "RGB" else img.convert("RGB")).tobytes()
+        frame = orientation.frame(img if img.mode == "RGB" else img.convert("RGB"), self.rotation).tobytes()
         with self._lock:
             if self._last != frame:
                 try:
@@ -66,10 +68,15 @@ class HatLink:
             for byte in data:
                 index = byte & 127
                 if index < len(BUTTONS) and (byte < 128 or index < 4):
-                    keys.append(Key(BUTTONS[index], repeat=bool(byte & 128)))
+                    keys.append(orientation.button(Key(BUTTONS[index], repeat=bool(byte & 128)), self.rotation))
         if ready:
             keys.extend(self.keyboard.poll(0))
         return keys
+
+    def set_rotation(self, angle):
+        with self._lock:
+            self.rotation = orientation.checked(angle)
+            self._last = None
 
     def flush(self):
         while select.select([self.link], [], [], 0)[0]:

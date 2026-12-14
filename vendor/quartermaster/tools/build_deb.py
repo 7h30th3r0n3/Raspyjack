@@ -96,7 +96,7 @@ def build(out, target="cardputer"):
         app_dir = pi_layout(stage) if pi else cardputer_layout(stage, manifest)
         excluded = ["__pycache__", "*.pyc"]
         if not pi:
-            excluded.extend(("hat.py", "hat_link.py", "square.py"))
+            excluded.extend(("hat.py", "hat_link.py", "square.py", "orientation.py", "hg_hat.py", "hg_screen.py"))
         shutil.copytree(HERE / "quartermaster", app_dir / "quartermaster",
                         ignore=shutil.ignore_patterns(*excluded))
         if not pi and not compileall.compile_dir(str(app_dir / "quartermaster"), quiet=1,

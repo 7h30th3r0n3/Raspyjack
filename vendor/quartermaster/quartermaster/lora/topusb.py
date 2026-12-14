@@ -11,8 +11,9 @@ from quartermaster.system import hardware
 
 
 class TopUsb:
-    def __init__(self, cap, switch=None):
+    def __init__(self, cap, switch=None, *, reserved=False):
         self.cap, self.switch = cap, switch
+        self.reserved = reserved
         self.want = False
         self.on = False
         self.fitted = None          # with LoRa switched off nothing looks for the cap, so one look is made here
@@ -30,7 +31,7 @@ class TopUsb:
 
     def sync(self):
         """Called when the setting changes and every time the cap is looked at."""
-        if not getattr(self.cap, "cardputer", True):
+        if self.reserved or not getattr(self.cap, "cardputer", True):
             return
         with self._lock:
             state = self.cap.state

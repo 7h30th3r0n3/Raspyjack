@@ -214,12 +214,12 @@ def status_record(fields):
     return record
 
 
-def open_port(path, factory, top=False):
+def open_port(path, factory, top=False, top_baud=TOP_BAUD):
     """Open a node's port without resetting the board: DTR stays up until RTS is down, so RTS is never up alone.
 
     The top port is a bare UART with no such lines, at the slower speed of a Stamp C5 wired to it."""
     port = factory()
-    port.port, port.baudrate, port.timeout, port.write_timeout = path, TOP_BAUD if top else BAUD, READ_SECONDS, 0.5
+    port.port, port.baudrate, port.timeout, port.write_timeout = path, top_baud if top else BAUD, READ_SECONDS, 0.5
     port.exclusive = True
     if top:
         port.open()
@@ -494,10 +494,13 @@ class NodeManager:
 
     def __init__(self, cfg=None, serial_factory=None, sys_tty=hardware.SYS_TTY, dev=Path("/dev"),
                  by_id=hardware.BY_ID, clock=time.monotonic, threads=True, on_change=None, bridge_wait=BRIDGE_SECONDS,
-                 rails=None, top_port=hardware.top_port):
+                 rails=None, top_port=hardware.top_port, top_reserved=False):
         cfg = cfg or {}
         self.rails, self.top_port = rails, top_port
-        self.top_on = cfg.get("top_port") == "node"
+        self.top_reserved = top_reserved
+        self.top_baud, self.top_power, self.top_protocol = TOP_BAUD, True, False
+        self.top_error = ""
+        self.top_on = cfg.get("top_port") == "node" and not top_reserved
         self.top_real = None
         self.factory = serial_factory
         self.no_serial = False
@@ -539,6 +542,13 @@ class NodeManager:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = None
+
+    def use_adapter(self, board):
+        """Set once, before starting discovery. The adapter owns power; the legacy Stamp setting is retained."""
+        self.top_reserved = not board.node_enabled
+        self.top_on = board.node_enabled
+        self.top_port = board.node_port
+        self.top_baud, self.top_power, self.top_protocol = BAUD, False, True
 
     def start(self):
         if self._thread is None:
@@ -599,19 +609,19 @@ class NodeManager:
     def set_top_port(self, on):
         """A Stamp C5 on the top port's TX, RX, 5 V and GND is looked for, or no longer: the GPS may have the UART."""
         with self.lock:
-            self.top_on = bool(on)
+            self.top_on = bool(on) and not self.top_reserved
         self._wake.set()
 
     def _top(self):
         """The top port's UART while it is set for a node, held for the nodes and with its 5 V on. None otherwise."""
-        real = self.top_port() if self.top_on and self.top_port is not None else None
+        real = self.top_port() if self.top_on and not self.top_reserved and self.top_port is not None else None
         if real is not None:
             real = os.path.realpath(real)
         if real != self.top_real:
             self._top_off()
             if real is not None:
                 hardware.mark_port(real, "node")
-                if self.rails is not None:
+                if self.rails is not None and self.top_power:
                     self.rails.on("node", [hardware.TOP_PORT_POWER])
             self.top_real = real
         return real
@@ -631,7 +641,7 @@ class NodeManager:
         self.twins.pop(real, None)
         hardware.let_go_port(real, "node")
         hardware.mark_port(real, None)
-        if self.rails is not None:
+        if self.rails is not None and self.top_power:
             self.rails.restore("node")
 
     def scan(self):
@@ -698,18 +708,29 @@ class NodeManager:
         if not hardware.hold_port(real, "node"):
             return False
         try:
-            port = open_port(path, self.factory, top)
+            port = open_port(path, self.factory, top, self.top_baud)
         except (OSError, ValueError):
+            if top and self.top_protocol:
+                self.top_error = "Cannot open adapter UART"
             hardware.let_go_port(real, "node")
             return False
         link = NodeLink(path, port, None, self.clock)
         link.send("HELLO")
         if not link.wait_hello(PROBE_SECONDS):
-            if dragon_link.recognized(link.text):
+            if top and self.top_protocol:
+                self.top_error = "No Quartermaster Node reply"
+            elif dragon_link.recognized(link.text):
                 return self._dragon(real, path, link)
             link.stop("")
             hardware.let_go_port(real, "node")
             return False
+        if top and self.top_protocol:
+            if link.hello["protocol"] != PROTOCOL:
+                self.top_error = "Unsupported Node protocol"
+                link.stop("")
+                hardware.let_go_port(real, "node")
+                return False
+            self.top_error = ""
         hardware.mark_port(real, "node")
         self.tries.pop(real, None)
         with self.lock:

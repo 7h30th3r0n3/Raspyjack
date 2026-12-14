@@ -72,9 +72,10 @@ def serial_ports(sys_tty=hardware.SYS_TTY, dev=Path("/dev"), by_id=hardware.BY_I
 class HardwareWatch:
     """Keeps the battery level and the lists of adapters, Bluetooth radios and GPS ports fresh off the screen thread."""
 
-    def __init__(self, interval=5.0, gps_ports=None):
+    def __init__(self, interval=5.0, gps_ports=None, battery_reader=None):
         self.interval = interval
         self._gps_ports = gps_ports
+        self._battery_reader = battery_reader
         self.adapters, self.bluetooth, self.gps_ports, self.stalled = [], [], [], []
         self.serial_ports = []
         self.sdr, self.decoder, self.sky_use = [], "", ""
@@ -88,11 +89,11 @@ class HardwareWatch:
         self._thread = None
 
     def refresh(self):
-        level, now = power.battery(), time.monotonic()
+        level, now = (self._battery_reader or power.battery)(), time.monotonic()
         # The fuel gauge misses a reading now and then, and the battery is still there.
         if level:
             self.battery, self._battery_read = level, now
-        elif now - self._battery_read > BATTERY_SILENCE:
+        elif self._battery_reader is not None or now - self._battery_read > BATTERY_SILENCE:
             self.battery = None
         if self.log_folder is not None:
             self.storage = storage_status(self.log_folder)
@@ -251,12 +252,15 @@ class App:
     def __init__(self, display, keyboard, gps, cfg, root=DEFAULT_ROOT, splash=True, wardrive=None, recon=None,
                  uploader=None, hw=None, accounts_path=None, config_path=None, tester=uploads.test,
                  setup=SetupServer, nodes=None, flasher_class=flasher.Flasher, updates=updates_check.check, cap=None,
-                 viewer=None, intro=None, stats=None, fox=None, stick=None, launcher_link=None):
+                 viewer=None, intro=None, stats=None, fox=None, stick=None, launcher_link=None, top_board=None,
+                 diy_hat=None):
         self.display, self.keyboard, self.gps, self.cfg = display, keyboard, gps, cfg
         self._restored = cfg.pop("config_restored", None)
         set_theme(cfg.get("theme"))
         self.square = None
         profile = getattr(display, "profile", "cardputer")
+        self.waveshare = profile in ("st7735-128", "st7789-240")
+        self.diy_hat = diy_hat if self.waveshare else None
         if profile in ("st7735-128", "st7789-240", "r36max"):
             from quartermaster.ui.square import SquareUI
             self.square = SquareUI(display.width, handheld=profile == "r36max")
@@ -264,7 +268,16 @@ class App:
         self.logs_dir = root / "logs"
         self.accounts_path = accounts_path
         self.config_path = config_path
-        self.nodes = nodes if nodes is not None else NodeManager(cfg, rails=getattr(gps, "rails", None))
+        from quartermaster.system.topboard import TopBoard
+        self.top_board = top_board if top_board is not None else TopBoard(
+            cfg.get("top_board", "standard"), module=cfg.get("top_module", "none"), cardputer=profile == "cardputer")
+        self.nodes = nodes if nodes is not None else NodeManager(
+            cfg, rails=getattr(gps, "rails", None), top_reserved=self.top_board.active)
+        if self.top_board.active:
+            self.nodes.use_adapter(self.top_board)
+            self.gps.allow_uart = self.top_board.gps_enabled
+            if self.top_board.gps_enabled:
+                self.gps.uart_guard = self.top_board.gps_port
         self._thread = threading.current_thread()
         self.nodes.on_change = lambda entries: self.on_screen_thread(lambda: self.change("nodes", self.nodes.entries()))
         self.nodes.on_key = lambda key: self.call_soon(lambda: self.change("cluster_key", key))
@@ -423,7 +436,8 @@ class App:
             return self.start_wardrive()
         factory = {"Recon": recon_screens.Recon, "Logs": screens.Logs, "Radio": RadioMenu,
                    "Hardware": screens.Hardware,
-                   "Settings": lambda: screens.Settings(diy=bool(self.square), updates=self.updates is not None),
+                   "Settings": lambda: screens.Settings(diy=bool(self.square), updates=self.updates is not None,
+                                                        waveshare=self.waveshare),
                    "Keys": screens.Keys, "Node": NodeMenu, "Stats": StatsPages}
         self.home()
         self.push(factory[name]())
@@ -504,6 +518,45 @@ class App:
             return False
 
     def change(self, key, value):
+        if key in ("top_board", "top_module"):
+            from quartermaster.system.topboard import BOARDS, MODULES
+            options = BOARDS if key == "top_board" else MODULES
+            if self.square or value not in dict(options):
+                return
+            if key == "top_module" and self.cfg.get("top_board") == "palpack":
+                return self.toast("PALPack uses a USB scanner and GPIO GPS. No UART node module.", AMBER, 5)
+            if self.wardriving or self.recon_running or self.node_mode() or self.flashing():
+                return self.toast("Stop recording or node work before changing boards", AMBER, 5)
+            old = self.cfg.get(key, options[0][0])
+            self.cfg[key] = value
+            if not self.save():
+                self.cfg[key] = old
+                return
+            self.toast("Saved for next launch. Power off before changing boards.", GOLD, 8)
+            self.stale()
+            return
+        if self.top_board.active and (key in ("top_usb", "top_port") or
+                                      (key == "gps_power" and self.top_board.gps_enabled) or
+                                      (key == "gps_source" and value == "/dev/ttyS0" and not self.top_board.gps_enabled)):
+            return self.toast("Paused by %s. See Top board status." % self.top_board.label, AMBER, 5)
+        if key == "pi_hat":
+            if not self.waveshare or value not in ("none", "hg"):
+                return
+            if self.wardriving or self.recon_running or self.flashing():
+                return self.toast("Stop scanning and flashing before changing the expansion board", AMBER, 5)
+            previous = self.cfg.get(key, "none")
+            self.cfg[key] = value
+            if not self.save():
+                self.cfg[key] = previous
+                return
+            self.toast("Expansion board saved. Applies next launch.", GOLD, 5)
+            self.stale()
+            return
+        if key == "hat_rotation":
+            if not self.waveshare:
+                return
+            from quartermaster.ui import orientation
+            orientation.apply(self.display, self.keyboard, value)
         self.cfg[key] = value
         if key == "country":
             self.cfg["country_set"] = True
@@ -514,7 +567,7 @@ class App:
             self.cfg["gps_source"] = "auto"
             self.gps.mode = "auto"
             self.save()
-        if key == "gps_source" and value == "/dev/ttyS0" and self.cfg.get("top_port") == "node":
+        if key == "gps_source" and value == "/dev/ttyS0" and self.cfg.get("top_port") == "node" and not self.top_board.active:
             self.cfg["top_port"] = "gps"
             self.save()
         if key == "top_usb":
@@ -522,7 +575,8 @@ class App:
             if self.top_usb.held:
                 self.toast("A LoRa cap is fitted. It uses these pins.", AMBER, 5)
         if key in ("top_port", "gps_source"):
-            self.nodes.set_top_port(self.cfg.get("top_port") == "node")
+            self.nodes.set_top_port(self.top_board.node_enabled if self.top_board.active else
+                                    self.cfg.get("top_port") == "node")
         if key == "gps_source":
             self.gps.mode = value
         if key == "gps_power":
@@ -543,6 +597,19 @@ class App:
             self.cap.state = sx1262.CHECKING
             self.cap.start()
         self.recon.cfg = dict(self.cfg)
+        self.stale()
+
+    def top_board_power(self, on=None):
+        """A deliberate idle-only power action; None retries a failed setup, with power off."""
+        if not self.top_board.active:
+            return self.toast("Choose a board, then relaunch Quartermaster", AMBER, 5)
+        if self.wardriving or self.recon_running or self.node_mode() or self.flashing() or self.fox_running:
+            return self.toast("Stop recording or radio work before changing board power", AMBER, 5)
+        ok = self.top_board.prepare(retry=True) if on is None else self.top_board.set_power(on)
+        if not ok:
+            self.toast(self.top_board.error, RED, 6)
+        else:
+            self.toast("Top board power %s" % self.top_board.status()["power"].lower(), GOLD, 4)
         self.stale()
 
     def ignore(self, entry):
@@ -984,7 +1051,10 @@ class App:
     def cap(self, cap):
         self._cap = cap if isinstance(cap, radios.Lora) else radios.Lora(cap)
         self._cap.source = self.cfg.get("lora_source", "auto")
-        self.top_usb = topusb.TopUsb(self._cap.cap)
+        if self.top_board.active:
+            self._cap.cap.reserved = True
+            self._cap.cap.state = sx1262.ABSENT
+        self.top_usb = topusb.TopUsb(self._cap.cap, reserved=self.top_board.active)
         self.top_usb.want = bool(self.cfg.get("top_usb"))
 
     def node_mode(self):
@@ -1659,6 +1729,9 @@ class App:
             self.uploader.start()
 
     def run(self):
+        self.top_board.prepare()
+        if self.top_board.error:
+            self.toast(self.top_board.error + ". See Top board status.", RED, 8)
         self.cap.start(self.cfg.get("lora", "auto") is not False)
         self.top_usb.sync()
         self.hw.start()
@@ -1714,7 +1787,10 @@ class App:
         try:
             self._shutdown()
         finally:
-            self.launcher.close(preserve=self.restart_for is not None)
+            try:
+                self.top_board.close()
+            finally:
+                self.launcher.close(preserve=self.restart_for is not None)
 
     def _shutdown(self):
         self.biscuit.stop(wait=True)

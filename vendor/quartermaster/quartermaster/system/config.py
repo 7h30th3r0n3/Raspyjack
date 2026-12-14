@@ -82,6 +82,13 @@ SECTIONS = [
         ("ignore", "Ignored networks", None, "Names or addresses that are never written to a log."),
     ]),
     ("GPS", [
+        ("top_board", "Top board", [("standard", "Standard"), ("babelfin", "BabelFin"),
+                                     ("cardconverter-v2", "CardConverter V2"), ("palpack", "PALPack")],
+         "Next launch. PALPack uses a USB scanner and GPIO GPS. Other adapters use Adapter module. Power off to fit."),
+        ("top_board_status", "Top board status", None,
+         "Active board, GPIO route and manual 5 V power. Adapter power starts off each launch."),
+        ("top_module", "Adapter module", [("none", "None"), ("c5-node", "C5 Node")],
+         "Next launch. Verified C5 UART with Quartermaster Node firmware at 921600 baud. Not Marauder or Stamp pins."),
         ("gps_source", "GPS source", [("auto", "Auto"), ("gpsd", "gpsd"), ("/dev/ttyUSB0", "USB (ttyUSB0)"),
                                       ("/dev/ttyACM0", "USB (ttyACM0)"), ("/dev/ttyS0", "Cap / Grove"),
                                       ("off", "Off")], "Auto finds a USB, Cap LoRa or Grove GPS by itself."),
@@ -149,6 +156,15 @@ SECTIONS = [
         ("auto_start", "Start wardrive on launch", [(False, "No"), (True, "Yes")],
          "Skip the menu and start scanning."),
         ("splash", "Boot animation", ON_OFF, "Show the ship at launch."),
+    ]),
+    ("WAVESHARE DIY", [
+        ("hat_rotation", "Display rotation", [(0, "0 degrees"), (90, "90 degrees"),
+                                             (180, "180 degrees"), (270, "270 degrees")],
+         "Clockwise from the normal view. The HAT joystick follows the picture; USB keyboard arrows stay the same."),
+        ("pi_hat", "Expansion board", [("none", "None"), ("hg", "HG HAT (Zero 2 W)")],
+         "Applies next launch. HG battery status needs I2C setup. GPS and Wi-Fi use USB HUB mode."),
+        ("hg_status", "HG board status", None,
+         "Battery, USB mode and RTC status. Reads the board without changing USB mode or scheduling a power cut."),
     ]),
     ("KEYS AND ABOUT", [
         ("check_updates", "Check for updates", None, "Asks the AppStore and GitHub for a newer version. Nothing "

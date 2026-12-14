@@ -1,12 +1,12 @@
 # Quartermaster source and rebuild instructions
 
-RaspyJack builds Debian package version `1.5.3` for CardputerZero and DIY Raspberry Pi. The bundled upstream files are unmodified, with the same Git blobs and file modes as the source below. An installed official 1.5.3 release and this bundle are the same version, so neither replaces the other. Older releases and 1.5.3 preview revisions are offered the update.
+RaspyJack builds Debian package version `1.5.4` for CardputerZero and DIY Raspberry Pi. The bundled upstream files are unmodified, with the same Git blobs and file modes as the source below. An installed official 1.5.4 release and this bundle are the same version, so neither replaces the other. Older releases, including 1.5.3 and earlier previews, are offered the update.
 
 | Source | Commit |
 | --- | --- |
-| Quartermaster 1.5.3 | [1b7461f](https://github.com/valleytechsolutions/Quartermaster/tree/1b7461f46fbda6a2342d35fed9c31bf0736a392f) |
+| Quartermaster 1.5.4 | [04d3e0f](https://github.com/valleytechsolutions/Quartermaster/tree/04d3e0f0d626e765a6d84c72318f979e173fce8b) |
 
-The bundle holds the application, the node firmware source, the packaging files, the Debian package builder, the DIY guide and its screenshots, the package manifest and the license. Earlier bundles left out the standalone Fox hunt mode. This one includes it, with everything else in the release. [Official CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.3) · [Official DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.3)
+The bundle holds the application, the node firmware source, the packaging files, the Debian package builder, the DIY guide and its screenshots, the package manifest and the license. Earlier bundles left out the standalone Fox hunt mode. This one includes it, with everything else in the release. [Official CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.4) · [Official DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.4)
 
 To build either package on Debian, run the following from the RaspyJack repository. Each command prints the path to its output.
 
@@ -14,6 +14,8 @@ To build either package on Debian, run the following from the RaspyJack reposito
 bash scripts/install_quartermaster.sh --target pi --build-only /tmp/quartermaster-build
 bash scripts/install_quartermaster.sh --target cardputer --build-only /tmp/quartermaster-build
 ```
+
+The new expansion-board profiles are experimental. PALPack, BabelFin and CardConverter V2 apply only to CardputerZero. Display rotation applies only to the two Waveshare profiles; HG status additionally requires Raspberry Pi Zero 2 W. Physical power, UART, GPS, RTC and display acceptance remains pending. [PALPack](docs/guide/palpack.md) · [HG HAT and rotation](docs/hg-hat.md)
 
 ## Licenses and credits
 

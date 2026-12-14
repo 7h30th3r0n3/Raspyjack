@@ -25,16 +25,22 @@ def main(argv=None):
     os.environ["PATH"] = os.pathsep.join(path + [d for d in ("/usr/sbin", "/sbin") if d not in path])
 
     from quartermaster import __version__
-    from quartermaster.system import config, hardware
+    from quartermaster.system import config, hardware, topboard
     if args.version:
         print(__version__)
         return 0
     cardputer = args.display == "cardputer"
     handheld = args.display == "r36max"
+    cfg = config.load()
+    board = topboard.TopBoard(cfg.get("top_board", "standard"), module=cfg.get("top_module", "none"), cardputer=cardputer)
     usb_gps_serial = os.environ.get("QUARTERMASTER_USB_GPS_SERIAL", "")
 
     def gps_ports():
-        ports = hardware.gps_candidates(cardputer=cardputer)
+        ports = hardware.gps_candidates(cardputer=cardputer and not board.active)
+        if board.gps_enabled:
+            port = board.gps_port()
+            if port:
+                ports.append({"path": port, "kind": "uart", "usb_id": "", "label": "PALPack GPIO GPS", "likely": True})
         if handheld and usb_gps_serial:
             from quartermaster.system import cp2104_gps
             ports.extend(cp2104_gps.candidate(usb_gps_serial))
@@ -50,7 +56,11 @@ def main(argv=None):
             print("wifi  (not starting)  %s  usb=%s  port=%s  %s" % (title, adapter["usb_id"], adapter["port"], detail))
         for port in gps_ports():
             print("gps   %(path)s  %(label)s" % port)
-        if cardputer:
+        if board.gps_enabled:
+            print("top   PALPack selected; USB scanner + GPIO GPS, manual power; LoRa cap probes paused")
+        elif board.active:
+            print("top   %s selected; Cap/Grove UART and LoRa cap probes paused" % board.label)
+        elif cardputer:
             cap = sx1262.Cap()
             cap.start()
             cap.wait(10)
@@ -61,7 +71,6 @@ def main(argv=None):
                                                            stick.port, stick.serial or "-"))
         return 0
 
-    cfg = config.load()
     if not cardputer and cfg.get("gps_source") == "/dev/ttyS0":
         cfg["gps_source"] = "auto"  # A setting carried over from a Cardputer's Cap / Grove connector.
     linked_hat = not cardputer and not handheld and "QUARTERMASTER_HAT_FD" in os.environ
@@ -97,6 +106,9 @@ def main(argv=None):
             print("Cannot open %s display or controls: %s" % (args.display, exc), file=sys.stderr)
             return 2
         intro = None
+        if not cardputer and not handheld and cfg.get("hat_rotation", 0):
+            from quartermaster.ui.orientation import apply
+            apply(display, keyboard, cfg["hat_rotation"])
         # SDL display calls stay on the main thread, including any splash frames.
         if not handheld and not args.no_splash and cfg.get("splash", True):
             from quartermaster.ui.splash import Intro
@@ -118,18 +130,33 @@ def main(argv=None):
             (DEFAULT_ROOT / tones.SOUNDS).mkdir(parents=True, exist_ok=True)   # there to copy your own sounds into
         except OSError:
             pass
-        rails = Rails() if cardputer else Rails(())
+        from quartermaster.system.power import RAILS
+        rails = Rails(()) if board.gps_enabled else Rails(RAILS[1:]) if board.active else Rails() if cardputer else Rails(())
         cleanup.callback(rails.restore_all)
+        cleanup.callback(board.close)
+        board.prepare()
         gps = GPS(cfg.get("gps_source", "auto"), candidates=gps_ports, rails=rails, power=cfg.get("gps_power", True))
+        if board.active:
+            gps.allow_uart = board.gps_enabled
+            if board.gps_enabled:
+                gps.uart_guard = board.gps_port
         stopped = threading.Event()
         worker = threading.Thread(target=gps.run, args=(stopped,), daemon=True, name="gps")
         worker.start()
         cleanup.callback(worker.join, 3)
         cleanup.callback(stopped.set)
         updates = updates_check.check if cardputer else updates_check.check_pi
+        extra, watch = {}, {}
+        if not cardputer and not handheld and cfg.get("pi_hat") == "hg":
+            from quartermaster.system.hg_hat import HGHat
+            hat = HGHat(args.display, selected=True)
+            extra["diy_hat"], watch["battery_reader"] = hat, hat.battery
+        if board.active:
+            extra["top_board"] = board
         app = App(display, keyboard, gps, cfg, root=DEFAULT_ROOT, splash=not args.no_splash, intro=intro,
-                  hw=HardwareWatch(gps_ports=gps_ports), cap=sx1262.Cap(rails, cardputer=cardputer),
-                  updates=None if handheld else updates)
+                  hw=HardwareWatch(gps_ports=gps_ports, **watch),
+                  cap=sx1262.Cap(rails, cardputer=cardputer, reserved=board.active),
+                  updates=None if handheld else updates, **extra)
         wigle.prune_empty(app.logs_dir)
 
         def stop(*_):

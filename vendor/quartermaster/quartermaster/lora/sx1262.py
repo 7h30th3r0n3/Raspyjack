@@ -523,21 +523,24 @@ class Cap:
     touched but a file test: the supply, the antenna switch and the radio are only reached when /dev/spidev0.1 is
     there."""
 
-    def __init__(self, rails=None, spi=SPI_DEVICE, supply=power.RAILS[0], mux=MUX, radio=CapRadio, *, cardputer=True):
+    def __init__(self, rails=None, spi=SPI_DEVICE, supply=power.RAILS[0], mux=MUX, radio=CapRadio, *, cardputer=True,
+                 reserved=False):
         self.rails = rails if rails is not None else power.Rails()
         self.spi, self.supply, self.mux, self.radio_class = Path(spi), Path(supply), Path(mux), radio
         self.cardputer = cardputer
-        self.state = CHECKING if cardputer else ABSENT
+        self.reserved = reserved
+        self.state = CHECKING if cardputer and not reserved else ABSENT
         self._thread = None
         self._looked = time.monotonic()
         self._again = threading.Lock()
 
     @property
     def found(self):
-        return self.state == FOUND
+        return not self.reserved and self.state == FOUND
 
     def start(self, wanted=True):
-        if not self.cardputer:
+        if not self.cardputer or self.reserved:
+            self.state = ABSENT
             return
         if not wanted:
             self.state = OFF
@@ -551,6 +554,9 @@ class Cap:
 
     def look(self):
         """The answer is given only once the radio is let go, so a listener started on it finds the lines free."""
+        if self.reserved:
+            self.state = ABSENT
+            return
         radio, result = self.radio(), ABSENT
         try:
             radio.open()
@@ -570,7 +576,7 @@ class Cap:
     def look_again(self):
         """A cap plugged in after the start is found within a few seconds. Only a cap not found is looked for again,
         and the answer stays Not found until a look says otherwise."""
-        if not self.cardputer or self.state != ABSENT or not self.spi.exists():
+        if not self.cardputer or self.reserved or self.state != ABSENT or not self.spi.exists():
             return False
         with self._again:
             if self._thread is not None and self._thread.is_alive():
@@ -587,6 +593,6 @@ class Cap:
             self._thread.join(seconds)
 
     def radio(self):
-        if not self.cardputer:
+        if not self.cardputer or self.reserved:
             raise RadioError(ABSENT)
         return self.radio_class(self.rails, self.supply, self.spi, self.mux)
