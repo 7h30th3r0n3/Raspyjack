@@ -4,7 +4,7 @@ RaspyJack builds Debian package version `1.5.4` for CardputerZero and DIY Raspbe
 
 | Source | Commit |
 | --- | --- |
-| Quartermaster 1.5.4 | [04d3e0f](https://github.com/valleytechsolutions/Quartermaster/tree/04d3e0f0d626e765a6d84c72318f979e173fce8b) |
+| Quartermaster 1.5.4 | [83df15c](https://github.com/valleytechsolutions/Quartermaster/tree/83df15c7561adf86596429e7c563d77635500dff) |
 
 The bundle holds the application, the node firmware source, the packaging files, the Debian package builder, the DIY guide and its screenshots, the package manifest and the license. Earlier bundles left out the standalone Fox hunt mode. This one includes it, with everything else in the release. [Official CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.4) · [Official DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.4)
 
