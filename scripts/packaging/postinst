@@ -237,7 +237,6 @@ UNIT
     fi
   fi
 
-  # WEBUI_MODE in gui_conf.json decides what runs (default: always).
   bash "$APP_DIR/scripts/set_webui_mode.sh" || echo "raspyjack: could not apply WEBUI_MODE (see messages above)" >&2
 fi
 

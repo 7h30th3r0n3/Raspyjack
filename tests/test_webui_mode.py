@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Tests for the WEBUI_MODE setting (webui_mode.py and scripts/set_webui_mode.sh)."""
 
 import json
 import os
