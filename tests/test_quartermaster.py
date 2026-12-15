@@ -173,7 +173,7 @@ class QuartermasterTests(unittest.TestCase):
                                       (launcher.DIY, "pi", "quartermaster-pi")):
             for version, expected in (("1.3.1", target), ("1.4.19", target), ("1.4.23~raspyjack1", target),
                                       ("1.4.23", target), ("1.5.1", target), ("1.5.2", target),
-                                      ("1.5.2-0.5", target), ("1.5.3~rc.1", target), ("1.5.3", target), ("1.5.4", None),
+                                      ("1.5.2-0.5", target), ("1.5.3~rc.1", target), ("1.5.3", target), ("1.5.4", target), ("1.5.5~rc6", target), ("1.5.5", None),
                                       ("2.0", None), (None, None)):
                 def run(args, **kwargs):
                     if args[0] == "/usr/bin/dpkg-query":
@@ -191,8 +191,8 @@ class QuartermasterTests(unittest.TestCase):
             from quartermaster.online.updates_check import newer
 
             self.assertEqual(__version__, build)
-            self.assertEqual(build, "1.5.4")
-            order = ["1.4.23", "1.5.1", "1.5.2", "1.5.2-1", "1.5.3", build, "1.5.5"]
+            self.assertEqual(build, "1.5.5")
+            order = ["1.4.23", "1.5.1", "1.5.2", "1.5.2-1", "1.5.3", "1.5.4", "1.5.5~rc6", build, "1.5.6"]
             self.assertTrue(all(newer(right, left) for left, right in zip(order, order[1:])))
             self.assertFalse(newer(build, build))
 

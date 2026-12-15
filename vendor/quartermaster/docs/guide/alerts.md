@@ -54,6 +54,8 @@ Open **Settings > Alert me about**:
 | **T** | Turn the tone of this kind off (the alert still shows) |
 | **D** | Restore the defaults |
 
+On CardputerZero, changing tones quickly lets the current preview play until you settle on a selection. It then fades into the new choice. Rapid repeat presses are ignored while the same preview starts. Press **P** again after it starts to replay it. Ordinary queued sounds can share one player. Battery and recording failure alarms can still interrupt them.
+
 Fresh settings use **Crow caw** for Flock cameras, **Siren** for Axon body cams, **Ping** for Meta glasses, **Oo la la** for adult devices and **Blip** for the other kinds. An upgrade keeps every saved tone, including Chirp. The one exception: if adult devices still have **Wolf whistle**, their old tone, 1.4.19 gives them **Oo la la**. To change just the Flock tone, highlight **Flock cameras** in **Alert me about** and select **Crow caw**.
 
 There are 22 tones to choose from, and **Silent**:
@@ -96,7 +98,8 @@ You can add your own MP3 or WAV files and pick them as tones, up to 20 sounds. E
 In **Alert me about**, your sounds come after the built-in tones, just before **Silent**. **Settings > My alert sounds** lists them and the kinds that play each one. **OK** plays it, **A** opens the setup page and **D** deletes it. Kinds that played a deleted sound go back to their default tone. Only add sounds you have the right to use.
 
 - **Settings > Alert tones** turns off Drive Alerts audio. Alerts still show on screen.
-- **Settings > Tone volume** sets the volume in Drive Alerts and Recon, whatever the speaker volume of the CardputerZero is. Choose Loud (the most the speaker gives), Kinda loud (70 %), Medium (45 %, the default), Quiet (20 %) or Silent. Each step sounds that share as loud as Loud. Silent shows alerts on the screen with no tone.
+- **Settings > Tone volume** applies to previews, Drive Alerts and Recon. Choose Loud, Kinda loud, Medium (the default), Quiet or Silent. Silent keeps the on-screen alerts. The system speaker volume and mute still apply.
+- On CardputerZero, start with the launcher speaker at **60%**. Quartermaster uses this as a reference for ordinary tones. Reducing the launcher volume makes them quieter. Raising it above 60% can trigger automatic attenuation. The fallback player follows the system volume directly and can sound quieter. Battery, storage and GPS warnings keep their own levels.
 - If no speaker is found, a note says "No speaker found: alerts show on screen only".
 
 ### The banner

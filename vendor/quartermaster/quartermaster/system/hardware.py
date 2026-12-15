@@ -701,6 +701,26 @@ def bluetooth_adapters(sys_bt=Path("/sys/class/bluetooth")):
     return out
 
 
+def bluetooth_blocks(sys_rfkill=Path("/sys/class/rfkill")):
+    """Read controller-specific Linux blocks. Absence of a block does not establish BlueZ power or access."""
+    try:
+        switches = list(Path(sys_rfkill).iterdir())
+    except OSError:
+        return {}
+    blocks = {}
+    for switch in switches:
+        if _read(switch / "type") != "bluetooth":
+            continue
+        name = _read(switch / "name")
+        if not re.fullmatch(r"hci\d+", name):
+            continue
+        if _read(switch / "hard") == "1":
+            blocks[name] = "hard"
+        elif _read(switch / "soft") == "1" and name not in blocks:
+            blocks[name] = "soft"
+    return blocks
+
+
 def os_release():
     for line in _read("/etc/os-release").splitlines():
         if line.startswith("VERSION_ID="):

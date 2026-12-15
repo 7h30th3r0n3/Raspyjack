@@ -636,8 +636,24 @@ class AlertTypes(Screen, ListMixin):
     title = "ALERT ME ABOUT"
     VISIBLE = 8
 
-    def __init__(self):
+    def __init__(self, app=None):
         self.index = self.top = 0
+        player = getattr(app, "player", None)
+        self._cardputer = getattr(player, "cardputer", False)
+        prepare = getattr(player, "prepare", None)
+        if not self._cardputer or not callable(prepare) or not app.cfg.get("drive_alert_tones", True):
+            return
+        volume = app.cfg.get("drive_alert_volume", "medium")
+        if volume == "off":
+            return
+        # Prepare built-ins on the player's background thread without playing or changing a selection.
+        wanted = ["siren", "yelp"]
+        for name in supported_alerts(app, drive_watch.TYPES)[:self.VISIBLE]:
+            tone = tone_of(app, name)
+            if tone in tones.ORDER and tone != "silent":
+                wanted.insert(0, tone)
+                break
+        prepare([(tone, volume) for tone in dict.fromkeys(wanted)])
 
     def square(self, ui, c, app):
         """On a square HAT: each kind with On or Off, and the chosen one's tone under the list."""
@@ -695,8 +711,12 @@ class AlertTypes(Screen, ListMixin):
             current = tone_of(app, chosen)
             step = -1 if key.name == "LEFT" else 1
             tone = order[(order.index(current) + step) % len(order)] if current in order else order[0]
+            # The Cardputer can start playing while the new assignment is saved to disk.
+            if self._cardputer:
+                app.preview(tone)
             app.change("drive_alert_sounds", dict(app.cfg.get("drive_alert_sounds", {}), **{chosen: tone}))
-            app.preview(tone)
+            if not self._cardputer:
+                app.preview(tone)
         elif key == "T":
             muted = app.cfg.get("drive_alert_mute", [])
             app.change("drive_alert_mute", [k for k in drive_watch.TYPES if (k in muted) != (k == chosen)])

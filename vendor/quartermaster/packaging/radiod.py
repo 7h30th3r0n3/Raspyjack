@@ -644,8 +644,6 @@ class Session:
 
     def do_monitor_start(self, iface):
         iface = self._external(iface)
-        if self.system.driver(iface) not in DRIVERS:
-            raise Refused("driver not allowed for monitor mode")
         phy = self.system.phy(iface)
         if not phy or not self.system.phy_info(phy)["monitor"]:
             raise Refused("no monitor mode")

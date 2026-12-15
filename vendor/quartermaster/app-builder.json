@@ -1,6 +1,6 @@
 {
   "package_name": "quartermaster",
-  "version": "1.5.4",
+  "version": "1.5.5",
   "app_name": "Quartermaster",
   "bin_name": "quartermaster",
   "description": "Wi-Fi, Bluetooth, aircraft and LoRa mesh wardriver with WiGLE logs, uploads and Recon",

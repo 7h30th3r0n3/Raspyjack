@@ -12,7 +12,7 @@ from quartermaster.ui.gfx import (AMBER, BG, CYAN, FAINT, GOLD, GREEN, LINE, MUT
                                   TEXT, W, font)
 from quartermaster.ui.screens.base import TOP, WHITE, Details, ListMixin, Screen, empty_state, plural, size_text, when
 from quartermaster.ui.screens.report import LogReport
-from quartermaster.ui.screens.uploads import Uploads, upload_line
+from quartermaster.ui.screens.uploads import Uploads, open_clock, upload_line
 
 
 STAMP = re.compile(r"quartermaster_(\d{8})-(\d{6})")
@@ -106,6 +106,8 @@ class Logs(Screen, ListMixin):
         self.scrollbar(c, len(files), self.VISIBLE, y0=self.LIST_TOP)
 
     def handle(self, key, app):
+        if open_clock(key, app):
+            return True
         files = app.log_files()
         self.clamp(len(files), self.VISIBLE)
         if self.move(key, len(files), self.VISIBLE):

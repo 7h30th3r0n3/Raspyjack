@@ -152,7 +152,7 @@ def frequency_of(band, channel):
     if band == "5":
         return 5000 + 5 * channel
     if band == "6":
-        return 5950 + 5 * channel
+        return 5935 if channel == 2 else 5950 + 5 * channel
     return None
 
 

@@ -4,7 +4,13 @@
 
 ## Why power matters
 
-The Cardputer runs on its battery, and its USB port can only give about 1 A (1,000 mA). Wi-Fi adapters tell Linux they need only 100 mA, but many really take much more. When everything together asks for more than the port gives, devices drop off, and the GPS can drop off with them.
+Quartermaster uses 1,000 mA as a conservative estimate for the Cardputer's USB port. Actual draw varies with the devices and their workload. If the supply falls short, the GPS and other devices can disconnect.
+
+## USB load warning
+
+On CardputerZero, open **Settings > USB load warning** under **Scanning** while stopped. The default warns above **1,000 mA**. Choose **1,500 mA** to keep an estimate such as 1,250 mA visible in **Hardware** without the startup warning. The warning returns above 1,500 mA. Switch back at any time while stopped.
+
+The display estimates current in milliamps (mA) from device types. This setting cannot increase the port's capacity. [M5Stack's specifications](https://docs.m5stack.com/en/CardputerZero) do not guarantee 1,500 mA of USB output. Separate unpowered-hub warnings, power fault responses and battery protection still apply. Use a powered hub for demanding combinations.
 
 ## What things draw
 
@@ -64,7 +70,7 @@ What to know:
 - Adapters drop off and come back, or stop scanning.
 - The USB hub disconnects, with everything on it.
 - The GPS drops out.
-- The Hardware screen says "Too many adapters for USB power", "USB power ran short" or "USB port at its limit".
+- The Hardware screen says "USB power ran short" or "USB port at its limit".
 
 The fix is almost always a powered hub, or fewer or smaller adapters.
 
@@ -73,7 +79,7 @@ The fix is almost always a powered hub, or fewer or smaller adapters.
 Open the Hardware screen with **H**.
 
 - "USB power: about X of Y mA": everything fits. "Peaks to Z mA; radios start one by one" means start-up peaks would be too much together, so Quartermaster starts them one after another.
-- "Too many adapters for USB power": the estimate is over what the port gives. Use a powered USB hub.
+- "Too many adapters for USB power" means the estimate exceeds your selected warning threshold. A powered hub can reduce the load.
 - "Unpowered hub: about X of 900 mA": an unpowered hub is over its limit.
 - "Node on the crowded hub. Run the node on its own battery. It works wirelessly.": see [wireless nodes](nodes.md#wireless-nodes).
 - During a wardrive, one line sums it up, for example "Adapters: 4 active, est. 2.1 A, hub: unpowered". The hub part says **powered**, **unpowered** or **none** (no hub plugged in). Below it: "Estimate. Listening adapters draw less."

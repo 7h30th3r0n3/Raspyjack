@@ -68,6 +68,13 @@ Then unplug the adapter and plug it in again. The Hardware screen names the pack
 
 ## Which adapters can listen (for Deep scan)
 
+The CardputerZero 1.5.5 RC6 test build extends [automatic USB monitor mode](deep-scan.md#automatic-usb-monitor-mode)
+to every enabled channel reported by the adapter, including non-preferred 6 GHz channels.
+Select **Deep scan On**, **All adapters listen All USB**, and **Monitor adapter Auto** to use each capable USB
+radio during a wardrive or Recon. This mode checks the driver's reported monitor capability, including drivers
+outside the list below. It preserves internal Wi-Fi and connected USB adapters. Ordinary scanning resumes if
+monitor setup fails. Existing settings and stable downloads retain their previous behavior.
+
 [Deep scan](deep-scan.md) needs an adapter whose driver supports monitor mode (listening to all radio traffic). Quartermaster uses it with:
 
 - MediaTek MT7921AU, MT7925U, MT7612U and MT7610U,

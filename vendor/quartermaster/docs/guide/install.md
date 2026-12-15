@@ -49,6 +49,8 @@ Then open **Quartermaster** from the launcher.
 
 Press **OK** on that screen to check again.
 
+**Gh0st OS catalog versions.** [Gh0st OS 0.6.0 and newer](https://github.com/therezor/CardPuterZeroOS/releases/tag/v0.6.0) read M5's stock catalog directly. After the WARD update reaches that catalog, open Store and press **R** to refresh, then **7** to update. Older Gh0st versions use a separate signed catalog and can lag behind; a retired package link needs a maintainer catalog refresh. The CardputerZero package in the GitHub **Latest** release remains an alternative download. Catalog availability does not by itself verify a physical installation or every OS permission.
+
 When a newer Quartermaster is installed while the old one is still open, for example frozen in the background on Gh0st OS or running on a Pi while you install the new package, it saves your work and starts the new version by itself, and says "Updated from X to Y." During a wardrive, Recon, a flash or node mode it waits: it says "Quartermaster X is installed. It starts when you stop." and restarts once you stop.
 
 ## Removing Quartermaster
@@ -63,15 +65,15 @@ Your logs and settings stay where they are. See [Files and logs](files.md).
 
 The AppStore and the one command above are only for the CardputerZero. The command always fetches the CardputerZero package from the release with GitHub's **Latest** badge, so do not run it on a Pi.
 
-The DIY version comes from the Raspberry Pi releases on GitHub. Their tags start with `pi-v` and their names end in "for Raspberry Pi". They never have the **Latest** badge. A new Pi release is marked **Pre-release** until it has been tested. The release [Quartermaster 1.5.4 DIY for Raspberry Pi](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.4) has:
+The DIY version comes from the Raspberry Pi releases on GitHub. Their tags start with `pi-v` and their names end in "for Raspberry Pi". They never have the **Latest** badge. A new Pi release is marked **Pre-release** until it has been tested. The release [Quartermaster 1.5.5 DIY for Raspberry Pi](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.5) has:
 
-- a ready SD card image for each HAT: `quartermaster-pi-1.5.4-waveshare-1.44inch-lcd-hat.img.xz` and `quartermaster-pi-1.5.4-waveshare-1.3inch-lcd-hat.img.xz`,
+- a ready SD card image for each HAT: `quartermaster-pi-1.5.5-waveshare-1.44inch-lcd-hat.img.xz` and `quartermaster-pi-1.5.5-waveshare-1.3inch-lcd-hat.img.xz`,
 - `quartermaster.rpi-imager-manifest`, a small file that opens Raspberry Pi Imager with both images in its list,
-- the Pi package `quartermaster-pi_1.5.4_all.deb` and its checksums, for a card you already use.
+- the Pi package `quartermaster-pi_1.5.5_all.deb` and its checksums, for a card you already use.
 
 ### Flash a ready image (easiest)
 
-Flash the image for your HAT with Raspberry Pi Imager. In Imager's list, choose "Quartermaster 1.5.4 for the Waveshare 1.44inch LCD HAT (128×128)" or "Quartermaster 1.5.4 for the Waveshare 1.3inch LCD HAT (240×240)". The [DIY guide](../diy.md#easiest-way-flash-a-ready-image) has every step.
+Flash the image for your HAT with Raspberry Pi Imager. In Imager's list, choose "Quartermaster 1.5.5 for the Waveshare 1.44inch LCD HAT (128×128)" or "Quartermaster 1.5.5 for the Waveshare 1.3inch LCD HAT (240×240)". The [DIY guide](../diy.md#easiest-way-flash-a-ready-image) has every step.
 
 - The Pi starts Quartermaster by itself. The first start takes a few minutes, and the Pi may restart once. You do not need to restart it yourself.
 - The image logs in as user `pi` with password `pi`, and SSH is on. From a computer on the same network, type `ssh pi@quartermaster.local`. A user set in Raspberry Pi Imager replaces this login.

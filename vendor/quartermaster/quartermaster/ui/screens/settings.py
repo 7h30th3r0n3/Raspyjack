@@ -36,8 +36,8 @@ class Settings(Screen, ListMixin):
                "adsb": "Auto listens when an RTL-SDR stick is plugged in. Aircraft go to WDGWars and Wardrift only.",
                "deep_scan": "A spare USB adapter listens for Flock probes, deauth floods, evil twins and every "
                             "network.",
-               "deep_scan_all": "With 2 or more USB adapters that can listen, every spare one does. One per band "
-                                "keeps scanning.",
+               "deep_scan_all": "With Deep scan On, All USB listens with capable USB radios. "
+                                "Auto keeps normal scans too.",
                "direct_scan": "USB adapters scan through the radio helper, not NetworkManager: fresher results.",
                "radio_tuning": "Power save off and full legal transmit power on USB adapters, put back after.",
                "drive_alerts": "Warns you about the devices you pick while you wardrive.",
@@ -55,7 +55,8 @@ class Settings(Screen, ListMixin):
                 self.items.extend(entries)
                 continue
             for key, label, choices, help_line in entries:
-                if key in ("lora", "gps_power", "top_port", "top_usb", "top_board", "top_board_status", "top_module") or \
+                if key in ("lora", "gps_power", "top_port", "top_usb", "top_board", "top_board_status", "top_module",
+                           "usb_warn_ma", "system_clock") or \
                         (key == "check_updates" and not updates):
                     continue
                 if key == "gps_source":
@@ -69,6 +70,9 @@ class Settings(Screen, ListMixin):
 
     @staticmethod
     def value(app, key):
+        if key == "system_clock":
+            from quartermaster.ui.screens.system_clock import clock_label
+            return clock_label(app)
         if key == "top_board_status":
             return "Open"
         if key == "top_board":
@@ -186,7 +190,10 @@ class Settings(Screen, ListMixin):
             return super().handle(key, app)
         if key.repeat:
             return True
-        if name == "top_board_status":
+        if name == "system_clock":
+            from quartermaster.ui.screens.system_clock import SystemClock
+            app.push(SystemClock())
+        elif name == "top_board_status":
             from quartermaster.ui.screens.topboard import TopBoardStatus
             app.push(TopBoardStatus())
         elif name == "hg_status":
@@ -199,7 +206,7 @@ class Settings(Screen, ListMixin):
             app.push(Categories())
         elif name == "drive_alert_types":
             from quartermaster.ui.recon_screens import AlertTypes
-            app.push(AlertTypes())
+            app.push(AlertTypes(app))
         elif name == "drive_watch":
             from quartermaster.ui.recon_screens import MyAlerts
             app.push(MyAlerts())

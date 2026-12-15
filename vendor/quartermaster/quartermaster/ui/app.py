@@ -24,6 +24,7 @@ from quartermaster.online.setup_server import SetupServer
 from quartermaster.online.stats import Stats, path_for
 from quartermaster.sdr import runner as stick_runner
 from quartermaster.system import config, faults, hardware, launcher, power, powerguard, selfupdate
+from quartermaster.system.clock_health import ClockHealth, gps_discrepancy
 from quartermaster.ui import fox_screen, icons, lora_screens, recon_screens, screens
 from quartermaster.ui.gfx import (ALARM_FILL, AMBER, FOOTER_H, GOLD, GREEN, H, LINE, MUTED, RED, STATUS_H, SURFACE,
                                   TEXT, W, Canvas, clock, dim, font, set_theme)
@@ -77,6 +78,7 @@ class HardwareWatch:
         self._gps_ports = gps_ports
         self._battery_reader = battery_reader
         self.adapters, self.bluetooth, self.gps_ports, self.stalled = [], [], [], []
+        self.gh0st_bt_blocks = {} if updates_check.on_gh0st() else None
         self.serial_ports = []
         self.sdr, self.decoder, self.sky_use = [], "", ""
         self.power = None
@@ -100,6 +102,8 @@ class HardwareWatch:
         try:
             self.adapters = hardware.wifi_adapters()
             self.bluetooth = hardware.bluetooth_adapters()
+            if self.gh0st_bt_blocks is not None:
+                self.gh0st_bt_blocks = hardware.bluetooth_blocks()
             self.gps_ports = (self._gps_ports or hardware.gps_candidates)()
             self.serial_ports = serial_ports()
             self.sdr, self.decoder = hardware.rtl_sdr_dongles(), adsb.find_decoder()
@@ -319,6 +323,7 @@ class App:
         self.hw = hw or HardwareWatch()
         self.hw.log_folder = self.logs_dir
         self.recording_alerts = RecordingAlerts()
+        self.clock_health = ClockHealth() if profile == "cardputer" else None
         self.hw.hub_power = lambda: bool(self.cfg.get("hub_power"))
         self.tester = tester
         self.stats = stats if stats is not None else Stats(path_for(accounts_path))
@@ -1442,6 +1447,9 @@ class App:
         label = "GPS %s" % (fix.get("satellites") or "OK") if fix.get("valid") else \
             ("NO GPS" if fix.get("source", "none") == "none" else "GPS --")
         parts.append(self.counted(c, None, label, GREEN if fix.get("valid") else AMBER))
+        # Reuse the displayed fix. No clock service calls or extra GPS reads while recording.
+        if self.clock_health and gps_discrepancy(fix, time.time()) is not None:
+            parts.append(self.counted(c, None, "TIME!", AMBER))
         status = self.upload_status()
         if status["uploading"] or (status["waiting"] and status["keys"]):
             parts.append(self.counted(c, "cloud", str(status["waiting"]), GOLD if status["uploading"] else MUTED))

@@ -51,6 +51,8 @@ SECTIONS = [
          "when one is plugged in."),
         ("country", "Country", COUNTRIES, "Where you are. Nodes use the Wi-Fi channels and LoRa the band allowed "
          "here."),
+        ("usb_warn_ma", "USB load warning", [(1000, "1,000 mA"), (1500, "1,500 mA")],
+         "Warn above this estimated USB load. Port capacity and Power guard protections stay the same."),
     ]),
     ("DEEP SCAN", [
         ("deep_scan", "Deep scan", [(False, "Off"), (True, "On")],
@@ -58,9 +60,8 @@ SECTIONS = [
          "6 GHz stays covered."),
         ("deep_scan_plan", "Listen pattern", [("balanced", "Balanced"), ("flock", "Flock first")],
          "Balanced also covers busy 5 GHz channels. Flock first stays on 1, 6 and 11."),
-        ("deep_scan_all", "All adapters listen", [("auto", "Auto"), (False, "Off")],
-         "With 2 or more USB adapters that can listen, every spare one listens on its own channels. One adapter "
-         "per band keeps normal scans."),
+        ("deep_scan_all", "All adapters listen", [("auto", "Auto"), (False, "Off"), ("usb", "All USB")],
+         "With Deep scan On, All USB listens with capable USB radios. Auto keeps a normal scanner for each band."),
         ("deep_scan_adapter", "Monitor adapter", [("auto", "Auto")],
          "Auto picks a spare adapter and never the only 6 GHz one."),
         ("direct_scan", "Direct scans", [(False, "Off"), (True, "On")],
@@ -103,6 +104,8 @@ SECTIONS = [
     ]),
     ("UPLOADS", [
         ("home_wifi", "Home Wi-Fi", None, "Joins a network with the built-in Wi-Fi so logs can upload."),
+        ("system_clock", "System clock", None,
+         "Check the device date against GPS and enable network time for secure uploads."),
         ("auto_upload", "Send logs", [(True, "Automatic"), (False, "Only when asked")],
          "Automatic sends finished logs whenever the Cardputer is online."),
     ]),
@@ -114,7 +117,7 @@ SECTIONS = [
         ("drive_alert_tones", "Alert tones", ON_OFF, "Off shows alerts on screen without a sound."),
         ("drive_alert_volume", "Tone volume", [("high", "Loud"), ("kinda", "Kinda loud"), ("medium", "Medium"),
                                                ("low", "Quiet"), ("off", "Silent")],
-         "Wardrive alerts and Recon. Kinda loud is 70 %, Medium 45 %, Quiet 20 % of Loud."),
+         "Sets alert volume for previews, wardriving and Recon. Speaker volume also matters."),
         ("alert_place", "Alert position", [("bottom", "Bottom"), ("top", "Top")],
          "Where alert banners show, in wardrive alerts and in Recon. Del hides one, Q is quiet for 10 min."),
         ("drive_alert_min", "Alert from", [("medium", "Medium evidence"), ("high", "Strong only"),

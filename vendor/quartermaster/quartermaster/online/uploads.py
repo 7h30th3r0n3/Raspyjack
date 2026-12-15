@@ -39,6 +39,9 @@ DONE, DUPLICATE, REJECTED, AUTH, RETRY, NOTHING = "done", "duplicate", "rejected
 SETTLED = (DONE, DUPLICATE, REJECTED, NOTHING)
 BACKOFF = (60, 120, 300, 600, 900)
 IDLE_CHECK = 60
+CERTIFICATE_DATE = ("Certificate date check failed. Check device date/time and internet time sync. "
+                    "If correct, the site may need to renew its certificate.")
+_DATE_ERRORS = (CERTIFICATE_DATE, "The clock is not set yet. Will try again")
 _LOG_NAME = re.compile("|".join(fnmatch.translate(pattern) for pattern in (wigle.LOG_GLOB, adsb.FILE_GLOB,
                                                                                 mesh.FILE_GLOB)))
 
@@ -146,9 +149,11 @@ def _guarded(call):
     try:
         return call()
     except ssl.SSLCertVerificationError as exc:
-        text = str(exc)
-        if "not yet valid" in text or "expired" in text:
-            return Outcome(RETRY, "The clock is not set yet. Will try again")
+        text = str(exc).lower()
+        if getattr(exc, "verify_code", None) in (9, 10) or "not yet valid" in text or "expired" in text:
+            # A wrong local date and an expired server certificate both fail this check. Do not diagnose the
+            # clock from a TLS error alone, and never bypass certificate verification to send the log or key.
+            return Outcome(RETRY, CERTIFICATE_DATE)
         return Outcome(RETRY, "Secure connection failed. Will try again")
     except socket.gaierror:
         return Outcome(RETRY, "No internet connection")
@@ -674,7 +679,8 @@ class Uploader:
         files = [path.name for path in self.logs()]
         services = {}
         for service in SERVICES:
-            states = [self.ledger.state(name, service) for name in files if service in sites(name)]
+            entries = [self.ledger.entry(name, service) for name in files if service in sites(name)]
+            states = [entry.get("state", "") for entry in entries]
             ready = keys.configured(accounts, service)
             state, detail, when = self.last.get(service, ("", "", None))
             services[service] = {
@@ -682,6 +688,8 @@ class Uploader:
                 "sent": sum(1 for s in states if s in (DONE, DUPLICATE)),
                 "refused": sum(1 for s in states if s == REJECTED),
                 "waiting": sum(1 for s in states if s not in SETTLED) if ready else 0,
+                "clock_check": ready and any(entry.get("state") == RETRY and entry.get("detail") in _DATE_ERRORS
+                                              for entry in entries),
                 "last_state": state, "last": detail, "last_time": when}
         waiting = sum(s["waiting"] for s in services.values())
         return {"files": len(files), "services": services, "waiting": waiting, "current": self.current,

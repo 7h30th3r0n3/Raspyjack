@@ -1,5 +1,8 @@
 """Deep scan: spare USB adapters listen in monitor mode while a wardrive or Recon runs.
 
+All USB is an optional mode that uses every eligible USB radio up to the measured CPU limit, including the only
+tri-band radio. It shares the listening channels between them and keeps the internal and connected radios managed.
+
 Which adapter listens is decided so that no band loses its managed scans: every band of the listening adapter must
 still be swept by another adapter, and 6 GHz by another 6 GHz adapter. The built-in radio, an adapter on a network
 and the only 6 GHz adapter always keep scanning normally.
@@ -136,29 +139,34 @@ def keeps_six(adapters, roles):
     return any("6" in a.get("bands", ()) and roles.get(a["interface"]) == "managed" for a in adapters)
 
 
-def _can_listen(adapter, state):
-    return bool(adapter.get("external") and adapter.get("monitor") and adapter.get("driver") in DRIVERS and
+def _can_listen(adapter, state, any_driver=False):
+    return bool(adapter.get("external") and adapter.get("monitor") and
+                (any_driver or adapter.get("driver") in DRIVERS) and
                 state.get("monitor") is not False)
 
 
 def all_listen(cfg, adapters, helper=None):
-    """Whether All adapters listen applies: Deep scan on, the setting on Auto, the monitor adapter on Auto and at
-    least two USB adapters that can listen."""
-    if not cfg.get("deep_scan") or cfg.get("deep_scan_all", "auto") != "auto":
+    """Whether automatic balancing applies. All USB stays ready with zero radios so hotplug can start listening.
+    The older Auto policy needs at least two eligible USB radios."""
+    if not cfg.get("deep_scan") or cfg.get("deep_scan_all", "auto") not in ("auto", "usb"):
         return False
     if cfg.get("deep_scan_adapter", "auto") not in (None, "", "auto"):
         return False
+    # Stay ready even with no USB radios at startup, so the first hotplug can join.
+    if cfg.get("deep_scan_all") == "usb":
+        return True
     live = {a.get("interface"): a for a in helper or ()}
     return sum(1 for a in adapters if _can_listen(a, live.get(a["interface"], {}))) >= 2
 
 
-def assign_all(adapters, helper=None, cap=LISTEN_CAP, held=(), listening=(), stay=()):
+def assign_all(adapters, helper=None, cap=LISTEN_CAP, held=(), listening=(), stay=(), usb=False):
     """Roles with All adapters listen: the fewest USB adapters that keep every band any adapter has in managed
     sweeps (6 GHz by a 6 GHz radio), and up to `cap` of the others listening. The built-in radio, an adapter on a
     network, one without monitor mode and the adapters in `held` or `stay` stay managed. The adapters in `held` are
     paused and sweep nothing, so their bands must be kept by others; those in `stay` sweep as usual. Adapters already
     in `listening` keep listening rather than trade places with an equal one.
 
+    With usb=True, kernel monitor capability is sufficient and no managed keeper is reserved.
     {"monitor": first listener or None, "monitors": [...], "roles", "reasons", "unavailable"}."""
     live = {a.get("interface"): a for a in helper or ()}
     listening = set(listening)
@@ -168,7 +176,7 @@ def assign_all(adapters, helper=None, cap=LISTEN_CAP, held=(), listening=(), sta
         name, state = a["interface"], live.get(a["interface"], {})
         if not a.get("external"):
             reasons[name] = REASONS["builtin"]
-        elif not _can_listen(a, state):
+        elif not _can_listen(a, state, any_driver=usb):
             reasons[name] = REASONS["no_monitor"]
         elif state.get("connected") or state.get("default_route"):
             reasons[name] = REASONS["connected"]
@@ -184,7 +192,7 @@ def assign_all(adapters, helper=None, cap=LISTEN_CAP, held=(), listening=(), sta
         if a not in candidates and a["interface"] not in held:
             have.update(a.get("bands") or ())
     pool = list(candidates)
-    while need - have and pool:
+    while not usb and need - have and pool:
         missing = need - have
         best = sorted(pool, key=lambda a: (-len(missing & set(a.get("bands") or ())), a["interface"] in listening,
                                            "6" not in (a.get("bands") or ()), not _is_alfa(a),
@@ -223,7 +231,7 @@ def listen_cap(stats, listeners):
 
 def freq_of(band, channel):
     if band == "6":
-        return 5950 + 5 * channel
+        return 5935 if channel == 2 else 5950 + 5 * channel
     return (2484 if channel == 14 else 2407 + 5 * channel) if band == "2.4" else 5000 + 5 * channel
 
 
@@ -232,7 +240,7 @@ def band_channel(freq):
     if freq < 3000:
         return "2.4", (14 if freq == 2484 else (freq - 2407) // 5)
     if freq > 5925:
-        return "6", (freq - 5950) // 5
+        return "6", (2 if freq == 5935 else (freq - 5950) // 5)
     return "5", (freq - 5000) // 5
 
 
@@ -374,6 +382,46 @@ class SplitPlan(HopPlan):
         return out
 
 
+class FullBandPlan(HopPlan):
+    """Share every enabled Wi-Fi frequency across USB listeners, with bounded plans and fair overflow.
+
+    Frequencies come from the helper's kernel report. A missing report schedules nothing. Each round gives
+    previously omitted frequencies priority, so one radio's 64-step limit never permanently removes a channel.
+    Scarce frequencies go first when ages match, leaving flexible radios available for the remaining work.
+    """
+
+    def __init__(self, country="US", radios=()):
+        super().__init__(country, "balanced")
+        self.radios = [(vif, tuple(bands or ()), set(allowed or ())) for vif, bands, allowed in radios]
+        self.visited = {}
+        self.round = 0
+
+    def build_all(self):
+        out = {vif: [] for vif, _, _ in self.radios}
+        load = dict.fromkeys(out, 0)
+        able = {}
+        for vif, bands, allowed in self.radios:
+            for freq in allowed:
+                if not (2412 <= freq <= 2484 or 4900 <= freq < 5925 or 5925 <= freq <= 7125):
+                    continue
+                if band_channel(freq)[0] in bands:
+                    able.setdefault(freq, []).append(vif)
+        self.visited = {freq: age for freq, age in self.visited.items() if freq in able}
+        # Rotate equal-capability assignments so both antennas hear each channel on successive rounds.
+        order = {vif: (i - self.round) % len(self.radios) for i, (vif, _, _) in enumerate(self.radios)}
+        for freq in sorted(able, key=lambda f: (self.visited.get(f, -1), len(able[f]), f)):
+            choices = [vif for vif in able[freq] if len(out[vif]) < MAX_STEPS]
+            if not choices:
+                continue
+            vif = min(choices, key=lambda v: (load[v], order[v]))
+            dwell = max(LOOK6, self.min_dwell)
+            out[vif].append((freq, dwell))
+            load[vif] += dwell + SWITCH_MS
+            self.visited[freq] = self.round
+        self.round += 1
+        return out
+
+
 def wanted(cfg):
     return helper_client.wanted(cfg)
 
@@ -410,6 +458,7 @@ class DeepScan:
         self.listeners = {}
         self.steps = {}
         self.all_mode = False
+        self.usb_mode = cfg.get("deep_scan_all") == "usb" and cfg.get("deep_scan_adapter", "auto") in (None, "", "auto")
         self.cap = START_CAP
         self.ceiling = LISTEN_CAP
         self._calm, self._calm_need = 0, CALM
@@ -476,11 +525,11 @@ class DeepScan:
         self._last_adapters = list(adapters)
         self.all_mode = all_listen(self.cfg, adapters, helper)
         if self.all_mode:
-            self.roles = assign_all(adapters, helper, self.cap)
+            self.roles = assign_all(adapters, helper, self.cap, usb=self.usb_mode)
         else:
             self.roles = assign(adapters, nodes, helper, self.cfg.get("deep_scan_adapter", "auto"))
             self.roles["monitors"] = [self.roles["monitor"]] if self.roles["monitor"] is not None else []
-        if not self.roles["monitors"] or not keeps_six(adapters, self.roles["roles"]):
+        if not self.roles["monitors"] or (not self.usb_mode and not keeps_six(adapters, self.roles["roles"])):
             self.roles.update(monitor=None, monitors=[])
             return list(adapters)
         return [a for a in adapters if not any(a is m for m in self.roles["monitors"])]
@@ -560,21 +609,28 @@ class DeepScan:
         if not self.listeners:
             self.plan = None
             return
-        if len(self.listeners) == 1:
+        if self.usb_mode:
+            radios = [(vif, e["adapter"].get("bands") or (), e["freqs"]) for vif, e in self.listeners.items()]
+            plan = FullBandPlan(country, radios)
+            if isinstance(old, FullBandPlan):
+                plan.visited, plan.round = dict(old.visited), old.round
+        elif len(self.listeners) == 1:
             plan = HopPlan(country, mode, self.listeners[self.vif]["freqs"])
         else:
             radios = [(vif, e["adapter"].get("bands") or (), e["freqs"]) for vif, e in self.listeners.items()]
-            plan = SplitPlan(country, mode, radios, self._six_kept())
+            plan = SplitPlan(country, mode, radios, self.usb_mode or self._six_kept())
         if old is not None:
             plan.rates2, plan.rates5, plan.rates6 = old.rates2, old.rates5, old.rates6
-            plan.min_dwell, plan.quiet_next, plan.mode = old.min_dwell, old.quiet_next, old.mode
+            plan.min_dwell, plan.quiet_next = old.min_dwell, old.quiet_next
+            if not self.usb_mode:
+                plan.mode = old.mode
         self.plan = plan
 
     def _send_plan(self):
         """Each monitor's steps to the helper. Returns the monitors whose plan was refused."""
         if self.plan is None:
             return []
-        if isinstance(self.plan, SplitPlan):
+        if isinstance(self.plan, (SplitPlan, FullBandPlan)):
             plans = self.plan.build_all()
         else:
             plans = {self.vif: self.plan.build()}
@@ -582,6 +638,9 @@ class DeepScan:
         for vif, built in plans.items():
             steps = [[freq, 20, dwell] for freq, dwell in built][:MAX_STEPS]
             if not steps:
+                if isinstance(self.plan, FullBandPlan):
+                    self.error = "No enabled listening channels. Scanning normally."
+                    failed.append(vif)
                 continue
             try:
                 reply = self.client.request("hop_plan", vif=vif, plan=steps)
@@ -770,6 +829,9 @@ class DeepScan:
                     self.client.request("capture", vif=vif, mgmt_only=True)
             elif self.level == 2:
                 self._forward.put_nowait(b"S")
+            elif self.level >= 3 and isinstance(self.plan, FullBandPlan):
+                self.cap = 0
+                self.release("Busy CPU: full-channel monitor stopped. Scanning normally.")
             elif self.level == 3 and self.plan is not None:
                 self.plan.mode = "flock"
                 self._send_plan()
@@ -890,11 +952,11 @@ class DeepScan:
         new = {a["interface"] for a in adapters} - known
         if not new:
             return
-        self._asked |= new
         try:
             found = self.client.request("adapters")["adapters"]
         except (helper_client.HelperError, OSError, KeyError, TypeError):
             return
+        self._asked |= new
         fresh = {h.get("interface") for h in found}
         self.helper_adapters = [h for h in self.helper_adapters if h.get("interface") not in fresh] + list(found)
 
@@ -903,7 +965,7 @@ class DeepScan:
         pool = managed + [e["adapter"] for e in self.listeners.values()]
         self._learn(pool)
         roles = assign_all(pool, self.helper_adapters, self.cap, held | self.paused, set(listening),
-                           set(self.refused))
+                           set(self.refused), usb=self.usb_mode)
         want = {a["interface"] for a in roles["monitors"]}
         handed = False
         for original, vif in listening.items():

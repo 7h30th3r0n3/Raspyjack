@@ -16,6 +16,16 @@ from quartermaster.ui.screens.base import TOP, Screen, fmt_rssi, plural
 SECURITY_COLOR = {"OPEN": RED, "WEP": RED, "WPA": AMBER, "OWE": CYAN}
 
 
+def quiet_usb_estimate(app, load):
+    """Only the Cardputer's estimated load advisory can wait. Leave Power guard and hub warnings alone."""
+    if not load or not load.get("over") or getattr(app, "square", None):
+        return False
+    ma = load.get("ma")
+    threshold = getattr(app, "cfg", {}).get("usb_warn_ma")
+    return (threshold == 1500 and getattr(app.display, "profile", "cardputer") == "cardputer"
+            and type(ma) is int and 1000 < ma <= threshold)
+
+
 def gps_text(fix):
     if fix.get("valid"):
         text = "%.5f, %.5f" % (fix["latitude"], fix["longitude"])
@@ -147,7 +157,8 @@ class Wardrive(Screen):
         guard, notice = drive.guard, (s.get("power") or {}).get("notice")
         if notice and guard is not None and guard.said != notice["id"]:
             guard.said = notice["id"]
-            app.toast(notice["text"], AMBER, 6)
+            if notice.get("kind") != "over" or not quiet_usb_estimate(app, s["power"].get("load")):
+                app.toast(notice["text"], AMBER, 6)
         if watch and watch["speaker"] is False and not drive.watch.speaker_said and time.monotonic() >= app.toast_until:
             drive.watch.speaker_said = True
             app.toast("No speaker found: alerts show on screen only", AMBER, 5)
