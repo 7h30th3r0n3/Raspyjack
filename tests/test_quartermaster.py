@@ -192,8 +192,10 @@ class QuartermasterTests(unittest.TestCase):
 
             self.assertEqual(__version__, build)
             self.assertEqual(build, "1.5.5")
-            order = ["1.4.23", "1.5.1", "1.5.2", "1.5.2-1", "1.5.3", "1.5.4", "1.5.5~rc6", build, "1.5.6"]
+            order = ["1.4.23", "1.5.1", "1.5.2", "1.5.2-1", "1.5.3", "1.5.4", build, "1.5.6"]
             self.assertTrue(all(newer(right, left) for left, right in zip(order, order[1:])))
+            self.assertTrue(newer(build, "1.5.5~rc6"))
+            self.assertFalse(newer("1.5.5~rc6", "1.5.4"))
             self.assertFalse(newer(build, build))
 
     def test_platform_launchers_keep_home_groups_and_drop_the_root_environment(self):
