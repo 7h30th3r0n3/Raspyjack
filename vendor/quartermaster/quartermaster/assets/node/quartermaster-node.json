@@ -3,8 +3,8 @@
     "esp32c3": {
       "app": {
         "offset": 131072,
-        "sha256": "99b2dde60c91b9ae6fbf5b61131c5fa71e6c307bec66fa949add37a8ef41c635",
-        "size": 768576,
+        "sha256": "d03f00f95ff8bb49dc78ab767431ba243c33e1c07208ec0eedf09fcdbe70e0b6",
+        "size": 769632,
         "slice": "merged"
       },
       "bootloader_offset": 0,
@@ -12,10 +12,10 @@
       "flash_mode": "dio",
       "flash_size": "4MB",
       "merged": {
-        "file": "quartermaster-node-1.3.0-esp32c3.bin",
+        "file": "quartermaster-node-1.3.1-esp32c3.bin",
         "offset": 0,
-        "sha256": "a33e8a5d54f2c2ebaabdfeb6c3ed99c773656f33e58a9b8d2fd8f3d2e455a495",
-        "size": 899648
+        "sha256": "d65a843b6060b191b6c29296b5b81597e83266b1a3b881272823a49413c96e3e",
+        "size": 900704
       },
       "partition_offsets": {
         "nvs": 36864,
@@ -29,8 +29,8 @@
     "esp32c5": {
       "app": {
         "offset": 131072,
-        "sha256": "400c579bc165c2af5b6e744f8163cdc3090ba17c34c89fa6462005e6ebfbaad1",
-        "size": 1019232,
+        "sha256": "cbf69e8d0f2847519086a46cbb2f72918f5c0f46fa70b93e4a3769db6cd2b078",
+        "size": 1020272,
         "slice": "merged"
       },
       "bootloader_offset": 8192,
@@ -38,10 +38,10 @@
       "flash_mode": "dio",
       "flash_size": "4MB",
       "merged": {
-        "file": "quartermaster-node-1.3.0-esp32c5.bin",
+        "file": "quartermaster-node-1.3.1-esp32c5.bin",
         "offset": 0,
-        "sha256": "ec0cf6dbc17df848f54007b0fcb0789656951cbbb562b0b705a3a3c037725127",
-        "size": 1150304
+        "sha256": "ff0c67b25d4a9ed5237774785a2b2059b5738e4d1e5c0cb10341d3cd66275ca5",
+        "size": 1151344
       },
       "partition_offsets": {
         "nvs": 36864,
@@ -55,8 +55,8 @@
     "esp32c6": {
       "app": {
         "offset": 131072,
-        "sha256": "4d48093c54fa757e95099d0de66896042d49111bba7e33bae377bca74e948ed9",
-        "size": 966064,
+        "sha256": "30c52036b9034fb951680138a9fa80727f924bf82081b59c14fcbd04a8220429",
+        "size": 967120,
         "slice": "merged"
       },
       "bootloader_offset": 0,
@@ -64,10 +64,10 @@
       "flash_mode": "dio",
       "flash_size": "4MB",
       "merged": {
-        "file": "quartermaster-node-1.3.0-esp32c6.bin",
+        "file": "quartermaster-node-1.3.1-esp32c6.bin",
         "offset": 0,
-        "sha256": "b285b69b30fafd7bab68496b0afa249a68b7e7c363aa19953f90a0ba469666a8",
-        "size": 1097136
+        "sha256": "df54060129be2ddb7b8c58fd735949e36972144986ef09ee71c5706575b1aeca",
+        "size": 1098192
       },
       "partition_offsets": {
         "nvs": 36864,
@@ -81,8 +81,8 @@
     "esp32s3": {
       "app": {
         "offset": 131072,
-        "sha256": "c28bfd6e58c4d651a20f1b3ca73d91562beee9f6d19ec62faa42cee03aac7b99",
-        "size": 729568,
+        "sha256": "c8bcf0094448180d8a66f93e59bb895ef814c4e3500a0aab5d135e0f6f13bcf4",
+        "size": 730464,
         "slice": "merged"
       },
       "bootloader_offset": 0,
@@ -90,10 +90,10 @@
       "flash_mode": "dio",
       "flash_size": "4MB",
       "merged": {
-        "file": "quartermaster-node-1.3.0-esp32s3.bin",
+        "file": "quartermaster-node-1.3.1-esp32s3.bin",
         "offset": 0,
-        "sha256": "8fd5e793486ae1ee2064780e8ec0a9f73bd4bf4fd7018670c36ae24e891b8659",
-        "size": 860640
+        "sha256": "278594b0dc8f62be58728e22c98c0e30dc741f518f3f4dc3df60274c56b24e5f",
+        "size": 861536
       },
       "partition_offsets": {
         "nvs": 36864,
@@ -105,5 +105,5 @@
       "partition_table_offset": 32768
     }
   },
-  "version": "1.3.0"
+  "version": "1.3.1"
 }

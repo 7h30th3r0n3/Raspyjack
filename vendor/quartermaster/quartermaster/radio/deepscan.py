@@ -480,9 +480,11 @@ class DeepScan:
         self.sinks = {}
         self.helper_adapters = []
         self._asked = set()
+        self._adapter_ids = {}
         self.node_bands = set()
         self._plan_at, self._cycle = 0.0, 3.0
         self._inbox = self._outbox = self._worker = None
+        self._feeder = None
         self._forward = queue.Queue(maxsize=FORWARD_QUEUE)
         self.forward_dropped = 0
         self._stop = threading.Event()
@@ -492,6 +494,10 @@ class DeepScan:
         self._cpu_at = None
         self._helper_pid = None
         self._last_adapters = []
+        self.coverage = []
+        self._metrics_at = None
+        self._coverage_at = None
+        self._metrics_supported = True
 
     @property
     def vif(self):
@@ -521,6 +527,7 @@ class DeepScan:
             self.error = str(exc)[:80]
             return list(adapters)
         self.helper_adapters = helper
+        self._adapter_ids = {a["interface"]: self._adapter_id(a) for a in adapters}
         self.node_bands = _node_bands(nodes)
         self._last_adapters = list(adapters)
         self.all_mode = all_listen(self.cfg, adapters, helper)
@@ -583,10 +590,9 @@ class DeepScan:
                 return False
             if len(self.listeners) < len(monitors):
                 self._replan()
-        self._threads = [threading.Thread(target=self._dispatch, daemon=True, name="deepscan"),
-                         threading.Thread(target=self._pump, daemon=True, name="deepscan-feed")]
-        for thread in self._threads:
-            thread.start()
+        dispatch = threading.Thread(target=self._dispatch, daemon=True, name="deepscan")
+        self._threads.append(dispatch)
+        dispatch.start()
         self._total_cpu(0.0)
         return True
 
@@ -668,17 +674,22 @@ class DeepScan:
             return
         if self._process is not None:
             self._inbox, self._outbox, self._worker = self._process(self.vif, self.cfg.get("rssi_step", 4))
-            return
-        from quartermaster.radio import monitor
-        import multiprocessing
-        context = multiprocessing.get_context("spawn")
-        reader, self._inbox = context.Pipe(duplex=False)
-        self._outbox, writer = context.Pipe(duplex=False)
-        self._worker = context.Process(target=monitor.run, args=(reader, writer, self.vif, self.cfg.get("rssi_step", 4)),
-                                       daemon=True, name="deepscan-worker")
-        self._worker.start()
-        reader.close()
-        writer.close()
+        else:
+            from quartermaster.radio import monitor
+            import multiprocessing
+            context = multiprocessing.get_context("spawn")
+            reader, self._inbox = context.Pipe(duplex=False)
+            self._outbox, writer = context.Pipe(duplex=False)
+            self._worker = context.Process(target=monitor.run, args=(reader, writer, self.vif, self.cfg.get("rssi_step", 4)),
+                                           daemon=True, name="deepscan-worker")
+            self._worker.start()
+            reader.close()
+            writer.close()
+        # The feeder owns every write, including shutdown. Start it even if capture later fails, so a worker
+        # created during an unsuccessful start can still exit normally.
+        feeder = self._feeder = threading.Thread(target=self._pump, daemon=True, name="deepscan-feed")
+        self._threads.append(feeder)
+        feeder.start()
 
     def _receive(self, body):
         try:
@@ -687,16 +698,28 @@ class DeepScan:
             self.forward_dropped += 1
 
     def _pump(self):
-        while not self._stop.is_set():
-            try:
-                body = self._forward.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            try:
-                self._inbox.send_bytes(body)
-            except (OSError, ValueError):
-                return
-            self._cpu["pump"] = time.thread_time()
+        try:
+            while True:
+                body = b""
+                if not self._stop.is_set():
+                    try:
+                        body = self._forward.get(timeout=0.5)
+                    except queue.Empty:
+                        continue
+                    if self._stop.is_set():
+                        body = b""
+                try:
+                    self._inbox.send_bytes(body)
+                except (OSError, ValueError):
+                    return
+                if not body:
+                    return
+                self._cpu["pump"] = time.thread_time()
+        finally:
+            # Closing a Connection from another thread can invalidate its handle between partial writes.
+            # The writer owns closure too, including when terminating the child releases a blocked send.
+            if hasattr(self._inbox, "close"):
+                self._inbox.close()
 
     def _dispatch(self):
         while not self._stop.is_set():
@@ -785,6 +808,7 @@ class DeepScan:
         return isinstance(closed, threading.Event) and closed.is_set()
 
     def _upkeep(self):
+        self._measure()
         if self.listeners and self._helper_gone():
             self.release("The radio helper stopped. Scanning normally.")
             return
@@ -799,6 +823,31 @@ class DeepScan:
                         self._drop(vif, self.error)
             finally:
                 self._lock.release()
+
+    def _measure(self):
+        """Low-rate counters from the helper, including quiet channels and failed tunes. Older helpers may omit it."""
+        if not self._metrics_supported or self.client is None or not self.listeners:
+            return
+        now = self.clock()
+        if self._metrics_at is not None and now - self._metrics_at < 10.0:
+            return
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            self._metrics_at = now
+            try:
+                found = self.client.request("monitor_status", timeout=1.0)
+            except helper_client.HelperError as exc:
+                # A busy helper can miss one deadline and recover. Only an explicit protocol refusal means
+                # this command is unavailable for the rest of the connection.
+                if str(exc) == "unknown command":
+                    self._metrics_supported = False
+                return
+            if isinstance(found, dict) and isinstance(found.get("monitors"), list):
+                self.coverage = found["monitors"][:LISTEN_CAP]
+                self._coverage_at = now
+        finally:
+            self._lock.release()
 
     def _degrade(self, found, released=False):
         gap = found.get("switch_gap_ms")
@@ -944,12 +993,29 @@ class DeepScan:
         self.tune([a for a in managed if a["interface"] not in self.tuning])
         return self.scanners(managed)
 
+    @staticmethod
+    def _adapter_id(adapter):
+        return (adapter.get("phy") or adapter.get("mac"), adapter.get("usb_id"), adapter.get("driver"))
+
     def _learn(self, adapters):
-        """What the helper knows of adapters seen for the first time in this drive: their allowed channels and
-        whether they are on a network. What it said of the others is kept, as a listening adapter has no managed
-        interface to list."""
+        """Refresh capabilities after unplugging or replacing a radio, even when Linux reuses its name.
+
+        Listening radios remain in `adapters` under their original names. A radio intentionally moving back to
+        managed mode may briefly be absent; retain its report until that transition ends."""
+        seen = {a["interface"]: self._adapter_id(a) for a in adapters}
+        changed = {name for name, identity in seen.items() if self._adapter_ids.get(name) != identity}
+        gone = set(self._adapter_ids) - set(seen) - set(self._moved)
+        stale = changed | gone
+        if stale:
+            self.helper_adapters = [h for h in self.helper_adapters if h.get("interface") not in stale]
+            self._asked.difference_update(stale)
+            for name in stale:
+                self._adapter_ids.pop(name, None)
+                self.joining.pop(name, None)
+                self.refused.pop(name, None)
+        self._adapter_ids.update(seen)
         known = {h.get("interface") for h in self.helper_adapters} | self._asked
-        new = {a["interface"] for a in adapters} - known
+        new = set(seen) - known
         if not new:
             return
         try:
@@ -995,7 +1061,8 @@ class DeepScan:
 
     def _join_due(self, name):
         with self._lock:
-            if name in self.joining and not self._stop.is_set():
+            pending = self.joining.get(name)
+            if pending is not None and self.clock() - pending[1] >= STAGGER and not self._stop.is_set():
                 self._join(name)
 
     def _join(self, name):
@@ -1015,10 +1082,9 @@ class DeepScan:
                 raise helper_client.HelperError(self.error)
             if self._worker is None:
                 self._start_worker()
-                self._threads = [threading.Thread(target=self._dispatch, daemon=True, name="deepscan"),
-                                 threading.Thread(target=self._pump, daemon=True, name="deepscan-feed")]
-                for thread in self._threads:
-                    thread.start()
+                dispatch = threading.Thread(target=self._dispatch, daemon=True, name="deepscan")
+                self._threads.append(dispatch)
+                dispatch.start()
             self.client.frames = self._receive
             self._capture(vif)
         except (helper_client.HelperError, OSError) as exc:
@@ -1109,22 +1175,21 @@ class DeepScan:
             except (helper_client.HelperError, AttributeError):
                 pass
         self.tuned = []
-        if self._inbox is not None:
-            try:
-                self._inbox.send_bytes(b"")
-            except (OSError, ValueError):
-                pass
+        # Never send from this thread: both pipes may be full once dispatch stops draining the child's output.
+        # The feeder attempts the sentinel; if it cannot, the bounded join still reaches terminate below.
         if self._worker is not None and hasattr(self._worker, "join"):
             self._worker.join(timeout=3)
             if self._worker.is_alive():
                 self._worker.terminate()
                 self._worker.join(timeout=1)
-        for end in (self._inbox, self._outbox):
-            if end is not None and hasattr(end, "close"):
-                end.close()
         for thread in self._threads:
             if thread is not threading.current_thread():
                 thread.join(timeout=3)
+        # A feeder that has not returned yet still owns its connection and will close it in its finally block.
+        # Only a connection created without a feeder may be closed here.
+        for end in (self._inbox if self._feeder is None else None, self._outbox):
+            if end is not None and hasattr(end, "close"):
+                end.close()
         if self.client is not None:
             self.client.close()
             self.client = None
@@ -1140,4 +1205,5 @@ class DeepScan:
                 "tuning": dict(self.tuning), "plan": self.cfg.get("deep_scan_plan", "balanced"),
                 "level": self.level, "all": self.all_mode, "listeners": listeners, "cap": self.cap,
                 "paused": sorted(self.paused), "joining": sorted(self.joining), "dropped": self.dropped,
-                "joined": self.joined}
+                "joined": self.joined, "queue_dropped": self.forward_dropped, "coverage": list(self.coverage),
+                "coverage_age": max(0.0, self.clock() - self._coverage_at) if self._coverage_at is not None else None}

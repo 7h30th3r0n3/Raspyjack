@@ -18,6 +18,7 @@ from quartermaster import __version__
 from quartermaster.alerts import tones
 from quartermaster.logbook import wigle
 from quartermaster.online import accounts as keys, uploads
+from quartermaster.system import diagnostics
 
 PORT = 8642
 MAX_BODY = 32 * 1024
@@ -25,6 +26,7 @@ MAX_SOUND_BODY = 2 * 1024 * 1024     # the phone sends 6 seconds at 22050 Hz, ab
 MAX_WRONG_PINS = 5
 MAX_CONNECTIONS = 16
 LOG_NAME = re.compile(r"quartermaster_[0-9]{8}-[0-9]{6}(-[0-9]+)?\.(wigle|summary)\.csv")
+PERFORMANCE_NAME = re.compile(r"quartermaster_[0-9]{8}-[0-9]{6}(-[0-9]+)?\.performance\.json")
 HINTS = {
     "wigle": "On wigle.net open Account, then Show My Token. Paste the API Name and API Token, "
              "or only the Encoded for use line.",
@@ -311,12 +313,19 @@ class SetupServer:
             sent = ", ".join(keys.SERVICE_NAMES[s] for s, m in marks.items() if m == "done") or "not sent yet"
             summary = path.name.replace(".wigle.csv", ".summary.csv")
             extra = " · <a href=\"/log/%s\">summary</a>" % summary if (self.logs_dir / summary).exists() else ""
+            report = path.name.replace(".wigle.csv", ".performance.json")
+            if (self.logs_dir / report).is_file():
+                extra += " · <a href=\"/log/%s\">performance</a>" % report
             rows.append("<tr><td><a href=\"/log/%s\">%s</a>%s</td><td>%d KB</td><td>%s</td></tr>"
                         % (path.name, path.name[14:29], extra, max(1, path.stat().st_size // 1024),
                            _escape(sent)))
         parts.append("<section><h2>Logs</h2><p class=\"hint\">Tap a log to download it. Times are UTC.</p>"
                      "<table>%s</table><form method=\"post\" action=\"/upload\">%s<button>Upload now</button>"
                      "</form></section>" % ("".join(rows) or "<tr><td>No wardrives saved yet</td></tr>", hidden))
+        if (self.logs_dir / diagnostics.FILE).is_file():
+            parts.append("<section><h2>Diagnostics</h2><p class=\"hint\">The report you exported in Settings. "
+                         "Contains counts and hardware information, without keys, network names or locations.</p>"
+                         "<a href=\"/log/%s\">Download diagnostics</a></section>" % diagnostics.FILE)
         if self.sounds_dir is not None:
             parts.append(self.sounds_section(hidden))
         for service in keys.SERVICES:
@@ -485,9 +494,11 @@ def _handler(setup):
             if path.path.startswith("/log/"):
                 name = path.path[5:]
                 target = setup.logs_dir / name
-                if LOG_NAME.fullmatch(name) and target.is_file():
+                allowed = LOG_NAME.fullmatch(name) or PERFORMANCE_NAME.fullmatch(name) or name == diagnostics.FILE
+                if allowed and not target.is_symlink() and target.is_file():
                     with open(target, "rb") as data:
-                        return self.reply(200, data, "text/csv; charset=utf-8",
+                        content_type = "application/json" if name.endswith(".json") else "text/csv; charset=utf-8"
+                        return self.reply(200, data, content_type,
                                           {"Content-Disposition": "attachment; filename=\"%s\"" % name},
                                           length=os.fstat(data.fileno()).st_size)
             self.reply(404, _page("Not found", "<div class=\"banner bad\">Nothing here.</div>"))

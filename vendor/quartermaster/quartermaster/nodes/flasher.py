@@ -15,6 +15,7 @@ from collections import namedtuple
 
 ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 MANIFEST = os.path.join(ASSETS, "node", "quartermaster-node.json")
+SCOUT_MANIFEST = os.path.join(ASSETS, "node", "scout", "quartermaster-node.json")
 
 FLASH_BEGIN, FLASH_DATA, SYNC, WRITE_REG, READ_REG = 0x02, 0x03, 0x08, 0x09, 0x0A
 SPI_SET_PARAMS, SPI_ATTACH, CHANGE_BAUDRATE = 0x0B, 0x0D, 0x0F
@@ -71,12 +72,19 @@ UNREADY = "The board answered but would not get ready for flashing. Plug it in a
 NO_SERIAL = "A part of Quartermaster is missing (python3-serial). Reinstall Quartermaster."
 TOO_BIG = "The node firmware does not fit on this board."
 LOCKED = "This %s is locked against flashing (secure download mode)."
+SECURE_BOOT = "This %s uses Secure Boot. Quartermaster's unsigned node firmware cannot be installed."
+ENCRYPTED = "This %s uses flash encryption. Quartermaster's plain node firmware cannot be installed."
+SECURITY_UNKNOWN = "The board's security settings could not be checked. Nothing was written."
 NO_FLASH = "The flash chip of this board did not answer."
 SMALL = "This board has %s of flash. A node needs 4 MB or more."
 DAMAGED = "The node firmware that came with Quartermaster is damaged. Reinstall Quartermaster."
 LAYOUT = "This node was set up another way. Use a first install, which also clears its settings."
 FAILED = "Writing the firmware failed. Plug the board in again and retry."
 MISMATCH = "The firmware on the board did not check out after writing. Retry."
+GPS_PORT = "This port belongs to a GPS. Select the ESP32 USB port instead."
+SCOUT_USB = "Scout needs its native USB port. GPIO flashing is not supported."
+SCOUT_PROFILE = "This is a Scout. Select the Scout USB firmware profile."
+CHIP_MISMATCH = "Selected %s, but found %s. Nothing was written."
 
 
 class FlashError(Exception):
@@ -130,6 +138,18 @@ def chip_named(key):
     return next((chip for chip in CHIPS.values() if chip.key == key), None)
 
 
+def verify_selection(chip, expected="auto", profile="standard", native=True):
+    """User selection narrows detected hardware; it never overrides the ROM identity."""
+    if (expected != "auto" and chip_named(expected) is None) or profile not in ("standard", "scout"):
+        raise FlashError("Unknown node firmware selection. Select the board again.")
+    if profile == "scout":
+        expected = "esp32c5"
+        if not native:
+            raise FlashError(SCOUT_USB)
+    if expected != "auto" and (chip is None or chip.key != expected):
+        raise FlashError(CHIP_MISMATCH % (chip_named(expected).name, chip.name if chip else "unknown chip"))
+
+
 def manifest_chips(manifest):
     """The chips a manifest has firmware for. A manifest of before 1.2.0 is for the ESP32-C5 alone."""
     if isinstance(manifest.get("chips"), dict):
@@ -149,16 +169,32 @@ def load(manifest_path=MANIFEST, chip="esp32c5"):
     if chip not in chips:
         named = chip_named(chip)
         raise FlashError(NO_BUILD % (named.name if named else chip))
-    manifest = dict(chips[chip])
-    manifest.setdefault("version", top.get("version"))
+    try:
+        manifest = dict(chips[chip])
+        profile = top.get("profile", "standard")
+        if profile not in ("standard", "scout") or manifest.get("profile", profile) != profile:
+            raise ValueError("conflicting firmware profiles")
+        if profile == "scout" and (set(chips) != {"esp32c5"} or top.get("board") != "scout-c5"
+                                   or top.get("transport") != "native-usb"):
+            raise ValueError("invalid Scout firmware metadata")
+        manifest.setdefault("version", top.get("version"))
+        manifest["profile"] = profile
+    except (TypeError, ValueError, AttributeError) as e:
+        raise FlashError(DAMAGED) from e
     folder = os.path.dirname(os.path.abspath(manifest_path))
 
-    def piece(name):
+    def piece(name, seen=()):
         try:
+            if name in seen:
+                raise ValueError("cyclic firmware slice")
             entry = manifest[name]
             offset = int(entry["offset"])
+            if offset < 0 or int(entry["size"]) <= 0:
+                raise ValueError("invalid firmware range")
             if entry.get("slice"):
-                whole, base = piece(entry["slice"])
+                whole, base = piece(entry["slice"], seen + (name,))
+                if offset < base:
+                    raise ValueError("firmware slice before its image")
                 data = whole[offset - base:offset - base + int(entry["size"])]
             else:
                 with open(os.path.join(folder, os.path.basename(entry["file"])), "rb") as f:
@@ -170,6 +206,53 @@ def load(manifest_path=MANIFEST, chip="esp32c5"):
             raise FlashError(DAMAGED)
         return data, offset
     return manifest, piece
+
+
+def checked_images(manifest, piece, chip):
+    """Check image identity as well as hashes before either a first install or an update.
+
+    ESP-IDF puts esp_app_desc_t at the start of the first app segment (image offset 0x20).
+    Its version distinguishes the GPIO-free Scout build from the standard C5 build; a matching
+    file hash alone cannot detect a correctly hashed image packaged under the wrong profile.
+    """
+    merged, base = piece("merged")
+    app, app_offset = piece("app")
+    try:
+        chip_id = next(key for key, value in CHIPS.items() if value.key == chip)
+        boot = int(manifest.get("bootloader_offset", 0x2000 if chip == "esp32c5" else 0))
+        version = manifest["version"]
+        if not isinstance(version, str) or not version:
+            raise ValueError("missing firmware version")
+        if ("-scout." in version) != (manifest["profile"] == "scout"):
+            raise ValueError("firmware version does not match its profile")
+        if base != 0 or boot < base or boot >= app_offset or app_offset < base:
+            raise ValueError("invalid firmware offsets")
+        if merged[app_offset - base:app_offset - base + len(app)] != app:
+            raise ValueError("first-install and update applications differ")
+
+        def image_header(data):
+            if len(data) < 24 or data[0] != 0xE9 or not 1 <= data[1] <= 16:
+                raise ValueError("invalid ESP image header")
+            if struct.unpack_from("<H", data, 12)[0] != chip_id:
+                raise ValueError("image is for another chip")
+
+        def app_header(data):
+            image_header(data)
+            if len(data) < 0x120 or struct.unpack_from("<I", data, 28)[0] < 256:
+                raise ValueError("missing application descriptor")
+            if struct.unpack_from("<I", data, 32)[0] != 0xABCD5432:
+                raise ValueError("invalid application descriptor")
+            actual_version = data[48:80].split(b"\0", 1)[0].decode("utf-8")
+            project = data[80:112].split(b"\0", 1)[0].decode("utf-8")
+            if actual_version != version or project != "quartermaster-node":
+                raise ValueError("application does not match its manifest")
+
+        image_header(merged[boot - base:])
+        app_header(merged[app_offset - base:])
+        app_header(app)
+    except (KeyError, TypeError, ValueError, StopIteration, struct.error) as e:
+        raise FlashError(DAMAGED) from e
+    return (merged, base), (app, app_offset)
 
 
 class Flasher:
@@ -185,13 +268,16 @@ class Flasher:
         self.chip = None
         self.flash_size = 0
         self.loader = False
+        self.security_checked = False
+        self.ready = False
+        self._flash_attempted = False
 
     def __enter__(self):
         return self
 
     def __exit__(self, kind, *_):
-        """A board left in its ROM loader by a failure is reset, so it starts the firmware it has."""
-        if kind is not None and self.loader:
+        """Restart unchanged firmware after a preflight refusal; never boot a failed flash attempt."""
+        if kind is not None and self.loader and not self._flash_attempted:
             try:
                 self.hard_reset()
             except FlashError:
@@ -201,6 +287,8 @@ class Flasher:
     def open(self):
         """Linux raises DTR and RTS on open and pyserial then sets DTR before RTS. Keeping DTR up until RTS is down
         never shows the board RTS alone, which resets it on either kind of port."""
+        self.security_checked = False
+        self.ready = False
         factory = self.factory
         if factory is None:
             try:
@@ -221,6 +309,8 @@ class Flasher:
         self._lines((("dtr", False),))
 
     def close(self):
+        self.security_checked = False
+        self.ready = False
         if self.port is not None:
             try:
                 self.port.close()
@@ -232,6 +322,8 @@ class Flasher:
         """Asks a running node to restart into its ROM loader, else resets the board into it with the lines that fit
         the port, then the others. Then checks the board can take the node firmware."""
         self.native = native_usb
+        self.security_checked = False
+        self.ready = False
         if self.port is None:
             self.open()
         usb, uart = (USB_JTAG, USB_JTAG), (CLASSIC, CLASSIC_SLOW)
@@ -247,6 +339,7 @@ class Flasher:
             if not native_usb and sequence is not USB_JTAG:
                 self._speed_up()
             self._attach()
+            self.ready = True
         except Silent as e:
             raise FlashError(LOST) from e
         except Refused as e:
@@ -257,6 +350,8 @@ class Flasher:
         progress(done, total) starts over once when a compressed write did not check out and is written plainly."""
         if self.port is None:
             raise FlashError(LOST)
+        if not self.security_checked:
+            raise FlashError(SECURITY_UNKNOWN)
         if offset % SECTOR or offset + len(image) > self.flash_size:
             raise FlashError(TOO_BIG)
         packed = zlib.compress(image, 9) if self.deflate else None
@@ -282,8 +377,11 @@ class Flasher:
         """first: the whole image from offset 0. update: only the app into ota_0, keeping NVS. Then resets."""
         if self.port is None:
             raise FlashError(LOST)
+        if self.chip is None or not self.security_checked:
+            raise FlashError(SECURITY_UNKNOWN)
         manifest, piece = load(manifest_path, self.chip.key if self.chip else "esp32c5")
-        merged, base = piece("merged")
+        verify_selection(self.chip, profile=manifest["profile"], native=self.native)
+        (merged, base), app = checked_images(manifest, piece, self.chip.key)
         if mode == "first":
             parts = [(merged, base)]
         elif mode == "update":
@@ -294,7 +392,6 @@ class Flasher:
                 ota_1 = int(partitions.get("ota_1", self.flash_size))
             except (KeyError, TypeError, ValueError, AttributeError) as e:
                 raise FlashError(DAMAGED) from e
-            app = piece("app")
             expected = merged[table - base:table - base + TABLE_SIZE]
             if len(expected) != TABLE_SIZE or otadata % SECTOR or app[1] != ota_0 or ota_0 + len(app[0]) > ota_1:
                 raise FlashError(DAMAGED)
@@ -319,19 +416,47 @@ class Flasher:
             raise RestartNeeded("Firmware verified. Reset the board with BOOT released.") from exc
 
     def hard_reset(self):
-        """Pulses EN so the new firmware starts, then lets go of the port."""
+        """Restart the chip, using a full system reset for a verified native-USB C5, then close the port."""
         if self.port is None:
             return
-        hold = 0.2 if self.native else 0.1
-        if self.chip is not None and self.chip.force:
-            try:
-                self._write_reg(self.chip.force, 0, 1)
-            except (FlashError, Silent, Refused):
-                pass
         try:
+            if self.native and self.ready and self.security_checked and self.chip == CHIPS[C5_ID]:
+                self._reset_c5_usb()
+                return
+            hold = 0.2 if self.native else 0.1
+            if self.chip is not None and self.chip.force:
+                try:
+                    self._write_reg(self.chip.force, 0, 1)
+                except (FlashError, Silent, Refused):
+                    pass
             self._lines((("dtr", False), ("rts", True), hold, ("rts", False)) + ((0.2,) if self.native else ()))
         finally:
             self.close()
+
+    def _reset_c5_usb(self):
+        """esptool 5.4 ESP32C5ROM.watchdog_reset: RTS alone can leave native USB in download mode."""
+        # C5 explicitly enables ESP32C3ROM.watchdog_reset using the LP watchdog addresses inherited from C6.
+        # These are volatile watchdog registers; this does not alter GPIO, flash or eFuses.
+        armed = False
+        try:
+            try:
+                self._write_reg(LP_WDT + 0x18, WDT_KEY)
+                self._write_reg(LP_WDT + 0x04, 2000)
+                self._write_reg(LP_WDT, (1 << 31) | (5 << 28) | (1 << 8) | 2)
+                armed = True  # Only an acknowledged arm command permits an expected USB disconnect.
+            finally:
+                try:
+                    self._write_reg(LP_WDT + 0x18, 0)
+                except (FlashError, Silent, Refused) as exc:
+                    # Preserve any earlier error. After arming, USB may disappear before the lock reply.
+                    disconnected = isinstance(exc, Silent) or isinstance(exc, FlashError) and str(exc) == LOST
+                    if armed and not disconnected:
+                        raise
+        except Silent as exc:
+            raise FlashError(LOST) from exc
+        except Refused as exc:
+            raise FlashError(UNREADY) from exc
+        self.sleep(0.5)
 
     def _lines(self, steps):
         try:
@@ -415,11 +540,13 @@ class Flasher:
 
     def _identify(self):
         chip = None
+        flags = crypt_count = None
         try:
             info = self._command(SECURITY_INFO, size=20)[1]
             flags, chip = struct.unpack_from("<I", info)[0], struct.unpack_from("<I", info, 12)[0]
+            crypt_count = info[4]
         except Refused:
-            flags = 0
+            pass
         if chip is None:
             try:
                 magic = self._read(MAGIC_REG)
@@ -430,13 +557,35 @@ class Flasher:
         if self.chip is None:
             raise FlashError(NOT_C5)
         name = self.chip.name
-        if flags & 1 << 2:
+        if flags is not None and flags & 1 << 2:
             raise FlashError(LOCKED % name)
         self.revision = self._revision()
         if chip == C5_ID and self.revision[0] == 0 or chip == C3_ID and self.revision < (0, 3):
             raise FlashError(EARLY % ((name,) + self.revision))
         if self.revision[0] >= (2 if chip in (C5_ID, C3_ID) else 1):
             raise FlashError(NEWER % ((name,) + self.revision))
+        self._check_security(flags, crypt_count)
+
+    def _check_security(self, flags, crypt_count):
+        """The shipped images are unsigned and unencrypted; never replace a protected installation."""
+        # esptool 5.4 loader.get_security_info: flags bit 0 is SECURE_BOOT_EN, byte 4 is SPI_BOOT_CRYPT_CNT.
+        # cmds.get_security_info and targets.esp32 count set bits: odd means encryption is enabled.
+        if flags is None:
+            # Preserve ROMs identified by their magic register. These read-only eFuse fields are defined by
+            # esptool 5.4 targets.esp32c5/esp32c6; the C5 uses different bits from the C6/C3/S3 layout.
+            c5 = self.chip.key == "esp32c5"
+            try:
+                secure_boot = bool(self._read(self.chip.efuse + 0x38) & (1 << (25 if c5 else 20)))
+                crypt_count = self._read(self.chip.efuse + 0x34) & (0x7 << (16 if c5 else 18))
+            except (Refused, Silent, FlashError) as exc:
+                raise FlashError(SECURITY_UNKNOWN) from exc
+        else:
+            secure_boot = bool(flags & 1)
+        if secure_boot:
+            raise FlashError(SECURE_BOOT % self.chip.name)
+        if bin(crypt_count).count("1") % 2:
+            raise FlashError(ENCRYPTED % self.chip.name)
+        self.security_checked = True
 
     def _revision(self):
         """(major, minor) of the chip, read from its eFuses as Espressif's tools read them."""
@@ -525,6 +674,8 @@ class Flasher:
         else:
             begin, op, size = DEFL_BEGIN, DEFL_DATA, -(-len(image) // BLOCK) * BLOCK
             unpacked = zlib.decompressobj()
+        # BEGIN may erase flash even if its reply is lost. Keep this set across all parts and retries.
+        self._flash_attempted = True
         self._command(begin, struct.pack("<IIIII", size, blocks, BLOCK, offset, 0), timeout=per_mb(40, size))
         done = 0
         for seq in range(blocks):

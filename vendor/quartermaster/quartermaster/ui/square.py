@@ -616,9 +616,9 @@ class SquareUI:
         self.paragraph(c, detail, top + 3, color, face=self.small)
 
     def logs(self, c, app, screen):
-        files = app.log_files()
+        files = screen.files(app)
         if not files:
-            self.paragraph(c, "No wardrives saved yet", self.top + 6)
+            self.empty_state(c, *screen.empty_words())
             return
         screen.clamp(len(files), screen.VISIBLE)
         self.rows(c, [screens.when(item["epoch"]) for item in files], screen.index,
@@ -710,8 +710,7 @@ class SquareUI:
             y += height
 
     def route(self, c, app, screen):
-        """The track on a map as wide as the screen, with what the rings mean under it. One step down, the
-        positions heard are listed, newest first. Returns the footer."""
+        """A fitted ground track with marker key and last-fix age. Down opens the received positions."""
         viewer = screen.viewer
         seen, here, parts = viewer.find(screen.code), viewer.here(), viewer.parts(screen.code)
         points = [point for part in parts for point in part]
@@ -729,24 +728,31 @@ class SquareUI:
                 c.text_right(self.size - 5, y, sky_screens.far(km), self.small, GOLD if km is not None else MUTED)
             return "↕ scroll · K2 back"
         screen.top = 0
-        box = (2, self.top + 1, self.size - 3, self.bottom - line - 2)
-        outer = sky_screens.draw_route(c, box, parts, here, self.small, seen.heading if seen is not None else None)
-        words = sky_screens.ring_words(outer) if points else "No position heard yet"
-        if points and here is None:
-            words += " · no GPS"
-            if c.text_width(words, self.small) > self.size - 8:
-                words = sky_screens.ring_words(outer, "") + " · no GPS"
-        c.text((4, self.bottom - line - 1), words, self.small, GOLD if points else MUTED, width=self.size - 8)
+        box = (2, self.top + 1, self.size - 3, self.bottom - line * 2 - 3)
+        age = max(0, viewer.mono() - points[-1][0]) if points else None
+        stale = age is not None and age > sky_screens.STALE_SECONDS
+        layout = sky_screens.draw_route(c, box, parts, here, self.small, seen.track if seen is not None else None,
+                                       stale)
+        if points:
+            sky_screens.route_legend(c, 4, self.bottom - line * 2, self.small)
+            receiver = "no GPS" if here is None else "+ You" if layout["receiver"] is not None else "You off map"
+            words = "%s ago · %s" % (gfx_ago(age), receiver)
+        else:
+            words = "No position heard yet"
+        c.text((4, self.bottom - line - 1), words, self.small, AMBER if stale else MUTED, width=self.size - 8)
         return "↓ positions · K2 back" if points else "K2 back"
 
     def captures(self, c, app, screen):
         entries = screen.entries()
         if not entries:
-            self.paragraph(c, "No captures saved yet", self.top + 6)
+            y = self.paragraph(c, "No captures saved yet", self.top + 4, face=self.small)
+            self.paragraph(c, "Local track/frame files.\nWardrive uploads:\nHold K3 > Upload logs.", y + 4,
+                           MUTED, face=self.small)
             return
         screen.clamp(len(entries), screen.VISIBLE)
+        c.text((5, self.top + 2), "Hold K3: Upload logs", self.small, MUTED, width=self.size - 10)
         self.rows(c, [screens.when(entry["epoch"]) for entry in entries], screen.index,
-                  bottom=self.bottom - self.row)
+                  start=self.top + self.small.size + 6, bottom=self.bottom - self.row)
         entry = entries[screen.index]
         c.text((5, self.bottom - self.row), "%s  %s" % (screens.size_text(entry["size"]), screen.kinds(entry)),
                self.small, GOLD, width=self.size - 10)

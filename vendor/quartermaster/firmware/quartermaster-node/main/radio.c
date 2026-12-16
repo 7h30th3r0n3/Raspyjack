@@ -64,6 +64,14 @@ bool radio_start(void)
                                                                                    : MALLOC_CAP_INTERNAL);
         sent = xSemaphoreCreateBinary();
         if (!rx || !sent || esp_now_init() != ESP_OK) {
+            if (rx) {
+                vRingbufferDeleteWithCaps(rx);
+                rx = NULL;
+            }
+            if (sent) {
+                vSemaphoreDelete(sent);
+                sent = NULL;
+            }
             uplink_log("wireless: could not start");
             return false;
         }

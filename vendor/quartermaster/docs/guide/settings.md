@@ -26,7 +26,9 @@ Defaults are shown in **bold**.
 | Bluetooth radio | **Auto**, USB only, Built-in only | Picks the BlueZ controller for wardriving and Recon. Nodes use their own Bluetooth radios. |
 | Random BLE addresses | **Log**, Skip | Phones change their Bluetooth address often. Skip keeps logs smaller. |
 | Bluetooth check | 0.5 s, **1 s**, 2 s, 5 s | How often Bluetooth results are read. |
-| Aircraft (ADS-B) | **Auto**, On, Off | Logs aircraft with an RTL-SDR stick. Auto listens when one is plugged in. See [Aircraft](aircraft-and-lora.md). The [aircraft viewer](aircraft-and-lora.md#aircraft-viewer) on the Hardware screen works with any choice when no wardrive runs. |
+| Aircraft (ADS-B) | **Auto**, On, Off | Logs aircraft with the selected receiver. Auto listens when it is plugged in. See [Aircraft](aircraft-and-lora.md). The [aircraft viewer](aircraft-and-lora.md#aircraft-viewer) on the Hardware screen works with any choice when no wardrive runs. |
+| Aircraft source | **Default (RTL / system)**, HackRF (experimental) | The test build can explicitly select a compatible HackRF/PortaPack in HRF mode. Optional tools and extra CPU/USB load apply. See [HackRF setup](aircraft-and-lora.md#hackrf-and-portapack-hrf-mode-experimental). |
+| HackRF receiver | **Only connected HackRF**, selected USB serial | Select one serial when several are attached. A saved choice remains selected while unplugged. Stop the wardrive and close Aircraft before changing it. |
 | LoRa mesh | **Auto**, On, Off | Logs Meshtastic and MeshCore nodes with a Cap LoRa-1262. Auto listens when one is found. |
 | Country | **United States**, 43 other countries, or Anywhere else | Where you are. Nodes use the Wi-Fi channels, and the cap the LoRa band, allowed there. |
 | USB load warning | **1,000 mA**, 1,500 mA | Sets the warning for the estimated total USB draw on CardputerZero. The port capacity, hub warnings and Power guard stay the same. See [Power](power.md#usb-load-warning). |
@@ -37,14 +39,17 @@ See [Deep scan and the radio helper](deep-scan.md) for the full story.
 
 | Setting | Choices | What it does |
 | --- | --- | --- |
-| Deep scan | **Off**, On | A spare USB adapter listens quietly for Flock camera probes, disconnect floods, evil twins and every network it hears. 6 GHz stays covered. |
+| USB monitor mode | **Off**, On | Off uses ordinary scans. On listens passively with eligible external USB radios. This is the existing Deep scan switch; saved preferences are preserved. |
 | Listen pattern | **Balanced**, Flock first | Balanced also covers busy 5 GHz channels. Flock first stays on channels 1, 6 and 11. |
-| All adapters listen | **Auto**, Off | With 2 or more USB adapters that can listen, every spare one listens on its own channels. One adapter per band keeps normal scans. |
+| All adapters listen | **Auto**, Off, All USB | Auto reserves ordinary coverage per band. Off uses one eligible monitor. All USB schedules every kernel-enabled channel on eligible USB radios when Monitor adapter is Auto. To disable monitoring entirely, set USB monitor mode Off. |
 | Monitor adapter | **Auto**, or one of your USB adapters | Auto picks a spare adapter, and never the only 6 GHz one. |
 | Direct scans | **Off**, On | USB adapters scan through Quartermaster's radio helper instead of NetworkManager, for fresher results. |
 | Radio tuning | **Off**, During a wardrive | Power saving off and full legal transmit power on USB adapters, put back after. The country is never changed. |
 
 If the radio helper is not ready, the help line says "Helper:" and what to do.
+
+Quartermaster 1.5.6 includes the clearer USB monitor mode label and **Settings > Diagnostics**. See
+[Drive performance and diagnostics](performance.md) for step-by-step controls, the saved report and its limits.
 
 ## Nodes
 
@@ -140,6 +145,7 @@ On CardputerZero, the 5% battery alarm and save-and-stop protection remain activ
 
 | Setting | What it does |
 | --- | --- |
+| Diagnostics | Drive measurements and a support export. No keys, network names or locations. See [Drive performance and diagnostics](performance.md). |
 | Check for updates | Asks the AppStore and GitHub for a newer version. Nothing is downloaded. See [Install and update](install.md). |
 | Keys | Your WiGLE, WDGWars and Wardrift keys, and the setup page for a phone or PC. The line shows how many of the 3 sites have a key. The keys send your logs. The WiGLE and WDGWars keys also read your [stats](stats.md); for Wardrift stats you sign in on the Stats page. See [Uploads](uploads.md). Before 1.4.17, Keys was a tile on the menu. |
 | About | The last line of Settings. It shows the version, who made Quartermaster, its license and the thanks. **T** on that screen opens the tips. Before 1.4.0, About was a tile on the menu. |

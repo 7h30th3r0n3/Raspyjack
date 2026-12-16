@@ -75,19 +75,36 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--builds', default=HERE, help='the folder with a build-<target> folder for each chip')
     ap.add_argument('--targets', nargs='+', default=['esp32c5', 'esp32c3', 'esp32c6', 'esp32s3'])
-    ap.add_argument('--out', default=os.path.join(HERE, '..', '..', 'quartermaster', 'assets', 'node'))
+    ap.add_argument('--scout-build', help='package a separate Scout USB build; never replaces standard images')
+    ap.add_argument('--out')
     args = ap.parse_args()
+
+    standard = os.path.abspath(os.path.join(HERE, '..', '..', 'quartermaster', 'assets', 'node'))
+    args.out = args.out or (os.path.join(standard, 'scout') if args.scout_build else standard)
+    if args.scout_build and os.path.normcase(os.path.abspath(args.out)) == os.path.normcase(standard):
+        raise SystemExit('Scout images must go in their own folder')
+    builds = [args.scout_build] if args.scout_build else [os.path.join(args.builds, 'build-%s' % t)
+                                                        for t in args.targets]
+    for build in builds:
+        with open(os.path.join(build, 'sdkconfig')) as f:
+            scout = 'CONFIG_QM_SCOUT_USB=y' in f.read().splitlines()
+        if scout != bool(args.scout_build):
+            raise SystemExit('Scout and standard build profiles cannot be mixed')
 
     os.makedirs(args.out, exist_ok=True)
     chips, kept, versions = {}, set(), set()
-    for target in args.targets:
-        ver, name, merged, info = chip(os.path.join(args.builds, 'build-%s' % target), args.out)
+    for build in builds:
+        ver, name, merged, info = chip(build, args.out)
         versions.add(ver)
         chips[name] = info
         kept.add(os.path.basename(merged))
     if len(versions) != 1:
         raise SystemExit('the builds are of different versions: %s' % ', '.join(sorted(versions)))
     index = {'version': versions.pop(), 'chips': chips}
+    if args.scout_build:
+        if set(chips) != {'esp32c5'}:
+            raise SystemExit('Scout requires an ESP32-C5 build')
+        index.update(profile='scout', board='scout-c5', transport='native-usb')
     with open(os.path.join(args.out, '%s.json' % NAME), 'w') as f:
         json.dump(index, f, indent=2, sort_keys=True)
         f.write('\n')

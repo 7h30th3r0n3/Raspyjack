@@ -4,9 +4,13 @@
 
 ## What Deep scan is
 
-Normally each Wi-Fi adapter **scans**: it asks the air, channel by channel, which networks are there. With Deep scan, a spare USB adapter **listens** instead, in "monitor mode": it hears every Wi-Fi message on its channel, not only the answers to a scan.
+Normally each Wi-Fi adapter **scans**: it asks the air, channel by channel, which networks are there. With Deep scan, an eligible USB adapter **listens** instead, in "monitor mode": it hears every Wi-Fi message on its channel, not only the answers to a scan.
 
 Deep scan is **off** until you turn it on in **Settings > Deep scan**. It runs during a wardrive and during Recon.
+
+In Quartermaster 1.5.6, the switch is labeled **USB monitor mode** inside this section. Select
+**Off** to use ordinary scans on USB radios, or **On** to enable eligible listeners. **All adapters listen > Off**
+only limits the number of listeners; it does not disable monitor mode. See [the controls and measurements](performance.md).
 
 **It only listens. It never sends a single frame** (a frame is one Wi-Fi message).
 
@@ -14,12 +18,12 @@ Deep scan is **off** until you turn it on in **Settings > Deep scan**. It runs d
 
 - A USB Wi-Fi adapter whose driver supports monitor mode: MediaTek MT7921AU, MT7925U, MT7612U or MT7610U, Realtek RTL8812BU / 8822BU or RTL8811CU / 8821CU, or Atheros AR9271.
 - The built-in Wi-Fi (a Broadcom chip) cannot listen this way. It always scans normally.
-- Usually a **second** USB adapter or some nodes, so that every band stays covered by normal scans. See "Which adapter listens" below.
+- With **All adapters listen > Auto** or **Off**, usually a second USB adapter or some nodes, so that every band stays covered by normal scans. **All USB** can use one eligible USB adapter by itself. See "Which adapter listens" below.
 - The radio helper, which the install adds. Restart the Cardputer once after the first install.
 
 ## What it finds
 
-- **Every network it hears goes into the log**, as the same kind of row a normal scan writes. A network also found by a normal scan still counts once. Deep scan only adds.
+- **Networks it hears use the same logging rules as ordinary scans**, including configured filters and a usable GPS fix. A network also found by a normal scan still counts once. Switching an adapter to listening can change which networks it hears.
 - **Flock cameras from their probes.** Flock cameras send short "probe requests" as they hop between channels, even when they show no network of their own. A normal scan cannot hear these. A probe from a Flock address with the Flock fingerprint is medium evidence and alerts. Without the fingerprint it is a weak hint, unless the same sender is heard on two channels far apart (such as 1 and 6) within 3 seconds, as Flock cameras do when they hop. Then it alerts too.
 - **Cameras, doorbells, body cameras and drones that are Wi-Fi clients.** Many of them never show a network of their own: they join one, so a normal scan never hears them. Deep scan looks up the sender of every probe request and both ends of every data frame in the same maker prefixes a normal scan uses, and passes a match on by its address alone, at most every 2 seconds for each device. Random and locally administered addresses are never looked up.
 - **Pwnagotchis.** A Pwnagotchi's beacon carries its name and is a strong signature.
@@ -31,12 +35,12 @@ The wardrive screen shows **DEEP** while it listens, and **F** with a number: ho
 
 ## Listen pattern
 
-**Settings > Listen pattern**:
+**Settings > Listen pattern**, when **All adapters listen** is **Auto** or **Off**:
 
 - **Balanced** (default): channels 11, 6 and 1 for 250 ms each, then the other 2.4 GHz channels by how busy they are, then the busy 5 GHz channels.
 - **Flock first**: stays on 11, 6 and 1, with a pass over the other 2.4 GHz channels every fourth round.
 
-A single listening adapter never listens on 6 GHz. With **All adapters listen** (below), listening adapters that can do 6 GHz also listen on the main 6 GHz channels, but only while another 6 GHz adapter still scans normally.
+Under **Auto** or **Off**, a single listener does not listen on 6 GHz. Multiple listeners in **Auto** can also listen on the main 6 GHz channels while another 6 GHz adapter scans normally. **All USB** uses every enabled channel on each supported band, including 6 GHz with just one tri-band USB adapter, regardless of Listen pattern.
 
 ## Which adapter listens
 
@@ -48,9 +52,9 @@ option described below can also use the only tri-band adapter.
 - Never the only adapter that can scan 6 GHz.
 - Every band of the listening adapter must still be covered. 6 GHz must always be scanned normally by another adapter. For 2.4 and 5 GHz, nodes count too, so one USB adapter plus nodes can be enough.
 
-Example: with an ALFA AWUS036AXM and a second USB adapter, the second one listens and the ALFA keeps 2.4, 5 and 6 GHz. With only the ALFA, Deep scan is not available and everything scans as before.
+Example with **Auto** or **Off**: with an ALFA AWUS036AXM and a second USB adapter, the second one listens and the ALFA keeps 2.4, 5 and 6 GHz. With only the ALFA, these choices keep ordinary scanning. Select **All USB** and leave **Monitor adapter** on **Auto** to use that single eligible adapter for full channel listening.
 
-**Settings > Monitor adapter** can pick one adapter instead of **Auto**.
+**Settings > Monitor adapter** can pick one adapter instead of **Auto**, using the spare-adapter rules above. Leave it on **Auto** for **All USB**, even when only one USB adapter is attached.
 
 ### All adapters listen
 
@@ -65,7 +69,7 @@ At the start of a drive, at most 3 adapters listen. Once Quartermaster has measu
 Quartermaster 1.5.5 extends **All USB** under **All adapters listen** to all enabled channels. This optional mode remains experimental pending physical field acceptance.
 Stop the drive or Recon before changing these settings.
 
-1. Set **Deep scan** to **On**.
+1. Set **USB monitor mode** to **On** in the Deep scan section. Version 1.5.5 packages label this switch **Deep scan**.
 2. Set **All adapters listen** to **All USB**.
 3. Leave **Monitor adapter** on **Auto** and **Listen pattern** on **Balanced**.
 4. Start a wardrive or Recon. Check **Hardware** for **MON** on the USB radios.
@@ -84,6 +88,9 @@ The listening channels are divided between adapters to avoid duplicate work. All
 report returns the adapter to ordinary scans. Disabled frequencies remain excluded. The special 6 GHz channel 2
 at 5935 MHz is also supported when enabled by the kernel.
 
+One eligible USB adapter is enough. A tri-band radio covers its enabled 2.4, 5 and 6 GHz channels; a dual-band or
+2.4 GHz radio covers its own supported bands. The built-in radio is optional and remains in its original mode.
+
 Each radio receives at most 64 steps per plan. When there are more channels, subsequent plans prioritize those
 not yet visited, so the end of the channel list is not permanently skipped. Two matching tri-band adapters can
 share a full channel sweep and alternate their channel assignments on successive rounds. Each antenna then has
@@ -92,17 +99,19 @@ CPU and power limits can return adapters to normal scanning.
 
 Full channel coverage describes the scheduled frequencies. It cannot guarantee every nearby network will be
 heard. A monitor radio listens on one channel at a time, and longer channel lists take more time to revisit.
-**Deep scan Off keeps ordinary network scanning on both adapters**, and may produce higher network counts.
+**USB monitor mode Off keeps ordinary network scanning on the selected adapters**, and may produce higher network counts.
 Keep that setting for a baseline drive and compare similar routes before adopting monitor mode. **Auto** uses
 the earlier combination of ordinary scanning and spare monitor adapters.
 
 Existing saved choices remain unchanged. **Auto** retains the previous combination of ordinary scans and spare
-monitor adapters. **Off** retains the previous single-monitor behavior. The latest stable stores and DIY image
-downloads do not yet include All USB.
+monitor adapters. **Off** retains the previous single-monitor behavior. All USB is included in the 1.5.6
+CardputerZero and DIY downloads, with the physical field-test limits described above.
 
 ### When the processor gets busy
 
-On a very busy street, listening adapters go back to normal scans one at a time. With a single listening adapter, Deep scan first skips data frames, then reads beacons less often, then switches to the Flock first pattern (11, 6 and 1, with a pass over the other 2.4 GHz channels, and no 5 GHz), and at last hands the adapter back to normal scans. The Hardware screen says so, for example "Busy CPU: Flock channels only".
+On a very busy street, listening adapters go back to normal scans one at a time. Under **Auto** or **Off**, a single listener first skips data frames, then reads beacons less often, then switches to the Flock first pattern (11, 6 and 1, with a pass over the other 2.4 GHz channels, and no 5 GHz), and at last returns to normal scans. The Hardware screen says so, for example "Busy CPU: Flock channels only".
+
+**All USB** keeps its full channel plan while reducing frame processing. If the remaining listener still costs too much processor time, it returns to ordinary scans. Hardware then says "Busy CPU: full-channel monitor stopped. Scanning normally."
 
 ## On the Hardware screen
 

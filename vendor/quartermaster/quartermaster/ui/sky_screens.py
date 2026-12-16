@@ -5,11 +5,10 @@ import math
 from quartermaster.aircraft import skyview
 from quartermaster.ui.gfx import (AMBER, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, LINE, MUTED, RED, SURFACE, TEXT, W,
                                   ago, compass, font)
-from quartermaster.ui.screens import TOP, WHITE, Details, ListMixin, Screen, empty_state, plural, size_text, when
+from quartermaster.ui.screens import TOP, Details, ListMixin, Screen, empty_state, plural, size_text, when
 
 UNKNOWN = "Unknown"
 STALE_SECONDS = 60.0
-RINGS = (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000)
 CATEGORIES = {"A1": "Light aircraft", "A2": "Small aircraft", "A3": "Large aircraft", "A4": "Large, strong wake",
               "A5": "Heavy aircraft", "A6": "High performance", "A7": "Helicopter", "B1": "Glider",
               "B2": "Balloon or airship", "B3": "Parachutist", "B4": "Ultralight", "B6": "Drone",
@@ -93,60 +92,115 @@ def shown_name(viewer, code):
     return seen.name if seen is not None else code.upper()
 
 
-def ring_km(needed):
-    return next((ring for ring in RINGS if ring >= needed), RINGS[-1])
+def route_geometry(box, parts, here):
+    """Fit only the received ground track, north up with equal distance scales on both axes.
 
-
-def draw_route(c, box, parts, here, face, heading=None):
-    """The track an aircraft flew while it was heard, north up, inside box (x0, y0, x1, y1).
-
-    With a GPS fix the user is the cross in the middle, and the two rings are the distances the label gives.
-    Without one the middle is the middle of the track. parts are the lists of positions the viewer gives: each is
-    one line, so no line is drawn over a time in which the aircraft was not heard. Returns the distance of the
-    outer ring in km."""
+    A distant receiver must not shrink the track into a dot. The receiver is drawn only when it falls inside
+    the fitted view. Longitudes unwrap in time order so crossing the date line stays a short path, also for
+    high-latitude histories spanning more than 180 degrees of longitude.
+    This local equirectangular projection is a track diagram, not a navigation chart.
+    """
     x0, y0, x1, y1 = box
-    cx, cy, radius = (x0 + x1) // 2, (y0 + y1) // 2, min(x1 - x0, y1 - y0) // 2 - 2
     points = [point for part in parts for point in part]
-    c.rect(box, fill=SURFACE, radius=4)
-    if here is not None:
-        middle = here
-    elif points:
-        middle = (sum(p[1] for p in points) / len(points),
-                  points[0][2] + sum(turned(p[2] - points[0][2]) for p in points) / len(points))
-    else:
-        middle = (0.0, 0.0)
+    middle = (sum(p[1] for p in points) / len(points), points[0][2]) if points else (0.0, 0.0)
     east = 111.32 * math.cos(math.radians(middle[0]))
-    spots = [(turned(p[2] - middle[1]) * east, (p[1] - middle[0]) * 110.57) for p in points]
-    outer = ring_km(max([math.hypot(x, y) for x, y in spots] + [0.5]))
-    scale = radius / outer
-    for part in (0.5, 1.0):
-        r = int(radius * part)
-        c.draw.ellipse((cx - r, cy - r, cx + r, cy + r), outline=LINE)
-    c.line((cx, cy - radius, cx, cy - radius + 4), fill=MUTED)
-    c.put((cx + 3, y0 + 2), "N", face, MUTED)
-    if here is not None:
-        c.line((cx - 3, cy, cx + 3, cy), fill=GREEN)
-        c.line((cx, cy - 3, cx, cy + 3), fill=GREEN)
-    dots = [(cx + x * scale, cy - y * scale) for x, y in spots]
-    first = 0
+    spots = []
+    longitude = middle[1]
+    for point in points:
+        longitude += turned(point[2] - longitude)
+        spots.append(((longitude - middle[1]) * east, (point[1] - middle[0]) * 110.57))
+    west, south = (min(p[i] for p in spots) for i in (0, 1)) if spots else (0.0, 0.0)
+    eastmost, north = (max(p[i] for p in spots) for i in (0, 1)) if spots else (0.0, 0.0)
+    left, top, right, bottom = x0 + 10, y0 + 18, x1 - 10, y1 - 18
+    width, height = max(1, right - left), max(1, bottom - top)
+    km_pixel = max((eastmost - west) / width, (north - south) / height, 0.5 / min(width, height))
+    cx, cy = (left + right) / 2, (top + bottom) / 2
+    mx, my = (west + eastmost) / 2, (south + north) / 2
+
+    def project(x, y):
+        return cx + (x - mx) / km_pixel, cy - (y - my) / km_pixel
+
+    segments, offset = [], 0
     for part in parts:
+        if part:
+            segments.append([project(x, y) for x, y in spots[offset:offset + len(part)]])
+        offset += len(part)
+    receiver = None
+    if here is not None and points:
+        center_lon = middle[1] + (mx / east if abs(east) > 1e-12 else 0)
+        receiver_lon = center_lon + turned(here[1] - center_lon)
+        receiver = project((receiver_lon - middle[1]) * east, (here[0] - middle[0]) * 110.57)
+    visible = receiver is not None and left <= receiver[0] <= right and top <= receiver[1] <= bottom
+    target = km_pixel * min(50, width * 0.35)
+    power = 10 ** math.floor(math.log10(target))
+    scale_km = max(step * power for step in (1, 2, 5) if step * power <= target)
+    return {"segments": segments, "receiver": receiver if visible else None, "scale_km": scale_km,
+            "scale_pixels": scale_km / km_pixel, "plot": (left, top, right, bottom)}
+
+
+def track_marker(c, x, y, heading, color, size=5):
+    """A direction marker only for a known true ground track; a diamond otherwise."""
+    x, y = round(x), round(y)
+    if heading is None:
+        c.draw.polygon(((x, y - size), (x + size, y), (x, y + size), (x - size, y)), fill=color)
+        return
+    angle = math.radians(heading)
+    tip = (x + size * math.sin(angle), y - size * math.cos(angle))
+    back = (x - size * 0.65 * math.sin(angle), y + size * 0.65 * math.cos(angle))
+    wing = (size * 0.7 * math.cos(angle), size * 0.7 * math.sin(angle))
+    points = (tip, (back[0] + wing[0], back[1] + wing[1]), (x, y),
+              (back[0] - wing[0], back[1] - wing[1]))
+    c.draw.polygon([(round(px), round(py)) for px, py in points], fill=color)
+
+
+def draw_route(c, box, parts, here, face, heading=None, stale=False):
+    """A fitted ground-track diagram with explicit north, scale, first fix and last known fix.
+
+    Separate reception segments remain separate lines. No line is extrapolated beyond a received position.
+    The at-most-240-point viewer history bounds this once-per-second drawing work.
+    """
+    layout = route_geometry(box, parts, here)
+    x0, y0, x1, y1 = box
+    c.rect(box, fill=SURFACE, outline=LINE, radius=3)
+    c.put((x0 + 7, y0 + 3), "N ↑", face, MUTED)
+    c.text_right(x1 - 6, y0 + 3, "Auto fit", face, FAINT)
+    # Draw whole display pixels: older Pillow truncates some fractional shapes while newer versions round.
+    segments = [[(round(x), round(y)) for x, y in part] for part in layout["segments"]]
+    for part in segments:
         if len(part) > 1:
-            c.draw.line(dots[first:first + len(part)], fill=GOLD, width=1)
+            c.draw.line(part, fill=GOLD, width=1)
         else:
-            c.draw.point(dots[first], fill=GOLD)
-        first += len(part)
-    if dots:
-        c.draw.ellipse((dots[0][0] - 1, dots[0][1] - 1, dots[0][0] + 1, dots[0][1] + 1), fill=MUTED)
-        x, y = dots[-1]
-        c.draw.ellipse((x - 3, y - 3, x + 3, y + 3), fill=GOLD)
-        if heading is not None:
-            angle = math.radians(heading)
-            c.line((x, y, x + 9 * math.sin(angle), y - 9 * math.cos(angle)), fill=WHITE if c.plain else TEXT)
-    return outer
+            c.draw.point(part[0], fill=GOLD)
+    if layout["receiver"] is not None:
+        x, y = (round(value) for value in layout["receiver"])
+        c.line((x - 3, y, x + 3, y), fill=GREEN)
+        c.line((x, y - 3, x, y + 3), fill=GREEN)
+    if segments:
+        x, y = segments[0][0]
+        c.draw.ellipse((x - 3, y - 3, x + 3, y + 3), fill=SURFACE, outline=MUTED)
+        x, y = segments[-1][-1]
+        track_marker(c, x, y, heading, AMBER if stale else CYAN)
+    sx, sy = x0 + 7, y1 - 6
+    end = sx + round(layout["scale_pixels"])
+    c.line((sx, sy - 3, sx, sy, end, sy, end, sy - 3), fill=MUTED)
+    scale = layout["scale_km"]
+    words = "%g km" % scale if scale >= 1 else "%g m" % (scale * 1000)
+    c.put((end + 4, y1 - face.size - 4), words, face, MUTED)
+    return layout
 
 
-def ring_words(outer, name="Rings "):
-    return "%s%g / %d km" % (name, outer / 2, outer)
+def route_legend(c, x, y, face, receiver=False):
+    """The same marker key on CardputerZero and both native square layouts."""
+    c.draw.ellipse((x, y + 2, x + 6, y + 8), outline=MUTED)
+    c.put((x + 10, y), "Start", face, MUTED)
+    x += c.text_width("Start", face) + 20
+    track_marker(c, x + 3, y + 5, None, CYAN, 3)
+    c.put((x + 10, y), "Latest", face, TEXT)
+    if receiver:
+        x += c.text_width("Latest", face) + 20
+        c.line((x, y + 5, x + 6, y + 5), fill=GREEN)
+        c.line((x + 3, y + 2, x + 3, y + 8), fill=GREEN)
+        c.put((x + 10, y), "You", face, GREEN)
 
 
 def state_words(status):
@@ -169,10 +223,14 @@ class AircraftList(Screen, ListMixin):
         self.viewer = app.sky_open()
 
     def hints(self, app):
-        save = ("S", "End capture" if self.viewer.capture is not None else "Save capture")
+        recording = self.viewer.capture is not None
+        save = ("S", ("End capture" if recording else "Save capture") if app.square else
+                ("End" if recording else "Capture"))
+        upload = ("U", "Upload logs" if app.square else "Uploads")
         if self.chosen is None:
-            return [save, ("L", "Captures"), ("Esc", "Back")]
-        return [("OK", "Details"), save, ("Tab", "Sort"), ("L", "Captures"), ("Esc", "Back")]
+            return [save, ("L", "Captures"), upload, ("Esc", "Back")]
+        sorting = [("Tab", "Sort")] if app.square else []  # Cardputer labels Tab in the list header.
+        return [("OK", "Details"), save] + sorting + [("L", "Captures"), upload, ("Esc", "Back")]
 
     def rows(self, app):
         """The aircraft in view, with the one chosen kept under the cursor as the list changes order."""
@@ -199,13 +257,14 @@ class AircraftList(Screen, ListMixin):
             empty_state(c, "wifi", *state_words(status))
         if capture:
             words = "REC  %s · %s" % (plural(capture["points"], "position"), plural(capture["frames"], "frame"))
-            c.text_right(W - 10, TOP - 1, words, font("bold", 7), RED)
+            c.text_right(W - 10, TOP - 1, c.fit(words, 140, font("bold", 7)), font("bold", 7), RED)
         elif rows:
-            c.text_right(W - 10, TOP - 1, status["detail"], font("bold", 7),
+            c.text_right(W - 10, TOP - 1, c.fit(status["detail"], 140, font("bold", 7)), font("bold", 7),
                          FAINT if status["listening"] else AMBER)
         if not rows:
             return
-        c.text((11, TOP - 1), "%d aircraft · %s" % (len(rows), self.ORDERS[self.order]), font("bold", 7), FAINT)
+        c.text((11, TOP - 1), "%d aircraft · %s · Tab sort" % (len(rows), self.ORDERS[self.order]),
+               font("bold", 7), FAINT, width=155)
         now = self.viewer.mono()
         for line, (seen, km, angle) in enumerate(rows[self.top:self.top + self.VISIBLE]):
             y = TOP + 10 + line * 17
@@ -249,6 +308,9 @@ class AircraftList(Screen, ListMixin):
                 self.order = "latest" if self.order == "near" else "near"
         elif key == "L":
             app.push(Captures(self.viewer))
+        elif key == "U":
+            from quartermaster.ui.screens.logs import Logs
+            app.push(Logs("aircraft"))
         else:
             return super().handle(key, app)
         return True
@@ -285,13 +347,13 @@ class AircraftDetail(Details):
 
 class AircraftRoute(Screen):
     refresh = 1.0
-    VISIBLE = 8
+    VISIBLE = 4
 
     def __init__(self, viewer, code):
         self.viewer, self.code = viewer, code
         self.top = 0
 
-    title = property(lambda self: "ROUTE " + shown_name(self.viewer, self.code))
+    title = property(lambda self: "TRACK " + shown_name(self.viewer, self.code))
 
     def hints(self, app):
         return [("F/X", "Points"), ("Esc", "Back")]
@@ -306,26 +368,34 @@ class AircraftRoute(Screen):
         seen, here = self.viewer.find(self.code), self.viewer.here()
         parts = self.viewer.parts(self.code)
         points = [point for part in parts for point in part]
-        small = font("mono", 8)
-        outer = draw_route(c, (4, TOP - 2, 134, CONTENT_BOTTOM - 2), parts, here, small,
-                           seen.heading if seen is not None else None)
-        x = 142
-        c.text((x, TOP - 1), ring_words(outer), font("bold", 9), GOLD)
-        if here is not None:
-            c.text((x, TOP + 11), "You are the cross. North is up.", font("ui", 8), MUTED, width=W - x - 6)
-        else:
-            c.text((x, TOP + 11), "No GPS fix: the track is centered.", font("ui", 8), AMBER, width=W - x - 6)
+        age = max(0, self.viewer.mono() - points[-1][0]) if points else None
+        stale = age is not None and age > STALE_SECONDS
+        layout = draw_route(c, (4, TOP - 2, 168, CONTENT_BOTTOM - 2), parts, here, font("mono", 8),
+                            seen.track if seen is not None else None, stale)
+        x = 176
         if not points:
-            c.text((x, TOP + 30), "No position heard yet.", font("ui", 9), MUTED, width=W - x - 6)
+            c.text((x, TOP + 10), "No position heard yet.", font("ui", 10), MUTED, width=W - x - 6)
+            c.text((x, TOP + 44), "Track needs decoded aircraft positions.", font("ui", 9), FAINT, width=W - x - 6)
             return
+        c.text((x, TOP), "Last fix %s ago" % ago(age), font("bold", 9), AMBER if stale else CYAN)
+        c.text((x, TOP + 13), "%s · %s" % (feet(points[-1][3]), knots(seen.gs if seen else None)),
+               font("mono", 8), TEXT, width=W - x - 6)
+        km, angle = place(seen, here) if seen else (None, None)
+        c.text((x, TOP + 25), ("From you: " + far(km, angle)) if here is not None else "No receiver GPS fix",
+               font("ui", 8), MUTED if here is not None else AMBER, width=W - x - 6)
+        route_legend(c, x, TOP + 39, font("ui", 8))
+        c.text((x, TOP + 51), "Gaps = no position", font("ui", 8), FAINT)
+        c.text((x, TOP + 62), "Receiver off map" if here is not None and layout["receiver"] is None else
+               "+ You" if layout["receiver"] is not None else "Track centered", font("ui", 8),
+               GREEN if layout["receiver"] is not None else FAINT)
         rows = self.recent(here)
         self.top = max(0, min(self.top, max(0, len(rows) - self.VISIBLE)))
-        c.text((x, TOP + 24), plural(len(rows), "position") + ", newest first", font("bold", 7), FAINT)
+        c.text((x, TOP + 75), plural(len(rows), "position") + " · newest first", font("bold", 7), FAINT)
         for line, (age, alt, km) in enumerate(rows[self.top:self.top + self.VISIBLE]):
-            y = TOP + 34 + line * 12
-            c.text((x, y), ago(age), font("mono", 9), MUTED)
-            c.text_right(x + 96, y, "—" if alt is None else "%dft" % alt, font("mono", 9), TEXT)
-            c.text_right(W - 8, y, far(km), font("mono", 9), GOLD if km is not None else FAINT)
+            y = TOP + 86 + line * 10
+            c.text((x, y), ago(age), font("mono", 8), MUTED)
+            c.text_right(x + 88, y, "—" if alt is None else "%dft" % alt, font("mono", 8), TEXT)
+            c.text_right(W - 7, y, far(km), font("mono", 8), GOLD if km is not None else FAINT)
 
     def handle(self, key, app):
         step = {"UP": -1, "DOWN": 1, "PAGEUP": -self.VISIBLE, "PAGEDOWN": self.VISIBLE}.get(key.name)
@@ -336,7 +406,7 @@ class AircraftRoute(Screen):
 
 
 class Captures(Screen, ListMixin):
-    title = "CAPTURES"
+    title = "LOCAL CAPTURES"
     VISIBLE = 6
     refresh = 2.0
 
@@ -346,8 +416,8 @@ class Captures(Screen, ListMixin):
 
     def hints(self, app):
         if not self.entries():
-            return [("Esc", "Back")]
-        return [("D", "Delete"), ("F/X", "Move"), ("Esc", "Back")]
+            return [("U", "Upload logs"), ("Esc", "Back")]
+        return [("U", "Upload logs"), ("D", "Delete"), ("F/X", "Move"), ("Esc", "Back")]
 
     def entries(self):
         return skyview.captures(self.viewer.folder)
@@ -360,10 +430,11 @@ class Captures(Screen, ListMixin):
         entries = self.entries()
         if not entries:
             empty_state(c, "folder", "No captures saved yet",
-                        "Save one from the aircraft list. It is kept in quartermaster/aircraft.")
+                        "These are local track/frame files. U opens saved wardrive aircraft logs for upload.")
             return
         self.clamp(len(entries), self.VISIBLE)
         c.text((11, TOP - 1), plural(len(entries), "capture"), font("bold", 7), FAINT)
+        c.text_right(W - 11, TOP - 1, "Local files · U for wardrive uploads", font("bold", 7), MUTED)
         for line, entry in enumerate(entries[self.top:self.top + self.VISIBLE]):
             y = TOP + 10 + line * 17
             if self.top + line == self.index:
@@ -381,6 +452,10 @@ class Captures(Screen, ListMixin):
         app.toast("Capture deleted" if gone else "The capture could not be deleted", GOLD if gone else RED)
 
     def handle(self, key, app):
+        if key == "U":
+            from quartermaster.ui.screens.logs import Logs
+            app.push(Logs("aircraft"))
+            return True
         entries = self.entries()
         self.clamp(len(entries), self.VISIBLE)
         if self.move(key, len(entries), self.VISIBLE):

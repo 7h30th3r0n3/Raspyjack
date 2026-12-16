@@ -1,0 +1,34 @@
+{
+  "board": "scout-c5",
+  "chips": {
+    "esp32c5": {
+      "app": {
+        "offset": 131072,
+        "sha256": "913b45de6637e9462b2a5b6240aff4887b11c8bf20433b0721b5a0bf701b82b8",
+        "size": 972944,
+        "slice": "merged"
+      },
+      "bootloader_offset": 8192,
+      "flash_freq": "80m",
+      "flash_mode": "dio",
+      "flash_size": "4MB",
+      "merged": {
+        "file": "quartermaster-node-1.3.1-scout.1-esp32c5.bin",
+        "offset": 0,
+        "sha256": "6a79619a3bf7231c4253ffd019e91f78acd372f20bb32e9907f0aa56e9c501c8",
+        "size": 1104016
+      },
+      "partition_offsets": {
+        "nvs": 36864,
+        "ota_0": 131072,
+        "ota_1": 1900544,
+        "otadata": 61440,
+        "phy_init": 69632
+      },
+      "partition_table_offset": 32768
+    }
+  },
+  "profile": "scout",
+  "transport": "native-usb",
+  "version": "1.3.1-scout.1"
+}

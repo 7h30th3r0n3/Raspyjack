@@ -39,6 +39,54 @@ What the Hardware screen says about the stick:
 | It stopped. Trying again soon. | It restarts by itself. |
 | Removed. Listens again once it is back. | The cap was pulled off during a wardrive. Put it back and LoRa listens again within about 5 seconds. |
 
+## HackRF and PortaPack HRF mode (experimental)
+
+Quartermaster **1.5.6** adds an optional experimental HackRF aircraft source. It receives 1090 MHz ADS-B through the
+existing aircraft decoder, wardrive log and viewer. The default **Aircraft source > Default (RTL / system)**
+keeps the existing RTL-SDR and system-feed behavior. Physical reception and simultaneous scanning performance
+still require acceptance on each host.
+
+1. Connect the HackRF to a Linux host. On a PortaPack, enter **HRF / HackRF USB mode**; the standalone ADS-B
+   application on the PortaPack does not expose the host receiver. HackRF Pro and H4M Pro must present a
+   compatible HackRF USB identity and a complete USB serial number.
+2. Install the optional **hackrf** host tools and a compatible **FlightAware dump1090-fa** build for your host.
+   Quartermaster looks for `hackrf_transfer` and `dump1090-fa` (or a FlightAware build named `dump1090`).
+   Distribution packages differ; use the distribution or FlightAware installation instructions if the decoder
+   is absent. An arbitrary `dump1090` fork is not interchangeable. Quartermaster checks the required file input,
+   raw output and version capabilities before opening USB.
+3. Stop the wardrive and close the aircraft viewer. In **Settings > Aircraft source**, select
+   **HackRF (experimental)**. Under **HackRF receiver**, choose the connected serial, or use **Only connected
+   HackRF** when exactly one is attached. A saved serial is retained when unplugged and is never silently
+   replaced by another receiver.
+4. Leave **Aircraft (ADS-B)** on **Auto**, or select **On** to see status even when unplugged. Open
+   **Radio > Aircraft** to listen, or start a normal wardrive to record uploadable AIR logs. A usable GPS fix
+   and **Stop + save** retain the existing wardrive requirements.
+5. During a wardrive, the viewer shares the same receiver and frames. Close the viewer without ending the
+   wardrive; reception continues. Save and stop before a Spectrum check. Both features share a serial lock,
+   and other programs holding USB are reported rather than terminated.
+
+This profile uses **2.4 MS/s**, or **4.8 MB/s of IQ bytes**, at 1090 MHz. Signed samples are converted in bounded
+memory chunks to the unsigned samples expected by the decoder; no IQ file is written. The RF amplifier and
+antenna power stay off. The decoder uses CRC checks without two-bit error correction, and Quartermaster keeps
+its existing valid-frame admission rules. A missing, incompatible, busy or disconnected receiver is shown
+explicitly; selecting HackRF does not silently switch to an unrelated RTL receiver or system feed.
+
+The 2.4 MS/s profile follows the working low-rate integration, but HackRF's hardware documentation recommends
+at least 8 MS/s because of ADC and analog-filter behavior. It is not a claim of maximum sensitivity.
+Higher-rate sampling with filtered decimation would add load and is not part of this profile.
+See the [HackRF sampling-rate guidance](https://hackrf.readthedocs.io/en/latest/sampling_rate.html) and
+[FlightAware decoder source](https://github.com/flightaware/dump1090).
+
+On a **CardputerZero or Zero 2 W**, this receiver adds CPU work and USB traffic alongside Wi-Fi, Bluetooth and
+GPS. Software tests do not establish RF reception, power stability or wardrive throughput. Use an appropriate
+1090 MHz antenna and suitable USB power, and compare the saved performance report, GPS freshness, screen/audio
+responsiveness and network collection before relying on it. Switch **Aircraft source** back to **Default** to
+return to the existing receiver path. Optional tools do not become mandatory dependencies for regular users.
+
+Hackberry Lite needs a build pinned to a core that includes this backend; Desktop has a separate Linux adapter.
+The CardputerZero package alone does not update either application. Their own development guides identify the
+matching integration and test status. Native Windows reception is not provided by this Linux backend.
+
 ## Aircraft viewer
 
 The viewer shows the aircraft the stick hears right now. It works with or without a wardrive.
@@ -52,7 +100,7 @@ The viewer also opens from **Hardware**: when the RTL-SDR card says "Ready" or "
 
 **One aircraft.** Press **OK** on a row. You see everything it sent: ICAO code, callsign, squawk, category, barometric and GNSS height, ground speed, heading, vertical rate, position, distance from you, message count, and when it was first and last heard. A field the aircraft did not send says "Unknown". Quartermaster never fills in a guess. An aircraft that stands still has a ground speed of 0 kt and no direction, so its heading says "Unknown". An aircraft heard again after five minutes of silence starts afresh: only what it sends from then on is shown. Signal strength says "Unknown" with `rtl_adsb`, which does not report it.
 
-**The route.** Press **OK** again. The map shows the track the aircraft flew while you heard it. North is up. You are the green cross in the middle, and the two rings are the distances written beside the map, such as "Rings 25 / 50 km". The gold dot is the newest position, with a short line for its heading. The list beside it has the positions, newest first. Where the aircraft was not heard for two minutes, the line has a gap. Without a GPS fix the track is centered instead. The map keeps up to 240 positions of an aircraft, at most one a second. On a long flight they are kept further apart, and the line stays whole. The "Route" line of an aircraft counts every position heard, and a capture has every position heard while it runs.
+**The track.** Press **OK** again. The north-up diagram fits the received aircraft positions, with a scale bar in metres or kilometres. A hollow marker identifies the first retained position; the latest position is cyan, or amber when older than a minute. A direction arrow uses the aircraft's reported true ground track; when that is unknown, a diamond marks its position. A green cross shows you only when your GPS position is inside the fitted view; otherwise the screen says you are off map or have no fix. The position list is newest first. Gaps longer than two minutes stay disconnected. The diagram retains up to 240 positions; older points are thinned on long tracks. It is a local ground-track diagram, with approximate scale over large areas, not a basemap or an extrapolated route.
 
 Origin and destination are not sent by aircraft. The route is only the part of the flight you heard.
 
@@ -77,6 +125,7 @@ Good to know:
 - The files are written under hidden names and put on disk every few seconds. After a crash or a power cut, the capture is finished the next time the viewer opens.
 - A capture ends by itself at 128 MB, or when storage is almost full.
 - Captures are never uploaded.
+- In Quartermaster 1.5.6, **U > Upload logs** from the aircraft list or **Local Captures** opens saved wardrive AIR logs. It does not upload the track/frame capture. See [Find aircraft and mesh uploads](uploads.md#find-aircraft-and-mesh-uploads).
 - When a readsb or dump1090 of your own holds the stick, the viewer shows its aircraft. There are no raw frames then, so a capture has only the track file.
 
 ### The viewer and a wardrive
@@ -294,7 +343,7 @@ A ready image already has what the stick needs, so you do not need to restart fo
 
 **One aircraft.** Press **OK** on a row. Move the joystick up and down to read everything it sent. Press **OK** again for the route.
 
-**The route.** The map fills the screen, with the size of the rings under it. Move the joystick down for the positions, newest first, and up again for the map.
+**The track.** The north-up track fills the screen, with a scale bar and first/latest-position markers. Move the joystick down for the positions, newest first, and up again for the track. The receiver is marked only when it falls inside the fitted view.
 
 **Captures.** In the list of captures, **K3** offers **Delete**.
 
@@ -302,7 +351,7 @@ A ready image already has what the stick needs, so you do not need to restart fo
 | --- | --- |
 | <img src="../screens/diy/128/aircraft.png" width="256" alt="The aircraft viewer on the 1.44inch HAT: callsigns in a list, and the height, speed and distance of the one picked"> | <img src="../screens/diy/240/aircraft.png" width="240" alt="The aircraft viewer on the 1.3inch HAT: callsigns in a list, and the height, speed and distance of the one picked"> |
 | <img src="../screens/diy/128/aircraft-detail.png" width="256" alt="One aircraft on the 1.44inch HAT: its ICAO code, callsign, squawk, category and height"> | <img src="../screens/diy/240/aircraft-detail.png" width="240" alt="One aircraft on the 1.3inch HAT: its ICAO code, callsign, squawk, category, height, speed and position"> |
-| <img src="../screens/diy/128/aircraft-route.png" width="256" alt="The route of an aircraft on the 1.44inch HAT: its track on a map with rings at 10 and 20 km"> | <img src="../screens/diy/240/aircraft-route.png" width="240" alt="The route of an aircraft on the 1.3inch HAT: its track on a map with rings at 10 and 20 km"> |
+| <img src="../screens/diy/128/aircraft-route.png" width="256" alt="The route of an aircraft on the 1.44inch HAT: its received track, north arrow, scale bar and first/latest-position markers"> | <img src="../screens/diy/240/aircraft-route.png" width="240" alt="The route of an aircraft on the 1.3inch HAT: its received track, north arrow, scale bar and first/latest-position markers"> |
 
 ### Listen on a Pi
 

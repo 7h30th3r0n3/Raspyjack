@@ -11,16 +11,17 @@ import shutil
 import threading
 import time
 
-from quartermaster.aircraft import adsb
+from quartermaster.aircraft import adsb, hackrf
 from quartermaster.alerts.drive_watch import DriveWatch
 from quartermaster.logbook import wigle
 from quartermaster.logbook.gnss import gps_epoch
+from quartermaster.logbook.positions import FixIndex
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
 from quartermaster.lora import mesh, sx1262
 from quartermaster.radio import deepscan
 from quartermaster.radio.ble import BleScanner
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
-from quartermaster.system import faults, hardware, ownership, powerguard
+from quartermaster.system import faults, hardware, ownership, performance, powerguard
 from quartermaster.system.config import ignoring, is_mac
 
 MIN_FREE_BYTES = 32 * 1024 * 1024
@@ -50,6 +51,7 @@ DEFAULT_ROOT = Path(os.environ.get("QUARTERMASTER_HOME", str(Path.home() / "quar
 BANDS = {"2.4": {"2.4"}, "5": {"5"}, "6": {"6"}, "5+6": {"5", "6"}}
 # What a LoRa wardrive switches off, in its own copy of the settings: everything but the LoRa cap and the GPS.
 MESH_UNSAVED = "Cannot write the mesh log"
+AIRCRAFT_UNSAVED = "Cannot write the aircraft log"
 LORA_ONLY = {"ble": False, "adsb": False, "power_guard": False, "deep_scan": False, "direct_scan": False,
              "radio_tuning": False}
 SUMMARY_COLUMNS = ("MAC", "Type", "Name", "Security", "Channel", "FrequencyMHz", "Band", "FirstSeen", "LastSeen",
@@ -77,16 +79,7 @@ def _summary_row(d, tracker):
 
 def _settle(folder):
     """A file's new name lasts through a power cut only once its folder is on disk as well."""
-    try:
-        fd = os.open(str(folder), os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+    wigle.sync_folder(folder)
 
 
 def _summary_path(log):
@@ -121,7 +114,8 @@ def ignored_names(items):
 def leftovers(logs):
     """Whether a crash or a power cut left a log to finish."""
     try:
-        patterns = (wigle.JOURNAL_GLOB, adsb.JOURNAL_GLOB, mesh.JOURNAL_GLOB)
+        patterns = (wigle.JOURNAL_GLOB, adsb.JOURNAL_GLOB, mesh.JOURNAL_GLOB,
+                    ".quartermaster_*.aircraft.*.tmp", ".quartermaster_*.mesh.*.tmp")
         return any(any(Path(logs).glob(pattern)) for pattern in patterns)
     except OSError:
         return False
@@ -198,6 +192,7 @@ class Wardrive:
         self.clock = clock
         self.state = "idle"
         self.error = self.failed = self.write_fault = ""
+        self._journal_error = ""
         self.adapters = adapters
         self.ble = ble
         self._own_ble = ble is None
@@ -240,6 +235,8 @@ class Wardrive:
         self._lock = threading.RLock()
         self._holding = False
         self._hotplug = False
+        self.performance = performance.DrivePerformance()
+        self._performance_report = None
 
     @property
     def log_path(self):
@@ -283,6 +280,7 @@ class Wardrive:
     def _begin(self):
         if shutil.disk_usage(self.logs).free < MIN_FREE_BYTES:
             raise RuntimeError("Storage is almost full (under 32 MB free)")
+        self._taken.update(wigle.companion_log_names(self.logs))
         if self.lora_only:
             if not self._mesh_wanted(checked=False):
                 raise RuntimeError("The %s is not ready" % getattr(self.cap, "label", "LoRa cap"))
@@ -304,6 +302,8 @@ class Wardrive:
         plan = self._guard_on(chosen)
         chosen = self._scanning = self._deep_scan(chosen)
         self.fleet = self.fleet_class(chosen, self._wifi_sink, self.cfg.get("wifi_pause", 0.0))
+        if hasattr(self.fleet, "performance"):
+            self.fleet.performance = self.performance
         if plan["stagger"] and hasattr(self.fleet, "stagger"):
             self.fleet.stagger = plan["stagger"]
         self.state = "running"
@@ -502,19 +502,25 @@ class Wardrive:
             replan(self._lora_plan())
 
     def _sky_wanted(self):
-        """Whether aircraft are listened for now: On always, Auto while an RTL-SDR stick is plugged in."""
+        """On always; Auto when the selected receiver is plugged in. HackRF is explicitly opt-in."""
         mode = self.cfg.get("adsb", "auto")
         if mode == "auto":
             try:
+                if self.cfg.get("adsb_source") == "hackrf":
+                    found = (self.sdr or hackrf.devices)()
+                    return bool(hackrf.select_device(found, self.cfg.get("adsb_hackrf_serial", "")))
                 return bool((self.sdr or hardware.rtl_sdr_dongles)())
-            except OSError:
+            except (OSError, hackrf.Unavailable, ValueError):
                 return False
         return mode is True
 
     def _listen_sky(self):
+        source = {}
+        if self.cfg.get("adsb_source") == "hackrf":
+            source = dict(source="hackrf", serial=self.cfg.get("adsb_hackrf_serial", ""))
         self.aircraft = self.receiver(self.logs, self.gps, clock=self.clock, log=lambda: self.log_path,
                                       max_hdop=self.cfg.get("gps_max_hdop") or None,
-                                      epoch=lambda fix: gps_epoch(fix, self.clock()), gate=self._counting)
+                                      epoch=lambda fix: gps_epoch(fix, self.clock()), gate=self._counting, **source)
         self.aircraft.start(gps_epoch(self.gps.snapshot(), self.clock()))
 
     def _follow_sky(self):
@@ -598,18 +604,25 @@ class Wardrive:
 
     def _sync(self, force=False):
         """Rows wait in memory for the next one. Where nothing new is heard, that row may never come."""
+        began = time.monotonic()
         with self._lock:
             try:
                 if self.writer is not None:
                     self.writer.sync(force=force)
             except OSError as exc:
                 self._refused(exc)
+            for side, name in ((self.aircraft, "aircraft"), (self.mesh, "mesh")):
+                error = getattr(side, "write_error", None)
+                if error is not None:
+                    self._write_failed(error, name + " log")
+        self.performance.sync(time.monotonic() - began)
 
     def checkpoint(self, keep=False):
         """Put everything heard so far on disk now: the strongest and weakest sighting of every device, every row
-        that waits, the summary, and the aircraft and mesh nodes. After it a power cut loses nothing: the next start
-        finishes the log from what is on disk. With keep, the drive goes on doing this every LOW_BATTERY_SECONDS.
-        Returns whether there is a log on disk. A wardrive that is stopping saves everything itself."""
+        that waits, the summary, and the aircraft and mesh nodes. The next start can recover successfully flushed
+        journals; later observations still depend on the next save. With keep, repeat every LOW_BATTERY_SECONDS.
+        Returns whether there is saved data and every active journal checkpoint succeeded. A wardrive that is
+        stopping saves everything itself."""
         if self.state != "running" or self._stop.is_set():
             return False
         if keep:
@@ -620,30 +633,46 @@ class Wardrive:
             began = self._saved_at = time.monotonic()
             self._flush_extremes()
             self._sync(force=True)
-            _settle(self.logs)
+            journal_fault, journal_saved = None, False
+            checked = ["Cannot write the log folder", "Cannot write the summary"]
             try:
-                self._write_summary(final=False)
-            except Exception:
+                _settle(self.logs)
+            except OSError as exc:
+                self._write_failed(exc, "log folder")
+                journal_fault = "Cannot write the log folder: %s" % (exc.strerror or exc)
+            try:
+                if self._write_summary(final=False) is False and journal_fault is None:
+                    journal_fault = "Cannot write the summary: checkpoint incomplete"
+            except Exception as exc:
                 faults.note("Saving the summary")
-            mesh_fault = None
+                self._write_failed(exc, "summary")
+                journal_fault = journal_fault or "Cannot write the summary: checkpoint incomplete"
             for side, what in ((self.aircraft, "aircraft"), (self.mesh, "mesh")):
                 try:
                     if side is not None and hasattr(side, "checkpoint"):
                         side.checkpoint()
+                        checked.append("Cannot write the %s log" % what)
+                        journal_saved = bool(side.count) or journal_saved
                 except Exception as exc:
                     faults.note("Saving the %s journal" % what)
-                    if what == "mesh":
-                        mesh_fault = exc
+                    with self._lock:
+                        self._write_failed(exc, what + " log")
+                    if journal_fault is None:
+                        journal_fault = "Cannot write the %s log: %s" % (
+                            what, getattr(exc, "strerror", None) or exc)
             self._save_took = time.monotonic() - began
-            if self.lora_only:
-                # The mesh file is all a LoRa wardrive has: say so when it could not be written, until it can.
-                if mesh_fault is not None:
-                    self.error = "%s: %s" % (MESH_UNSAVED, getattr(mesh_fault, "strerror", None) or mesh_fault)
-                elif self.error.startswith(MESH_UNSAVED):
+            with self._lock:
+                # Keep a current journal fault until a successful retry, without masking a main log error.
+                previous = self._journal_error
+                if journal_fault is None and previous and not previous.startswith(tuple(checked)):
+                    journal_fault = previous
+                self._journal_error = journal_fault or ""
+                if journal_fault is not None:
+                    if not self.error or self.error.startswith((MESH_UNSAVED, AIRCRAFT_UNSAVED)):
+                        self.error = journal_fault
+                elif previous and self.error == previous:
                     self.error = ""
-        if self.lora_only:
-            return bool(self.mesh is not None and self.mesh.count) and not self.error
-        return self.log_path is not None and not self.error
+        return (self.log_path is not None or journal_saved) and journal_fault is None and not self.error
 
     def _keep_saving(self):
         if time.monotonic() - self._saved_at >= max(LOW_BATTERY_SECONDS, LOW_BATTERY_SHARE * self._save_took):
@@ -805,6 +834,12 @@ class Wardrive:
         an alert file an earlier wardrive began is cut back to where this one found it."""
         if self.state != "running":
             return
+        began = time.monotonic()
+        monitor_stats = None
+        try:
+            monitor_stats = self.deep.status() if self.deep is not None else None
+        except Exception:
+            faults.note("Reading final monitor measurements")
         self._stop.set()
         with self._staged:
             pass
@@ -856,9 +891,33 @@ class Wardrive:
                 self._write_summary()
             self._write_aircraft()
             self._write_mesh()
+            self.performance.finish()
+            try:
+                self._write_performance(time.monotonic() - began, monitor_stats)
+            except Exception:
+                faults.note("Finishing drive performance")
         else:
+            self.performance.finish()
             self._throw_away()
         _writing.discard(os.path.realpath(str(self.logs)))
+
+    def _write_performance(self, save_seconds, monitor_stats):
+        """A report about the whole drive beside each finished Wi-Fi log, never an upload candidate."""
+        found = self.performance.snapshot()
+        found.update(save_seconds=save_seconds, rows=self.rows, parts=len(self.log_paths),
+                     skipped_no_fix=self.skipped_no_fix, monitor_enabled=bool(self.cfg.get("deep_scan")))
+        monitor = performance.monitor_snapshot(monitor_stats)
+        if monitor is not None:
+            found["monitor"] = monitor
+        self._performance_report = found
+        try:
+            for log in self.log_paths:
+                performance.write(performance.path_for(log), found)
+        except (OSError, ValueError):
+            faults.note("Saving drive performance")
+
+    def performance_status(self):
+        return self._performance_report or self.performance.snapshot()
 
     def _throw_away(self):
         """Remove everything this wardrive put on disk. Only names this wardrive made are touched. What could not
@@ -889,9 +948,12 @@ class Wardrive:
                 Path(path).unlink(missing_ok=True)
             except OSError:
                 left = True
-        _settle(self.logs)
+        try:
+            _settle(self.logs)
+        except OSError:
+            left = True
         self.log_paths, self.rows, self.discarded = [], 0, True
-        self.error = self.write_fault = ""
+        self.error = self.write_fault = self._journal_error = ""
         self.failed = "Some files of this wardrive could not be removed" if left else ""
 
     def _write_aircraft(self):
@@ -927,13 +989,17 @@ class Wardrive:
                         self._taken.add(path.name)
                     self._made.append(path)
                     self.log_paths.append(path)
-                    _settle(self.logs)
+                    try:
+                        _settle(self.logs)
+                    except OSError as exc:
+                        # Keep collecting where file writes still work, but never hide the durability failure.
+                        self._write_failed(exc, "log folder")
                 self.writer.write_row(row)
                 if not self.extremes:
                     self.rows += 1
                 elif not self._holding:
                     self._end_if_full()
-                self.error = ""
+                self.error = self._journal_error
                 return True
             except OSError as exc:
                 self._refused(exc)
@@ -983,6 +1049,7 @@ class Wardrive:
         fix = self.gps.snapshot()
         now = gps_epoch(fix, self.clock())
         usable = fix if wigle.usable(fix, now, self.cfg.get("gps_max_hdop") or None) else None
+        self.performance.gps(usable is not None)
         fixes = self._fixes
         with self._fixes_lock:
             last = fixes[-1] if fixes else None
@@ -1015,17 +1082,24 @@ class Wardrive:
             self._position()
         return not self.waiting
 
-    def _placed(self, record, now, fix):
+    def _placement_index(self):
+        with self._fixes_lock:
+            fixes = tuple(self._fixes)
+        return FixIndex(fixes)
+
+    def _placed(self, record, now, fix, history=None):
         """When and where a node heard what it reports "lag" seconds late: the fix nearest that moment, its accuracy
         widened by the way driven between the two, and by the radio range of a wireless node."""
         lag = record.get("lag")
         if lag is None:
             return now, fix
         when = now - lag
-        if fix is None or not self._fixes:
+        if fix is None:
             return when, None
-        gap, found = min(((abs(epoch - when), earlier) for epoch, earlier in tuple(self._fixes)),
-                         key=lambda item: item[0])
+        nearest = (history if history is not None else self._placement_index()).nearest(when)
+        if nearest is None:
+            return when, None
+        gap, found = nearest
         spread = (found.get("speed") or 0.0) * gap + (AIR_RANGE_M if record.get("air") else 0.0)
         accuracy = wigle.accuracy_m(found)
         if spread and accuracy != "":
@@ -1033,28 +1107,44 @@ class Wardrive:
         return when, found
 
     def _wifi_sink(self, networks, adapter):
+        began = time.monotonic()
         _, now, fix = self._position()
         arrived = self.node_clock()
         min_rssi = self.cfg.get("min_rssi", -100)
         watch = self.watch
         if watch is not None:
             watch.offer_wifi(networks)      # first, so an alert never waits for the sweep to be logged
+        counts = {"observations": len(networks), "waiting": len(networks) if self.waiting else 0}
+        history = None
         for net in () if self.waiting else networks:
             try:
-                when, place = self._placed(net, now, fix)
+                if history is None and fix is not None and net.get("lag") is not None:
+                    history = self._placement_index()
+                when, place = self._placed(net, now, fix, history)
                 if not self._before_fix(net, arrived):
-                    self._wifi_seen(net, when, place, min_rssi)
+                    outcome, new = self._wifi_seen(net, when, place, min_rssi)
+                    counts[outcome] = counts.get(outcome, 0) + 1
+                    counts["new"] = counts.get("new", 0) + int(new)
+                else:
+                    counts["late"] = counts.get("late", 0) + 1
             except Exception:
+                counts["errors"] = counts.get("errors", 0) + 1
                 faults.note("Logging a Wi-Fi network")
+        # The monitor protocol merges listeners before handing networks over. Do not falsely attribute all of
+        # those sightings to the first USB adapter. Managed scanners and nodes keep their own contribution.
+        source = adapter or {}
+        if self.deep is not None and source.get("role") == "monitor":
+            source = {"interface": "monitor-pool", "monitor_pool": True, "external": True}
+        self.performance.batch(source, counts, time.monotonic() - began)
 
     def _wifi_seen(self, net, now, fix, min_rssi):
         if net["rssi"] < min_rssi or (self._bands and net["band"] not in self._bands):
-            return
+            return "filtered", False
         if not net["ssid"] and not self.cfg.get("log_hidden", True):
-            return
+            return "filtered", False
         ignored = net["bssid"] in self.ignore_macs or net["ssid"] in self.ignore_names
         with self._lock:
-            device, _, reason = self.tracker.observe(
+            device, new, reason = self.tracker.observe(
                 WIFI, net["bssid"], net["rssi"], now, fix, name=net["ssid"], security=net["security"],
                 capabilities=net["capabilities"], channel=net["channel"], frequency=net["frequency"],
                 band=net["band"], ignored=ignored)
@@ -1062,6 +1152,7 @@ class Wardrive:
                 self._log(WIFI, _record(device), net["rssi"], fix, now)
             elif fix is None:
                 self.skipped_no_fix += 1
+            return "filtered" if ignored else "with_fix" if fix is not None else "without_fix", new and not ignored
 
     def _ble_loop(self):
         interval = self.cfg.get("ble_interval", 1.0)
@@ -1106,9 +1197,12 @@ class Wardrive:
         arrived = self.node_clock()
         include_random = self.cfg.get("ble_random", True)
         min_rssi = self.cfg.get("min_rssi", -100)
+        history = None
         for item in seen:
             try:
-                when, place = self._placed(item, now, fix)
+                if history is None and fix is not None and item.get("lag") is not None:
+                    history = self._placement_index()
+                when, place = self._placed(item, now, fix, history)
                 early = self._before_fix(item, arrived)
                 self._ble_seen(item, last_rssi, when, place, include_random, min_rssi, early)
             except Exception:
@@ -1206,9 +1300,10 @@ class Wardrive:
         log = self.log_path
         if log is None:
             self._old_summaries(None)
-            return
+            return True
         path = _summary_path(log)
         tmp, aside = path.with_name("." + path.name), self._aside or path.with_name("." + path.name + ".part")
+        saved = False
         try:
             fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8", newline="") as out:
@@ -1222,21 +1317,20 @@ class Wardrive:
                 out.flush()
                 wigle.fsync(out.fileno())
             os.replace(tmp, path)
+            _settle(path.parent)
+            saved = True
             if not final:
                 self._summaries.add(path)
         except (OSError, ValueError) as exc:
-            if final:
-                self._write_failed(exc, "summary")
-            else:
-                faults.note("Saving the summary")
-        for hidden in (tmp, aside) if final else (tmp,):
+            self._write_failed(exc, "summary")
+        for hidden in (tmp, aside) if final and saved else (tmp,):
             try:
                 hidden.unlink(missing_ok=True)
             except OSError:
                 pass
-        if final:
+        if final and saved:
             self._old_summaries(path)
-        _settle(path.parent)
+        return saved
 
     def _old_summaries(self, kept):
         """A summary saved early under the name of a part that held no rows in the end goes with that part."""

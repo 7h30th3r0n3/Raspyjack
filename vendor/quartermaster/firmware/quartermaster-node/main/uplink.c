@@ -12,6 +12,7 @@
 
 #include "chip.h"
 #include "node.h"
+#include "profile.h"
 
 #define QUEUE_LEN 128
 #define RX_BUF 512
@@ -54,6 +55,7 @@ static uint32_t seq;
 static volatile int host_port = PORT_UNKNOWN;
 static volatile bool writing;
 static bool gpio_link;
+static TaskHandle_t receiver;
 
 static int port_write(int port, const char *s, size_t n)
 {
@@ -62,6 +64,9 @@ static int port_write(int port, const char *s, size_t n)
             return -1;
         }
         return usb_serial_jtag_write_bytes(s, n, 0) == (int)n;
+    }
+    if (NODE_SCOUT_USB) {
+        return -1;
     }
     uart_port_t uart = UART_PORT;
     if (port == PORT_GPIO) {
@@ -91,6 +96,17 @@ static void emit(const char *s, int n)
     }
 }
 
+static void deliver(const char *line, int n)
+{
+    if (node.role == ROLE_AIR) {
+        if (n > 0) {
+            air_line(line, n);
+        }
+    } else {
+        emit(line, n);
+    }
+}
+
 static void write_rec(const rec_t *r)
 {
     char line[PROTO_LINE_MAX + 1];
@@ -117,6 +133,12 @@ static void write_rec(const rec_t *r)
     case 'H': {
         proto_hello_t h;
         node_hello(&h);
+        /* Keep identity metadata and HELLO together in one queued record.
+         * Neither frame consumes the observation sequence counter. */
+        n = proto_identity(line, sizeof(line), &h);
+        if (n > 0) {
+            deliver(line, n);
+        }
         n = proto_hello(line, sizeof(line), &h);
         break;
     }
@@ -130,13 +152,7 @@ static void write_rec(const rec_t *r)
         n = wire_join_line(line, sizeof(line), seq++, &r->j);
         break;
     }
-    if (node.role == ROLE_AIR) {
-        if (n > 0) {
-            air_line(line, n);
-        }
-    } else {
-        emit(line, n);
-    }
+    deliver(line, n);
 }
 
 static void drain_raw(void)
@@ -204,7 +220,7 @@ static void rx_task(void *arg)
             rx_bytes(PORT_USB, &lines[PORT_USB], b, n);
             got += n;
         }
-        n = uart_read_bytes(UART_PORT, b, sizeof(b), 0);
+        n = NODE_SCOUT_USB ? 0 : uart_read_bytes(UART_PORT, b, sizeof(b), 0);
         if (n > 0) {
             rx_bytes(PORT_UART, &lines[PORT_UART], b, n);
             got += n;
@@ -250,17 +266,25 @@ void uplink_init(size_t tx_buf, bool gpio)
         .flow_ctrl = UART_HW_FLOWCTRL_DISABLE,
         .source_clk = UART_SCLK_DEFAULT,
     };
-    ESP_ERROR_CHECK(uart_driver_install(UART_PORT, RX_BUF, tx_buf, 0, NULL, 0));
-    ESP_ERROR_CHECK(uart_param_config(UART_PORT, &cfg));
-    ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_TX, UART_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
-    if (gpio) {
+    if (!NODE_SCOUT_USB) {
+        ESP_ERROR_CHECK(uart_driver_install(UART_PORT, RX_BUF, tx_buf, 0, NULL, 0));
+        ESP_ERROR_CHECK(uart_param_config(UART_PORT, &cfg));
+        ESP_ERROR_CHECK(uart_set_pin(UART_PORT, UART_TX, UART_RX, UART_PIN_NO_CHANGE, UART_PIN_NO_CHANGE));
+    }
+    if (gpio && !NODE_SCOUT_USB) {
         gpio_init(tx_buf, &cfg);
     }
     queue = xQueueCreate(QUEUE_LEN, sizeof(rec_t));
     raw = xRingbufferCreate(tx_buf, RINGBUF_TYPE_NOSPLIT);
     assert(queue && raw);
-    xTaskCreate(tx_task, "uplink", 4096, NULL, 5, NULL);
-    xTaskCreate(rx_task, "cmd", 6144, NULL, 6, NULL);
+    ESP_ERROR_CHECK(xTaskCreate(tx_task, "uplink", 4096, NULL, 5, NULL) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+}
+
+void uplink_start(void)
+{
+    if (!receiver) {
+        ESP_ERROR_CHECK(xTaskCreate(rx_task, "cmd", 6144, NULL, 6, &receiver) == pdPASS ? ESP_OK : ESP_ERR_NO_MEM);
+    }
 }
 
 static bool put(const rec_t *r, TickType_t wait)
@@ -326,7 +350,9 @@ void uplink_flush(uint32_t ms)
         }
         vTaskDelay(1);
     } while (node_ms() - start < ms);
-    uart_wait_tx_done(UART_PORT, pdMS_TO_TICKS(50));
+    if (!NODE_SCOUT_USB) {
+        uart_wait_tx_done(UART_PORT, pdMS_TO_TICKS(50));
+    }
     if (gpio_link) {
         uart_wait_tx_done(GPIO_PORT, pdMS_TO_TICKS(50));
     }

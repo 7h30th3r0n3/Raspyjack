@@ -3,7 +3,7 @@
 import os
 import re
 
-from quartermaster.aircraft import adsb
+from quartermaster.aircraft import adsb, hackrf
 from quartermaster.lora import mesh, sx1262
 from quartermaster.system import hardware, powerguard
 from quartermaster.ui.gfx import (AMBER, BAND_COLOR, BG, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, LINE,
@@ -269,15 +269,25 @@ class Hardware(Screen):
     def aircraft_card(app, status):
         """The RTL-SDR stick, when aircraft are on in Settings or one is plugged in. On Auto, while one is plugged
         in or the wardrive listens with it."""
-        plugged, on = getattr(app.hw, "sdr", []), app.cfg.get("adsb", "auto")
+        selected_hackrf = app.cfg.get("adsb_source") == "hackrf"
+        plugged = getattr(app.hw, "hackrfs" if selected_hackrf else "sdr", [])
+        on = app.cfg.get("adsb", "auto")
         live = status.get("adsb") if status is not None else None
-        if not plugged and (on is False or on == "auto" and live is None):
+        if not selected_hackrf and not plugged and (on is False or on == "auto" and live is None):
             return None
-        card = {"tag": "SDR", "color": GOLD, "title": "Radio for aircraft (RTL-SDR)"}
+        card = {"tag": "SDR", "color": GOLD, "title": "Aircraft (HackRF experimental)" if selected_hackrf else
+                "Radio for aircraft (RTL-SDR)"}
+        detail = ""
         if on is False:
             state = adsb.OFF
         elif live is not None:
             state = live["state"]
+            detail = live.get("detail", "") if selected_hackrf else ""
+        elif selected_hackrf:
+            ready, detail = hackrf_ready(app)
+            state = adsb.READY if ready else adsb.NO_TOOLS if plugged else adsb.NO_DONGLE
+            if ready:
+                detail = "Ready: 1090 MHz, 2.4 MS/s. Extra CPU and USB load."
         elif not plugged:
             state = adsb.NO_DONGLE
         elif getattr(app.hw, "sky_use", "") == adsb.SYSTEM:
@@ -286,7 +296,7 @@ class Hardware(Screen):
             state = adsb.NO_TOOLS
         else:
             state = getattr(app.hw, "sky_use", "") or adsb.READY
-        card["detail"] = (adsb.PI_WORDS if app.square else adsb.WORDS)[state]
+        card["detail"] = detail or (adsb.PI_WORDS if app.square else adsb.WORDS)[state]
         view = ("K3: Aircraft" if app.square else "A: viewer") if sky_ready(app)[0] else ""
         if state in (adsb.RUNNING, adsb.SYSTEM):
             count = "%d aircraft" % live["aircraft"] if live is not None else ""
@@ -411,6 +421,19 @@ class Hardware(Screen):
         return super().handle(key, app)
 
 
+def hackrf_ready(app):
+    """USB identity and installed tools only; the receiver probes capabilities on its worker thread."""
+    try:
+        hackrf.select_device(getattr(app.hw, "hackrfs", []), app.cfg.get("adsb_hackrf_serial", ""))
+    except (hackrf.Unavailable, ValueError) as exc:
+        return False, str(exc)
+    if not getattr(app.hw, "hackrf_tools", None):
+        return False, "Install hackrf and compatible dump1090-fa tools; put PortaPack in HRF mode"
+    if getattr(getattr(app, "sticks", None), "holder", ""):
+        return False, "Close the active SDR tool first"
+    return True, ""
+
+
 def sky_ready(app):
     """Whether the aircraft viewer can show anything now, and why not: an RTL-SDR stick must be plugged in and
     rtl_adsb installed. During a wardrive the viewer reads what the wardrive hears, so the wardrive must listen."""
@@ -418,8 +441,13 @@ def sky_ready(app):
         live = app.drive.aircraft
         if live is None:
             return False, "This wardrive does not listen for aircraft"
-        state = live.status()["state"]
-        return state in (adsb.RUNNING, adsb.SYSTEM), (adsb.PI_WORDS if app.square else adsb.WORDS).get(state, "")
+        status = live.status()
+        state = status["state"]
+        detail = status.get("detail") if app.cfg.get("adsb_source") == "hackrf" else ""
+        return state in (adsb.RUNNING, adsb.SYSTEM), detail or \
+            (adsb.PI_WORDS if app.square else adsb.WORDS).get(state, "")
+    if app.cfg.get("adsb_source") == "hackrf":
+        return hackrf_ready(app)
     use = getattr(app.hw, "sky_use", "")
     if use == adsb.SYSTEM:
         return True, ""

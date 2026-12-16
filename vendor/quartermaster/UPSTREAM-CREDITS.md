@@ -1,6 +1,6 @@
 ## Credits
 
-Recon and Drive Alerts build on this work and research:
+Quartermaster builds on this work and research:
 
 - SquachWatch, created by Talking Sasquach, through [SquachWatch-CYD](https://github.com/skizzophrenic/SquachWatch-CYD) by skizzophrenic, GPL-3.0, at commit `b90ea77a3f057604a2d4b11c9384bb28a00c57df`: the detection types with their names and order, how trackers split into Samsung, Google and Tile, the camera, body camera, ALPR, doorbell, drone, glasses, fleet camera, dashcam, fleet router and smart speaker address prefixes with their registry grades, camera maker IDs, the grades of each signature, the Wi-Fi client look-up of Deep scan, hotspot names, AirTag owner and HomePod adverts, evil twin, flood and burst checks, My alerts, and the LoRaWAN frame layout, NetID registry and one-alert-per-operator rule.
 - [Dragon Detector](https://github.com/valleytechsolutions/dragon-detector) by Valleytech Custom Solutions, MIT: the classifier Recon is ported from, its alert rules, its tone queue, the alerts it sends over USB, and the We-Vibe and Satisfyer services and the `LOVE-` names of its Adult Mode.
@@ -18,6 +18,7 @@ Recon and Drive Alerts build on this work and research:
 - The [ESP32 Dual Band Wardriver](https://github.com/justcallmekoko/ESP32DualBandWardriver) by [justcallmekoko](https://github.com/justcallmekoko), MIT, and the Pager node in his [Hak5 Pager payloads](https://github.com/justcallmekoko/wifipineapplepager-payloads): what an external 6 GHz node says to a Dual Band Wardriver core, which JCMK node mode follows, and how a core shares channels out between its nodes, which Quartermaster's own nodes do too. The JCMK logo on the Node tile belongs to justcallmekoko.
 - The Wardrift logo on the Stats pages belongs to [Wardrift](https://wardrift.net). The WiGLE and WDGWars logos, which the Stats pages read from the two sites, belong to [WiGLE](https://wigle.net) and [WDGWars](https://wdgwars.pl).
 - The IEEE registration authority (address prefixes), the Bluetooth SIG assigned numbers, the Google Find Hub specification and OpenDroneID (ASTM F3411).
+- [PINGEQUA Lab](https://www.pingequa.com/products/cardputer-adv-scout-cap) created the Scout Cap hardware and its [factory firmware adaptations](https://github.com/pingequalab/scout-cap-firmware). That firmware builds on 7h30th3r0n3's Evil-M5Project ESP32-C5 companion firmware, with both authors credited under its [MIT license](https://github.com/pingequalab/scout-cap-firmware/blob/main/LICENSE). Quartermaster maintains the experimental CardputerZero adaptation described in the [Scout Cap guide](docs/Scout-Cap.md).
 
 ### Thanks
 
@@ -31,13 +32,14 @@ Recon and Drive Alerts build on this work and research:
 - Awok ([AWOK Dynamics](https://awokdynamics.com))
 - [dag nazty](https://github.com/dagnazty)
 - Talking Sasquach, creator of SquachWatch
+- [PINGEQUA Lab](https://www.pingequa.com)
 
 ## Made by Valleytech Solutions
 
 <p align="center">
-  <img src="assets/brand/vts-logo-tile.png" width="140" alt="Valleytech Solutions logo">
+  <img src="https://raw.githubusercontent.com/valleytechsolutions/Quartermaster/v1.5.6/assets/brand/vts-logo-tile.png" width="140" alt="Valleytech Solutions logo">
   &nbsp;&nbsp;&nbsp;
-  <img src="assets/brand/bwm-logo-tile.png" width="140" alt="BWM logo">
+  <img src="https://raw.githubusercontent.com/valleytechsolutions/Quartermaster/v1.5.6/assets/brand/bwm-logo-tile.png" width="140" alt="BWM logo">
 </p>
 
 <p align="center">

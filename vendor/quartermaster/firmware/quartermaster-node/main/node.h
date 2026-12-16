@@ -3,11 +3,14 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "esp_app_desc.h"
 #include "freertos/FreeRTOS.h"
 #include "proto.h"
 #include "wire.h"
+#include "profile.h"
 
-#define NODE_FW "1.3.0"
+/* Share the image descriptor's version with USB greetings and wireless pairing. */
+#define NODE_FW (esp_app_get_description()->version)
 #define NODE_WIFI_MAX 2048
 #define NODE_BLE_MAX 1024
 #define NODE_HOST_TIMEOUT_MS 30000
@@ -41,6 +44,7 @@ size_t node_load(const char *key, void *d, size_t cap);
 void node_erase(const char *key);
 
 void uplink_init(size_t tx_buf, bool gpio);
+void uplink_start(void);
 bool uplink_wifi(const proto_wifi_t *w, uint32_t t, TickType_t wait);
 bool uplink_ble(const proto_ble_t *b, uint32_t t, TickType_t wait);
 void uplink_ack(const char *cmd, bool ok, const char *detail);

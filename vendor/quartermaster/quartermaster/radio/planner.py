@@ -199,6 +199,58 @@ def _bands_split(items, nodes, times, weight, busy):
     return shares
 
 
+def _restricted_blocks(items, nodes, times, weight, busy):
+    """Keep block-node runs intact when some C5s scan only 5 GHz.
+
+    Order the nodes by band support, then find the fastest contiguous partition that each can scan. Empty runs
+    let a node wait when the global band setting excludes its band. Only non-block nodes take extra channels.
+    """
+    able = [(n, c) for n, c in nodes if {"wifi24", "wifi5"} & c]
+    ordered = sorted(able, key=lambda item: (0 if "wifi5" not in item[1] else
+                                           2 if "wifi24" not in item[1] else 1, item[0]))
+    bands = {n: {b for b, cap in (("2.4", "wifi24"), ("5", "wifi5")) if cap in c} for n, c in able}
+    items = [item for item in items if any(item[0] in bands[n] for n, _ in able)]
+    skipped = [item for item in items if item[0] == "5" and item[1] in BLOCK_SKIPS]
+    items = [item for item in items if item not in skipped]
+    sums = [0]
+    for band, ch in items:
+        sums.append(sums[-1] + cost(band, ch, times))
+    best = {(0, 0): (0, 0, None)}
+    for k, (node_id, _) in enumerate(ordered, 1):
+        invalid = [0]
+        for band, _ in items:
+            invalid.append(invalid[-1] + (band not in bands[node_id]))
+        for j in range(len(items) + 1):
+            choice = None
+            for i in range(j + 1):
+                before = best.get((k - 1, i))
+                if before is None or invalid[j] != invalid[i]:
+                    continue
+                cross = int(i < j and items[i][0] != items[j - 1][0])
+                score = (max(before[0], (sums[j] - sums[i]) * weight[node_id]), before[1] + cross, i)
+                if choice is None or score[:2] < choice[:2]:
+                    choice = score
+            if choice is not None:
+                best[(k, j)] = choice
+    shares = {n: [] for n, _ in nodes}
+    j = len(items)
+    for k in range(len(ordered), 0, -1):
+        i = best[(k, j)][2]
+        shares[ordered[k - 1][0]] = items[i:j]
+        j = i
+    free = [n for n, c in nodes if "wifi5" in c and "block" not in c]
+    for item in skipped:
+        if free:
+            taker = min(free, key=lambda n: (_load(shares[n], weight[n], times), n))
+            shares[taker].append(item)
+    for item in busy:
+        free = [n for n, c in nodes if "wifi24" in c and "block" not in c and item not in shares[n]]
+        if free:
+            taker = min(free, key=lambda n: ("5" in bands[n], _load(shares[n], weight[n], times), n))
+            shares[taker].append(item)
+    return shares
+
+
 def split(country, nodes, times=TIMES, bands=None, slow=(), relayed=()):
     """{node id: [(band, channel)]} for nodes given as (node id, capabilities), on the bands kept (None: all). The
     nodes in `slow` are wireless nodes, those in `relayed` reach the hub through another node.
@@ -210,12 +262,14 @@ def split(country, nodes, times=TIMES, bands=None, slow=(), relayed=()):
     weight = {node_id: AIR_RELAYED if node_id in relayed else AIR_SLOWER if node_id in slow else 1.0
               for node_id, _ in nodes}
     able = [(n, c) for n, c in nodes if {"wifi24", "wifi5"} & c]
-    mixed = any("block" in caps for _, caps in nodes) or \
+    blocks = any("block" in caps for _, caps in nodes)
+    mixed = blocks or \
         (any("wifi24" in c and "wifi5" not in c for _, c in able) and any({"wifi24", "wifi5"} <= c for _, c in able))
-    if mixed and all("wifi24" in c for _, c in able):
+    if mixed and (blocks or all("wifi24" in c for _, c in able)):
         base = [item for item in channels(country) if bands is None or item[0] in bands]
         busy = [("2.4", ch) for ch in BUSY if ("2.4", ch) in base] if len(nodes) >= BUSY_FROM else []
-        shares = _bands_split(base, nodes, times, weight, busy)
+        splitter = _restricted_blocks if any("wifi24" not in c for _, c in able) else _bands_split
+        shares = splitter(base, nodes, times, weight, busy)
         return {node_id: sorted(share, key=lambda item: (item[0] != "2.4", item[1]))
                 for node_id, share in shares.items()}
     items = _items(country, len(nodes), bands)

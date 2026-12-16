@@ -25,8 +25,8 @@ import subprocess
 import threading
 import time
 
-from quartermaster.aircraft import mode_s
-from quartermaster.logbook import wigle
+from quartermaster.aircraft import hackrf, mode_s
+from quartermaster.logbook import recovery, wigle
 from quartermaster.system import faults, hardware
 
 POLL_SECONDS = 5.0
@@ -73,6 +73,8 @@ _help = {}
 _no_rtlsdr = set()
 _children = set()
 _children_lock = threading.Lock()
+_hackrf_help = {}
+_hackrf_help_lock = threading.Lock()
 
 
 def is_aircraft(path):
@@ -108,6 +110,61 @@ def find_readsb(which=shutil.which):
 
 def find_rtl_adsb(which=shutil.which):
     return _find("rtl_adsb", RTL_ADSB_PATHS, which)
+
+
+def find_hackrf_tools(which=shutil.which):
+    """Installed paths only, suitable for hardware status without opening USB."""
+    transfer = which("hackrf_transfer")
+    decoder = which("dump1090-fa") or which("dump1090")
+    return hackrf.Tools(transfer, decoder) if transfer and decoder else None
+
+
+def hackrf_tools(which=shutil.which):
+    """Probe each installed tool revision once; failures are bounded and cached too."""
+    tools = find_hackrf_tools(which)
+    if tools is None:
+        raise hackrf.Unavailable("Install hackrf and dump1090-fa for HackRF aircraft reception")
+    key = [id(hackrf.probe)]
+    for path in (tools.transfer, tools.decoder):
+        try:
+            info = os.stat(path)
+            key.append((path, info.st_mtime_ns, info.st_size))
+        except OSError:
+            key.append((path, None, None))
+    key = tuple(key)
+    with _hackrf_help_lock:
+        if key not in _hackrf_help:
+            try:
+                result = (hackrf.probe(tools.transfer, tools.decoder), "")
+            except hackrf.Unavailable as exc:
+                result = (None, str(exc))
+            if len(_hackrf_help) >= 8:
+                _hackrf_help.pop(next(iter(_hackrf_help)))
+            _hackrf_help[key] = result
+        tools, error = _hackrf_help[key]
+    if tools is None:
+        raise hackrf.Unavailable(error)
+    return tools
+
+
+def hackrf_present(found, serial):
+    try:
+        hackrf.select_device(found, serial)
+        return True
+    except (hackrf.Unavailable, ValueError):
+        return False
+
+
+def hackrf_stopped(proc, plugged):
+    """A native transport has in-memory diagnostics instead of an rtl_adsb log."""
+    if not plugged:
+        return NO_DONGLE, "The selected HackRF was unplugged or left HackRF USB mode"
+    said = " ".join(proc.stderr_tail().values()).lower()
+    if any(word in said for word in ("permission", "access denied", "error_access")):
+        return DENIED, "HackRF USB permission was denied. Check its udev rules"
+    if any(word in said for word in ("resource busy", "error_busy", "claim_interface")):
+        return BUSY, "Another program is using this HackRF"
+    return FAILED, proc.error or "HackRF reception stopped. Trying again soon"
 
 
 def find_decoder(which=shutil.which, runner=subprocess.run):
@@ -340,16 +397,7 @@ def _replace(path, write):
 
 
 def settle(folder):
-    try:
-        fd = os.open(str(folder), os.O_RDONLY)
-    except OSError:
-        return
-    try:
-        os.fsync(fd)
-    except OSError:
-        pass
-    finally:
-        os.close(fd)
+    wigle.sync_folder(folder)
 
 
 def write(path, sky, now):
@@ -378,37 +426,13 @@ def write(path, sky, now):
 def save_journal(journal, sky, name, now):
     data = json.dumps(sky.dump(name, now), separators=(",", ":")).encode("utf-8")
     _replace(Path(journal), lambda out: out.write(data))
+    settle(Path(journal).parent)
     sky.changed = False
 
 
 def recover(logs):
     """Finish the aircraft files of a wardrive that a crash or a power cut ended. Returns the files written."""
-    logs, done = Path(logs), []
-    for journal in sorted(logs.glob(JOURNAL_GLOB)):
-        try:
-            data = json.loads(journal.read_text(encoding="utf-8"))
-            name = data.get("name")
-            if not isinstance(name, str) or not _NAME.fullmatch(name):
-                name = journal.name[1:].replace(".json.part", ".json.gz")
-            target = logs / name
-            if not target.exists() and _number(data.get("now")) is not None:
-                if write(target, Sky.restore(data), data["now"]):
-                    done.append(target)
-        except OSError:
-            faults.note("Finishing an earlier aircraft log")
-            continue
-        except (ValueError, AttributeError):
-            pass
-        try:
-            journal.unlink(missing_ok=True)
-        except OSError:
-            pass
-    for leftover in logs.glob(".quartermaster_*.aircraft.*.tmp"):
-        try:
-            leftover.unlink(missing_ok=True)
-        except OSError:
-            pass
-    return done
+    return recovery.companions(logs, "aircraft", _NAME, Sky.restore, write)
 
 
 def load(path):
@@ -431,6 +455,49 @@ def rebased(data, now):
             if _number(item.get(key)) is not None:
                 item[key] = round(item[key] + shift, 1)
         out.append(item)
+    return out
+
+
+def wdgwars_records(data):
+    """WDGWars' signed aircraft payload, using each aircraft's own saved position and observation time.
+
+    WatchDogsGo's uploader sends a date string as first_seen. Our dump1090 file stores the position's age,
+    not the first-ever sighting, so reconstruct that saved observation time; never date it at upload time.
+    Missing optional altitude, speed and heading use the official client's zero defaults. No position or
+    observation time is inferred from the receiver, and the original dump1090 document is left intact.
+    """
+    epoch = _number(data.get("now"))
+    if epoch is None:
+        return []
+    out, taken = [], set()
+    for item in data.get("aircraft") or ():
+        if not isinstance(item, dict):
+            continue
+        code = item.get("hex")
+        if not isinstance(code, str):
+            continue
+        code = code.lower()
+        if not _HEX.fullmatch(code) or code in taken:
+            continue
+        lat, lon = _number(item.get("lat")), _number(item.get("lon"))
+        if lat is None or lon is None or not (-90 <= lat <= 90 and -180 <= lon <= 180) or \
+                abs(lat) < 1e-6 and abs(lon) < 1e-6:
+            continue
+        age = _number(item.get("seen_pos") if "seen_pos" in item else item.get("seen"))
+        if age is None or age < 0:
+            continue
+        when = epoch - age
+        if not wigle.MIN_EPOCH <= when <= 253402300799:  # Last second representable as a four-digit year.
+            continue
+        try:
+            stamp = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(when))
+        except (OverflowError, OSError, ValueError):
+            continue
+        out.append({"icao": code, "callsign": _text(item.get("flight"), 8), "lat": lat, "lon": lon,
+                    "alt_ft": int(_number(item.get("alt_baro")) or 0),
+                    "speed_kt": int(_number(item.get("gs")) or 0),
+                    "heading": int(_number(item.get("track")) or 0), "first_seen": stamp, "type": "ADSB"})
+        taken.add(code)
     return out
 
 
@@ -570,6 +637,9 @@ def end(proc, kill=None, wait=STOP_WAIT):
     kill = kill or os.killpg
     with _children_lock:
         _children.discard(proc)
+    if isinstance(proc, hackrf.Transport):
+        proc.stop()
+        return
     if proc.poll() is not None:
         return
     for sig, seconds in ((signal.SIGTERM, wait), (signal.SIGKILL, 1.0)):
@@ -653,9 +723,12 @@ class Receiver:
     def __init__(self, logs, gps, clock=time.time, log=None, launcher=subprocess.Popen, which=shutil.which,
                  dongles=hardware.rtl_sdr_dongles, feeds=SYSTEM_FEEDS, out=None, cpus=os.cpu_count,
                  runner=subprocess.run, kill=None, poll=POLL_SECONDS, max_hdop=None, epoch=None, tools=shutil.which,
-                 mono=None, gate=None):
+                 mono=None, gate=None, source="auto", serial="", hackrfs=None):
         self.logs, self.gps, self.clock, self.log = Path(logs), gps, clock, log or (lambda: None)
         self.gate = gate or (lambda: True)
+        self.source, self.serial = source, serial
+        self.hackrfs = hackrfs or hackrf.devices
+        self._hackrf_serial, self._source_detail = "", ""
         self.epoch = epoch or (lambda fix: self.clock())
         self.launcher, self.which, self.dongles, self.feeds = launcher, which, dongles, feeds
         self.out, self.cpus, self.runner, self.kill, self.poll = out, cpus, runner, kill, poll
@@ -668,6 +741,7 @@ class Receiver:
         self.tap = None
         self.target = self.journal = self.started = None
         self._journaled = self._failed_at = None
+        self.write_error = None
         self._last, self._blind = None, False
         self._unplugged = False
         self._offset = self._shut = None
@@ -680,7 +754,8 @@ class Receiver:
         return len(self.sky)
 
     def status(self):
-        return {"state": self.state, "aircraft": len(self.sky), "detail": WORDS.get(self.state, "")}
+        return {"state": self.state, "aircraft": len(self.sky),
+                "detail": self._source_detail or WORDS.get(self.state, "")}
 
     def prepare(self, epoch):
         """Name the file after the wardrive's start, for a wardrive that ends without a WiGLE log."""
@@ -730,13 +805,17 @@ class Receiver:
             return path if written else None
 
     def checkpoint(self):
-        """Put the aircraft heard so far on disk now, so that a power cut loses none of them."""
+        """Flush the current aircraft journal so startup recovery can finish it after an interruption."""
         with self._lock:
             if self.journal is None or not len(self.sky):
                 return
             self._journaled = time.monotonic()
-            save_journal(self.journal, self.sky, self.name().name, self._now())
-            settle(self.journal.parent)
+            try:
+                save_journal(self.journal, self.sky, self.name().name, self._now())
+            except OSError as exc:
+                self.write_error = exc
+                raise
+            self.write_error = None
 
     def discard(self):
         """Throw the aircraft of this wardrive away: nothing is written and the journal goes. False when it could
@@ -808,21 +887,21 @@ class Receiver:
             self._connect()
         self._read()
         if self.sky.changed and time.monotonic() - self._journaled >= JOURNAL_SECONDS:
-            self._journaled = time.monotonic()
-            with self._lock:
-                try:
-                    save_journal(self.journal, self.sky, self.name().name, self._now())
-                except OSError:
-                    faults.note("Saving the aircraft journal")
+            try:
+                self.checkpoint()
+            except OSError:
+                faults.note("Saving the aircraft journal")
 
     def _watch(self):
         """Notice that the decoder ended, that the system's copy went quiet, or that the GPS has a fix for a readsb
         started without one: it is started again with the position, so that its own range check works."""
         proc = self.proc
-        if proc is not None and proc.poll() is None and not self.dongles():
+        if proc is not None and proc.poll() is None and not self._plugged():
             self._unplugged = True
             end(proc, self.kill)
         if proc is not None and proc.poll() is not None:
+            native = isinstance(proc, hackrf.Transport)
+            native_status = hackrf_stopped(proc, self._plugged()) if native else None
             said = _tail(self._said) if self._said else ""
             readsb = self.decoder is None
             if not readsb:
@@ -833,7 +912,9 @@ class Receiver:
                 except Exception:
                     faults.note("Aircraft")
             self._end()
-            if readsb and any(w in said for w in NO_RTLSDR_WORDS):
+            if native:
+                self.state, self._source_detail = native_status
+            elif readsb and any(w in said for w in NO_RTLSDR_WORDS):
                 _no_rtlsdr.add(self._binary)
                 self.state = NO_TOOLS
             else:
@@ -847,6 +928,9 @@ class Receiver:
             self.feed = None
 
     def _connect(self):
+        if self.source == "hackrf":
+            self._connect_hackrf()
+            return
         found = system_feed(self.feeds, self.clock())
         if found is not None:
             self.feed, self.state = found, SYSTEM
@@ -874,6 +958,49 @@ class Receiver:
     def _prefix(self):
         count = self.cpus() or 1
         return calm(count - 1 if count >= 4 else None, self.tools)
+
+    def _plugged(self):
+        if self.source == "hackrf":
+            return hackrf_present(self.hackrfs(), self._hackrf_serial or self.serial)
+        return bool(self.dongles())
+
+    def _connect_hackrf(self):
+        found = self.hackrfs()
+        try:
+            device = hackrf.select_device(found, self._hackrf_serial or self.serial)
+        except (hackrf.Unavailable, ValueError) as exc:
+            self.state = BUSY if found and not (self._hackrf_serial or self.serial) else NO_DONGLE
+            self._source_detail, self._unplugged = str(exc), True
+            return
+        if self._failed_at is not None and not self._unplugged and time.monotonic() - self._failed_at < RETRY_SECONDS:
+            return
+        self._unplugged = False
+        try:
+            tools = hackrf_tools(self.which)
+        except hackrf.Unavailable as exc:
+            self.state, self._source_detail = NO_TOOLS, str(exc)
+            self._failed_at = time.monotonic()
+            return
+        if self._stop.is_set():
+            return
+        try:
+            proc = hackrf.Transport(tools, device["serial"], prefix=calm(None, self.tools), launcher=self.launcher)
+        except (hackrf.Unavailable, OSError, subprocess.SubprocessError) as exc:
+            self.state = BUSY if isinstance(exc, hackrf.Busy) else FAILED
+            self._source_detail = str(exc) if isinstance(exc, hackrf.Unavailable) else "Could not start HackRF reception"
+            self._failed_at = time.monotonic()
+            return
+        with _children_lock:
+            _children.add(proc)
+        decoder = mode_s.Decoder()
+        fix = self.gps.snapshot()
+        decoder.receiver = self._here(fix, self._time(fix))
+        listener = threading.Thread(target=self._hear, args=(proc.stdout, decoder), daemon=True, name="hackrf-adsb")
+        self.proc, self.decoder, self._listener = proc, decoder, listener
+        self.feed, self.state, self._blind = None, RUNNING, False
+        self._said, self._binary = None, tools.decoder
+        self._hackrf_serial, self._source_detail = device["serial"], "Listening with HackRF (experimental)"
+        listener.start()
 
     def _listen(self, binary):
         out = _own_dir(self.out or run_dir())
@@ -946,6 +1073,8 @@ class Receiver:
                     stream.close()
                 except OSError:
                     pass
+                if isinstance(proc, hackrf.Transport):
+                    proc.close()
 
     def _read(self):
         if self.decoder is not None:

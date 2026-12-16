@@ -1,5 +1,6 @@
 """A short, explicit spectrum check. Recording and existing receiver sessions take priority."""
 
+from quartermaster.aircraft import hackrf
 from quartermaster.sdr import runner, spectrum
 from quartermaster.ui import stick_screens
 from quartermaster.ui.gfx import AMBER, GOLD, MUTED
@@ -77,9 +78,23 @@ class Spectrum(Details):
             argv = spectrum.command(binary, device, self.band, app.cfg.get("sdr_ppm", 0))
         except ValueError as exc:
             return app.toast(str(exc), AMBER, 5)
-        job = runner.Job("spectrum", argv, spectrum.SECONDS,
+        lease = None
+        try:
+            if device["kind"] == "hackrf":
+                lease = hackrf.acquire(device["serial"])
+        except (OSError, hackrf.Unavailable, ValueError) as exc:
+            return app.toast(str(exc), AMBER, 5)
+        job = runner.Job("spectrum", argv, spectrum.SECONDS, on_end=lease.close if lease is not None else None,
                          cancel=lambda: bool(stick_screens.scanning(app)))
-        if tool.start(job):
+        try:
+            busy = tool.start(job)
+        except BaseException:
+            if lease is not None:
+                lease.close()
+            raise
+        if busy:
+            if lease is not None:
+                lease.close()
             return app.toast("Another SDR tool is still using the receiver", AMBER, 4)
         self.job, self._parsed, self._peaks = job, None, []
         self.device, self._scan_band = device, self.band

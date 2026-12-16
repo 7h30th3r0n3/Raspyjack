@@ -36,11 +36,15 @@ class LoraMenu(Picker):
 
     def __init__(self, app):
         options = [("chat", "Messaging", "Meshtastic / MeshCore"), ("nodes", "Mesh nodes", "Discover nearby nodes"),
-                   ("packets", "Packets", "Live receive feed"), ("radio", "Radio device", radio_name(app))]
+                   ("packets", "Packets", "Live receive feed"), ("radio", "Radio device", radio_name(app)),
+                   ("logs", "Saved mesh logs", "Upload to WDGWars / Wardrift")]
         super().__init__("LoRa", options, None, lambda choice: self.open(app, choice))
 
     @staticmethod
     def open(app, choice):
+        if choice == "logs":
+            from quartermaster.ui.screens.logs import Logs
+            return app.push(Logs("mesh"))
         if choice == "radio":
             return LoraMenu.device(app)
         if choice != "chat" or app.wardriving:
@@ -183,6 +187,7 @@ class LoraScreen(Screen, ListMixin):
 
     def hints(self, app):
         other = [("Tab", VIEW_NAMES[VIEWS[(VIEWS.index(self.view) + 1) % len(VIEWS)]])]
+        other.append(("U", "Upload logs" if app.square else "Uploads"))
         if not app.wardriving and app.lora is not None:
             other.append(("L", "Listen"))
             if self.view == "nodes":
@@ -476,6 +481,9 @@ class LoraScreen(Screen, ListMixin):
             if not key.repeat:
                 self.view = VIEWS[(VIEWS.index(self.view) + 1) % len(VIEWS)]
                 self.index = self.top = 0
+        elif key == "U":
+            from quartermaster.ui.screens.logs import Logs
+            app.push(Logs("mesh"))
         elif key == "L":
             if not key.repeat:
                 self.listen(app)

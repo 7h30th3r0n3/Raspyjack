@@ -32,6 +32,8 @@ COPYRIGHT = ("Quartermaster\nCopyright (c) 2026 Valleytech Custom Solutions (You
              "The LoveSpouse command advert from the Adult Toys app of Mayhem for the PortaPack "
              "(GPL-2.0-or-later).\n\n")
 UNITS = ("quartermaster-radio.socket", "quartermaster-radio.service")
+CARDPUTER_ONLY = frozenset(("nodes/scout_status.py", "nodes/scout_usb.py", "nodes/scout_gpio.py",
+                            "ui/scout_usb.py", "ui/scout_gpio.py"))
 # The AppStore installs with plain dpkg when Depends are met, so anything left in Recommends would never arrive.
 # rtl-sdr brings rtl_adsb for aircraft, the stick's udev rules and the TV driver blacklist, and starts no service.
 # usb-modeswitch turns adapters that first show a driver disc into Wi-Fi adapters. The firmware packages are the ones
@@ -43,19 +45,30 @@ DEPENDS = ("python3 (>= 3.9), python3-pil, python3-numpy, python3-serial, python
 WIFI_FIRMWARE = ("firmware-realtek", "firmware-mediatek", "firmware-atheros")
 
 
+def write_linux_text(path, text):
+    """Linux package metadata and executable shebangs need LF even on a Windows checkout."""
+    path.write_bytes(text.replace("\r\n", "\n").encode("utf-8"))
+
+
+def copy_linux_text(source, destination):
+    """Copy a known text support file without carrying CRLF into Linux interpreters or parsers."""
+    shutil.copy2(source, destination)
+    destination.write_bytes(destination.read_bytes().replace(b"\r\n", b"\n"))
+
+
 def cardputer_layout(stage, manifest):
     pkg = manifest["package_name"]
     launcher = stage / PREFIX / "bin" / manifest["bin_name"]
     launcher.parent.mkdir(parents=True)
-    launcher.write_text("#!/bin/sh\ncd /%s/apps/%s || exit 1\nexec python3 -m quartermaster \"$@\"\n"
-                        % (PREFIX, pkg))
+    write_linux_text(launcher, "#!/bin/sh\ncd /%s/apps/%s || exit 1\nexec python3 -m quartermaster \"$@\"\n"
+                     % (PREFIX, pkg))
     launcher.chmod(0o755)
     images = stage / PREFIX / "share" / "images"
     images.mkdir(parents=True)
     shutil.copy2(HERE / "packaging" / "icon-launcher.png", images / (pkg + ".png"))
     applications = stage / PREFIX / "applications"
     applications.mkdir(parents=True)
-    (applications / (pkg + ".desktop")).write_text(
+    write_linux_text(applications / (pkg + ".desktop"),
         "[Desktop Entry]\nName=%s\nExec=/%s/bin/%s\nTerminal=false\nSysplause=true\n"
         "Icon=share/images/%s.png\nType=Application\n" % (manifest["app_name"], PREFIX, manifest["bin_name"], pkg))
     return stage / PREFIX / "apps" / pkg
@@ -64,13 +77,13 @@ def cardputer_layout(stage, manifest):
 def pi_layout(stage):
     launcher = stage / "usr/bin/quartermaster"
     launcher.parent.mkdir(parents=True)
-    launcher.write_text('#!/bin/sh\nset -e\n'
-                        'IFS= read -r display < /etc/quartermaster/display || [ -n "$display" ]\n'
-                        'cd /usr/lib/quartermaster/app\nexec /usr/bin/python3 -m quartermaster --display "$display" "$@"\n')
+    write_linux_text(launcher, '#!/bin/sh\nset -e\n'
+                     'IFS= read -r display < /etc/quartermaster/display || [ -n "$display" ]\n'
+                     'cd /usr/lib/quartermaster/app\nexec /usr/bin/python3 -m quartermaster --display "$display" "$@"\n')
     launcher.chmod(0o755)
     profile = stage / "etc/quartermaster/display"
     profile.parent.mkdir(parents=True)
-    profile.write_text("st7735-128\n")
+    write_linux_text(profile, "st7735-128\n")
     return stage / "usr/lib/quartermaster/app"
 
 
@@ -85,8 +98,27 @@ def pi_guide(version):
     return LINK.sub(link, (HERE / "docs/diy.md").read_text(encoding="utf-8"))
 
 
+def app_ignore(pi):
+    excluded = ["__pycache__", "*.pyc"]
+    if not pi:
+        excluded.extend(("hat.py", "hat_link.py", "square.py", "orientation.py", "hg_hat.py", "hg_screen.py"))
+    ignore_patterns = shutil.ignore_patterns(*excluded)
+
+    def ignore_app_files(folder, names):
+        ignored = ignore_patterns(folder, names)
+        # Scout Cap is a CardputerZero accessory; keep ordinary ESP32 node support on the DIY Pi.
+        if pi:
+            relative = Path(folder).relative_to(HERE / "quartermaster")
+            if relative.as_posix() == "assets/node":
+                ignored.add("scout")
+            ignored.update(name for name in names if (relative / name).as_posix() in CARDPUTER_ONLY)
+        return ignored
+
+    return ignore_app_files
+
+
 def build(out, target="cardputer"):
-    manifest = json.loads((HERE / "app-builder.json").read_text())
+    manifest = json.loads((HERE / "app-builder.json").read_text(encoding="utf-8"))
     pkg, version = manifest["package_name"], manifest["version"]
     pi = target == "pi"
     deb_name = "quartermaster-pi" if pi else pkg
@@ -94,11 +126,8 @@ def build(out, target="cardputer"):
     stage.chmod(0o755)
     try:
         app_dir = pi_layout(stage) if pi else cardputer_layout(stage, manifest)
-        excluded = ["__pycache__", "*.pyc"]
-        if not pi:
-            excluded.extend(("hat.py", "hat_link.py", "square.py", "orientation.py", "hg_hat.py", "hg_screen.py"))
         shutil.copytree(HERE / "quartermaster", app_dir / "quartermaster",
-                        ignore=shutil.ignore_patterns(*excluded))
+                        ignore=app_ignore(pi))
         if not pi and not compileall.compile_dir(str(app_dir / "quartermaster"), quiet=1,
                                                  ddir="/%s/apps/%s/quartermaster" % (PREFIX, pkg),
                                                  invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
@@ -109,35 +138,35 @@ def build(out, target="cardputer"):
         units = stage / "usr/lib/systemd/system"
         units.mkdir(parents=True)
         for unit in UNITS:
-            shutil.copy2(HERE / "packaging" / unit, units / unit)
+            copy_linux_text(HERE / "packaging" / unit, units / unit)
         if pi:
-            shutil.copy2(HERE / "packaging/quartermaster@.service", units)
+            copy_linux_text(HERE / "packaging/quartermaster@.service", units / "quartermaster@.service")
         rules = stage / "usr/lib/udev/rules.d" / ("70-%s.rules" % pkg)
         rules.parent.mkdir(parents=True)
-        shutil.copy2(HERE / "packaging" / "70-quartermaster.rules", rules)
+        copy_linux_text(HERE / "packaging" / "70-quartermaster.rules", rules)
         if not pi:
             tmpfiles = stage / "usr/lib/tmpfiles.d" / (pkg + ".conf")
             tmpfiles.parent.mkdir(parents=True)
-            shutil.copy2(HERE / "packaging" / "quartermaster.tmpfiles", tmpfiles)
+            copy_linux_text(HERE / "packaging" / "quartermaster.tmpfiles", tmpfiles)
         doc = stage / "usr/share/doc" / deb_name
         doc.mkdir(parents=True)
         notices = HERE / "quartermaster" / "assets" / "node-firmware-notices.txt"
-        (doc / "copyright").write_text(COPYRIGHT + (HERE / "LICENSE").read_text(encoding="utf-8") + "\n\n" +
-                                       notices.read_text(encoding="utf-8"), encoding="utf-8")
+        write_linux_text(doc / "copyright", COPYRIGHT + (HERE / "LICENSE").read_text(encoding="utf-8") + "\n\n" +
+                         notices.read_text(encoding="utf-8"))
         control = stage / "DEBIAN"
         control.mkdir()
         if pi:
-            (doc / "diy.md").write_text(pi_guide(version), encoding="utf-8")
+            write_linux_text(doc / "diy.md", pi_guide(version))
             (doc / "screens").mkdir()
             shutil.copy2(HERE / "docs/screens/waveshare-preview.png", doc / "screens")
             shutil.copytree(HERE / "docs/screens/diy", doc / "screens/diy")
-            (control / "conffiles").write_text("/etc/quartermaster/display\n")
+            write_linux_text(control / "conffiles", "/etc/quartermaster/display\n")
         size = sum(f.stat().st_size for f in stage.rglob("*") if f.is_file()) // 1024
         # Gh0st OS supplies firmware for a subset of USB adapters in its own package.
         depends = DEPENDS + ", " + ", ".join(pkg if pi else pkg + " | gh0st-wifi" for pkg in WIFI_FIRMWARE)
         if pi:
             depends += ", python3-luma.lcd, python3-rpi-lgpio | python3-rpi.gpio, python3-gpiozero"
-        (control / "control").write_text(
+        write_linux_text(control / "control",
             "Package: %s\nVersion: %s\nArchitecture: all\nMaintainer: %s\nInstalled-Size: %d\n"
             "Depends: %s\n%sSection: %s\nPriority: optional\n"
             "Homepage: %s\n"
@@ -147,7 +176,7 @@ def build(out, target="cardputer"):
                "GPS wardriver for Waveshare LCD HATs with WiGLE logs and uploads" if pi else manifest["description"],
                "Raspberry Pi with a Waveshare LCD HAT" if pi else "the M5Stack CardputerZero"))
         for script in ("postinst", "prerm"):
-            shutil.copy2(HERE / "packaging" / script, control / script)
+            copy_linux_text(HERE / "packaging" / script, control / script)
             (control / script).chmod(0o755)
         for path in stage.rglob("*"):
             if path.is_dir():

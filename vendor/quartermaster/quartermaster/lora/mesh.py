@@ -33,7 +33,7 @@ import uuid
 
 from quartermaster import __version__
 from quartermaster.aircraft import adsb
-from quartermaster.logbook import wigle
+from quartermaster.logbook import recovery, wigle
 from quartermaster.lora import lorawan, meshpackets, sx1262
 from quartermaster.system import faults
 
@@ -111,7 +111,8 @@ def _iso(epoch):
 
 def _hops(point):
     """How direct a sighting is: its hops, with an unknown count after every known one."""
-    return 8 if point[2] is None else point[2]
+    # MeshCore adverts can carry paths longer than Meshtastic's seven hops.
+    return math.inf if point[2] is None else point[2]
 
 
 def _stronger(point, other):
@@ -317,37 +318,13 @@ def write(path, mesh, now, listened=()):
 def save_journal(journal, mesh, name, now):
     data = _json(mesh.dump(name, now))
     adsb._replace(Path(journal), lambda out: out.write(data))
+    adsb.settle(Path(journal).parent)
     mesh.changed = False
 
 
 def recover(logs):
     """Finish the mesh files of a wardrive that a crash or a power cut ended. Returns the files written."""
-    logs, done = Path(logs), []
-    for journal in sorted(logs.glob(JOURNAL_GLOB)):
-        try:
-            data = json.loads(journal.read_text(encoding="utf-8"))
-            name = data.get("name")
-            if not isinstance(name, str) or not _NAME.fullmatch(name):
-                name = journal.name[1:].replace(".json.part", ".json.gz")
-            target = logs / name
-            if not target.exists() and _number(data.get("now")) is not None:
-                if write(target, Mesh.restore(data), data["now"]):
-                    done.append(target)
-        except OSError:
-            faults.note("Finishing an earlier mesh log")
-            continue
-        except (ValueError, AttributeError):
-            pass
-        try:
-            journal.unlink(missing_ok=True)
-        except OSError:
-            pass
-    for leftover in logs.glob(".quartermaster_*.mesh.*.tmp"):
-        try:
-            leftover.unlink(missing_ok=True)
-        except OSError:
-            pass
-    return done
+    return recovery.companions(logs, "mesh", _NAME, Mesh.restore, write)
 
 
 def load(path):
@@ -504,6 +481,7 @@ class Listener:
         self._deadline = 0.0
         self.target = self.journal = self.started = None
         self._journaled = self._failed_at = None
+        self.write_error = None
         self._offset = None
         self._opened = False
         self._checked = 0.0
@@ -607,13 +585,17 @@ class Listener:
             return path if written else None
 
     def checkpoint(self):
-        """Put the nodes heard so far on disk now, so that a power cut loses none of them."""
+        """Flush the current mesh journal so startup recovery can finish it after an interruption."""
         with self._lock:
             if self.journal is None or not len(self.mesh):
                 return
             self._journaled = time.monotonic()
-            save_journal(self.journal, self.mesh, self.name().name, self._now())
-            adsb.settle(self.journal.parent)
+            try:
+                save_journal(self.journal, self.mesh, self.name().name, self._now())
+            except OSError as exc:
+                self.write_error = exc
+                raise
+            self.write_error = None
 
     def discard(self):
         """Throw the nodes of this wardrive away: nothing is written and the journal goes. False when it could not
@@ -840,12 +822,10 @@ class Listener:
 
     def _save(self):
         if self.mesh.changed and time.monotonic() - self._journaled >= JOURNAL_SECONDS:
-            self._journaled = time.monotonic()
-            with self._lock:
-                try:
-                    save_journal(self.journal, self.mesh, self.name().name, self._now())
-                except OSError:
-                    faults.note("Saving the mesh journal")
+            try:
+                self.checkpoint()
+            except OSError:
+                faults.note("Saving the mesh journal")
 
     def _fail(self, reason):
         """A cap that answered before and now does not was pulled off: the listener waits for it to come back."""

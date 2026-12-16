@@ -1,7 +1,8 @@
 Quartermaster Node firmware: third-party notices
 
 The node firmware images that come with Quartermaster (quartermaster/assets/node, and the copies on the
-flasher web page) are built from the Quartermaster Node sources with ESP-IDF v5.5.6 by Espressif Systems.
+flasher web page) are built from the Quartermaster Node sources with ESP-IDF by Espressif Systems.
+The standard ESP32-C5, C3, C6 and S3 images use ESP-IDF v5.5.6. The separate Scout Cap native-USB image uses ESP-IDF v5.5.5.
 The images contain these parts:
 
 - ESP-IDF, including the bootloader, the drivers, the Wi-Fi, PHY and coexistence libraries and NVS.
@@ -15,9 +16,15 @@ The images contain these parts:
   Copyright (c) 2025 Just Call Me Koko. MIT License.
 
 ESP-IDF and the licenses of every part it includes: https://github.com/espressif/esp-idf/tree/v5.5.6
+The Scout Cap image uses the corresponding v5.5.5 sources and licenses: https://github.com/espressif/esp-idf/tree/v5.5.5
 
 The Quartermaster Node sources themselves are under the GNU General Public License version 3 only, like the
 rest of Quartermaster.
+
+Scout Cap hardware and its original firmware are developed by PINGEQUA. Quartermaster's experimental
+CardputerZero integration and separate Scout node image are maintained by the Quartermaster project.
+Scout Cap product information: https://www.pingequa.com/products/cardputer-adv-scout-cap
+Original Scout firmware and its notices: https://github.com/pingequalab/scout-cap-firmware
 
 The MIT License of FreeRTOS and of the ESP32 Dual Band Wardriver:
 

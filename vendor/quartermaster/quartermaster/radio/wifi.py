@@ -570,6 +570,7 @@ class WifiFleet:
         self.lock = threading.Lock()
         self.running = {}      # interface -> (scanner, stop event, initial delay)
         self._workers = {}     # includes unplugged interfaces until their in-flight scan finishes
+        self.performance = None
 
     @property
     def scanners(self):
@@ -652,14 +653,20 @@ class WifiFleet:
         if delay and gone.wait(delay):
             return
         while not self.stopped.is_set() and not gone.is_set():
+            began, scanned = self.clock(), False
             try:
                 networks = scanner.scan()
+                scanned = True
+                if self.performance is not None:
+                    self.performance.sweep(scanner.adapter, self.clock() - began, True)
                 failures = 0
                 scanner.last_error = ""
                 if not gone.is_set():
                     self.sink(networks, scanner.adapter)
                 gone.wait(self.interval + self.spacing.get(scanner.interface, 0.0))
             except Exception as exc:
+                if not scanned and self.performance is not None:
+                    self.performance.sweep(scanner.adapter, self.clock() - began, False)
                 known = isinstance(exc, (ScanUnavailable, OSError, subprocess.SubprocessError))
                 if not known:
                     faults.note("Wi-Fi scan on %s" % scanner.interface)

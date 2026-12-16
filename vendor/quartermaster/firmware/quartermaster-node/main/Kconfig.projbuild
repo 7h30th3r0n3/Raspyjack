@@ -1,0 +1,9 @@
+menu "Quartermaster board profile"
+    config QM_SCOUT_USB
+        bool "Scout Cap: native USB only"
+        depends on IDF_TARGET_ESP32C5
+        default n
+        help
+            Native USB transport with no application UART, status LED, or BOOT-button GPIO setup.
+            GPS stays on the host's existing path. This does not change ROM boot behavior or prove PCB isolation.
+endmenu

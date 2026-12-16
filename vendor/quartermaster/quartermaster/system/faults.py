@@ -3,6 +3,7 @@
 import threading
 import time
 import traceback
+import sys
 
 from quartermaster import __version__
 
@@ -12,6 +13,13 @@ QUIET_SECONDS = 60
 path = None
 _lock = threading.Lock()
 _recent = {}
+_counts = {}
+
+
+def counts():
+    """Exception types and counts since launch; messages and paths stay out of shareable reports."""
+    with _lock:
+        return dict(_counts)
 
 
 def note(where):
@@ -20,6 +28,11 @@ def note(where):
     key = (where, report.rstrip().rsplit("\n", 1)[-1])
     now = time.monotonic()
     with _lock:
+        error = sys.exc_info()[0]
+        name = error.__name__ if error is not None else "Unknown"
+        if name not in _counts and len(_counts) >= 32:
+            name = "Other"
+        _counts[name] = _counts.get(name, 0) + 1
         if path is None or now - _recent.get(key, -QUIET_SECONDS) < QUIET_SECONDS:
             return
         if len(_recent) > 100:

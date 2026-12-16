@@ -27,7 +27,11 @@ ROW = 27
 def entries(app):
     """The entries this device can use. The LoRa cap only fits the Cardputer."""
     fits = getattr(app.cap, "cardputer", not app.square) or getattr(app.cap, "usb_supported", False)
-    return tuple(entry for entry in ENTRIES if entry[0] != "lora" or fits)
+    found = tuple(entry for entry in ENTRIES if entry[0] != "lora" or fits)
+    if getattr(app, "cfg", {}).get("adsb_source") == "hackrf":
+        return tuple((*entry[:3], "Aircraft with the selected HackRF (experimental)")
+                     if entry[0] == "aircraft" else entry for entry in found)
+    return found
 
 
 def heard(app):
@@ -45,8 +49,10 @@ def stick(app):
     if count is not None:
         return "%d heard" % count, GREEN
     if app.sky is not None:
+        if app.cfg.get("adsb_source") == "hackrf" and app.sky.status()["state"] != adsb.RUNNING:
+            return "Unavailable", AMBER
         return "Listening", GREEN
-    plugged = bool(getattr(app.hw, "sdr", []))
+    plugged = bool(getattr(app.hw, "hackrfs" if app.cfg.get("adsb_source") == "hackrf" else "sdr", []))
     if app.wardriving:
         live = app.drive.aircraft
         if live is None:

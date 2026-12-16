@@ -18,6 +18,7 @@ A Quartermaster Node is an ESP32-C5, C3, C6 or S3 that scans Wi-Fi (2.4 and 5 GH
 
 | Line | Fields | When |
 | --- | --- | --- |
+| `@I` | `1` (metadata version), canonical factory id, historical id, `efuse6` | immediately before `@H` when the two ids differ, from node firmware 1.3.1 |
 | `@H` | `1` (protocol), node id (12 hex digits, the factory MAC), firmware version, chip revision (`1.0`), flash MB, PSRAM MB, board, capabilities, country, plan version, state | at boot, every 10 s while idle, every 30 s while running, and in reply to `#HELLO` |
 | `@W` | seq, age ms, BSSID, RSSI, channel, frequency MHz, auth mode, pairwise cipher, group cipher, flags (hex), SSID (hex) | a network to report |
 | `@B` | seq, age ms, address, address type (`0` public, `1` random), RSSI, flags (hex), manufacturer id (hex, 4 digits, or empty), name (hex) | a Bluetooth LE device to report |
@@ -26,11 +27,38 @@ A Quartermaster Node is an ESP32-C5, C3, C6 or S3 that scans Wi-Fi (2.4 and 5 GH
 | `@L` | seq, text | a note worth showing, such as a failed scan |
 
 - `node id` is lower-case hex. `chip revision` is major.minor. `board` is the node's own guess: on the C5 `stamp-c5` (4 MB flash inside the chip package, no PSRAM), `c5-8mb` (8 MB flash) or `c5` (anything else, such as a 4 MB board with external flash); on the other chips `c3`, `c6` or `s3`. `capabilities` is a `+` list: `wifi24`, `wifi5` (C5 only), `ble`; `ble` is left out after the node has refused Bluetooth for lack of memory. `state` is `idle` or `run`. `plan version` is the version of the plan in use, `0` before the first. `country` is the country in use.
+- The experimental Scout build reports `board=scout-c5` explicitly. It uses the same protocol over native USB,
+  disables application UART/LED/button GPIO handling, and accepts only `#LED,none`. It does not automatically
+  become an air node when the USB host is absent. The host must preserve this board profile when updating it;
+  the C5 chip identity by itself does not identify Scout wiring. See [Scout Cap](../docs/Scout-Cap.md).
 - `age ms` is how long before the line was written the sighting happened. For Wi-Fi it is counted from the middle of the scan that heard the network, so it is off by at most half a scan (one scan covers either the active or the passive channels of a sweep).
 - `networks reported` and `devices reported` count the entries added to the table since it was last cleared; a device that was dropped from a full table and comes back counts again.
 - `auth mode`, `pairwise cipher` and `group cipher` are the numbers of ESP-IDF 5.5 `wifi_auth_mode_t` and `wifi_cipher_type_t`.
 - `@W` flags: bit 0 hidden SSID, bit 1 WPS, bit 2 802.11b, bit 3 802.11g, bit 4 802.11n, bit 5 802.11a, bit 6 802.11ac, bit 7 802.11ax, bit 8 FTM responder.
 - `@B` flags: bit 0 connectable, bit 1 scannable, bit 2 the line is a scan response. A scan response is reported on its own line, with bits 1 and 2 set; bit 0 is then unknown and 0. The host merges the lines of one address. `manufacturer id` and `name` are those of the line's own advertising data (the complete name if there is one, else the short name, at most 64 bytes).
+
+### Identity metadata
+
+Node firmware `1.3.1` and the separate Scout firmware `1.3.1-scout.1` read the six-byte factory MAC explicitly.
+Earlier C5/C6 firmware could report the first six bytes of an eight-byte EUI-64 expansion as its serial node id.
+The corrected `@H` uses the factory id; its format remains 12 comma-separated fields including `H`, with protocol
+version `1`. C3/S3 ids are unchanged.
+
+When the historical id differs, the node emits `@I,1,<factory>,<legacy>,efuse6*hh` immediately before the matching
+`@H`, in that order from one queued hello record. Both ids are exactly 12 lower-case hexadecimal digits. The
+line uses the normal XOR checksum. Neither `@I` nor `@H` consumes or increments `seq`. The historical id is
+derived using the SDK's extension-byte order; `efuse6` describes the correction, not a radio-address change.
+No identity metadata is sent when the two ids are equal.
+
+Treat `@I` as advisory metadata, not proof that a physical board is the same one as a saved entry. A host must
+match its factory id to the immediately following valid `@H` on the same link and discard pending metadata
+after an intervening, malformed or mismatched line. Renaming saved settings additionally requires a verified,
+unambiguous update association or explicit physical-device confirmation. An alias alone must not merge entries
+or change wireless pairing keys. The radio's actual address and stored pairing data are unchanged.
+
+Older hosts can ignore the unknown `@I` line and continue reading the unchanged `@H` format, but may treat the
+corrected C5/C6 id as a new node. Settings migration requires the accompanying Quartermaster `1.5.6~rc4` test
+candidate; see [the identity-review workflow](../docs/guide/nodes.md#node-identity-corrections-in-rc4).
 
 ### What gets reported
 
@@ -51,7 +79,7 @@ The node remembers up to 2048 networks and 1024 Bluetooth devices, each with the
 
 - Country is two upper-case characters, one that ESP-IDF 5.5 knows: `01` (worldwide: channels 1 to 11 and 36 to 64), AT, AU, BE, BG, BR, CA, CH, CN, CY, CZ, DE, DK, EE, ES, FI, FR, GB, GR, HK, HR, HU, IE, IN, IS, IT, JP, KR, LI, LT, LU, LV, MT, MX, NL, NO, NZ, PL, PT, RO, SE, SI, SK, TW or US. The node sets it with 802.11d off, so the channels allowed are that country's. Any other country is refused with `@A,...,PLAN,err,country`.
 - DFS channels (52 to 144) and channels 12 to 14 and 169 to 177 are always scanned passively; the others actively.
-- While running, the node stops by itself when it has heard no host line for 30 s, and says so in an `@L`. The host sends `#HELLO` every 10 s. `#HELLO` is answered with `@A` and then `@H`.
+- While running, the node stops by itself when it has heard no host line for 30 s, and says so in an `@L`. The host sends `#HELLO` every 10 s. `#HELLO` is answered with `@A`, then optional `@I` immediately followed by `@H`.
 - On a board without PSRAM the node may not have the memory for Bluetooth next to a full Wi-Fi table. It then says so in an `@L` and scans Wi-Fi only.
 - After a reset caused by a crash, a watchdog, a brown-out or a CPU lock-up, the node's first `@L` after boot is `reset: panic`, `reset: watchdog`, `reset: brownout` or `reset: lockup`.
 - `#BOOTLOADER` sets the chip's force-download bit (`LP_AON_SYS_CFG_REG` `FORCE_DOWNLOAD_BOOT` on the C5 and C6, `RTC_CNTL_OPTION1_REG` `FORCE_DOWNLOAD_BOOT` on the C3 and S3) and restarts, after `@A`. If the ROM does not answer within 2 s, the host falls back to the usual DTR/RTS reset into download mode, which boards with a USB bridge support, or asks for the BOOT button.
@@ -100,7 +128,7 @@ A hub has at most 17 air nodes (firmware 1.1.x: 8). An air node belongs to one h
 | `#TO` | node id, command, the command's arguments | hub only. Pass a command to an air node: `#TO,a0b1c2d3e4f5,IDENT,5` carries `#IDENT,5`. Allowed: `HELLO`, `PLAN`, `IDENT`, `LED` and `REBOOT`. The checksum, if any, is for the whole `#TO` line. `ok` means queued and its detail is the node id in lower case; the node's own `@A` arrives later in an `@R`. Up to 4 commands wait per node; they are delivered in order, each once, at the node's next contact (within about 1 s while it scans, 2 s while idle). A refusal names `role`, `args`, `node`, `command` or `busy` (4 waiting). |
 
 - `node id` is the air node's own node id, as in its `@H`: 12 lower-case hex digits (upper case is accepted from the host).
-- On a hub, `#START` and `#STOP` start and stop all its air nodes; the hub itself scans nothing. `#PLAN` is refused with `err,hub`: send a plan to each air node with `#TO`. `#HELLO` is answered with `@A`, `@H`, `@C` and one `@N` per admitted node. `#IDENT`, `#LED`, `#BOOTLOADER` and `#REBOOT` work on the hub itself.
+- On a hub, `#START` and `#STOP` start and stop all its air nodes; the hub itself scans nothing. `#PLAN` is refused with `err,hub`: send a plan to each air node with `#TO`. `#HELLO` is answered with `@A`, optional `@I` immediately before `@H`, `@C` and one `@N` per admitted node. `#IDENT`, `#LED`, `#BOOTLOADER` and `#REBOOT` work on the hub itself.
 - The 30 s host-silence stop applies to a hub; its air nodes then stop too.
 - `#PAIR`, `#ADMIT`, `#FORGET` and `#TO` on a node that is not a hub are refused with `err,role`.
 
@@ -128,7 +156,7 @@ An `@R` line is `@R,<node id>,<line>*hh` where `<line>` is the air node's line f
 
 To read it, take the text after the second comma up to the last `*`, add `*`, the XOR of that text after its `@` as two upper-case hex digits, and `\n`. That gives a line in the version 1 format, here `@W,9,1740,A4:2B:B0:11:22:33,-61,6,2437,3,4,4,1c,486f6d65*7F`, which is read by the rules above as a line of that node.
 
-- The inner lines are the air node's `@H`, `@W`, `@B`, `@S`, `@A` and `@L` lines. Their `seq` is the air node's own; gaps in it count the lines lost from that node.
+- The inner lines are the air node's optional `@I`, then `@H`, and its `@W`, `@B`, `@S`, `@A` and `@L` lines. Their `seq` is the air node's own; gaps in it count the lines lost from that node. `@I` and `@H` do not consume that sequence.
 - In `@W` and `@B` lines the hub has added to `age ms` the time the line waited on the air node, so `age ms` counts to when the hub received it. Relaying adds a few ms more.
 - An air node is somewhere within radio range of the hub, not at the hub. A sighting it reports was made where the air node is.
 - An air node's `@S` `lines dropped` also counts the lines it gave up on: a frame is given up when the hub's radio took it 6 times and no answer came back. Tries the hub's radio did not take do not count, so while the hub is out of reach lines wait in the buffer. Its `@H` and `@S` are only sent while it is in touch with its hub.

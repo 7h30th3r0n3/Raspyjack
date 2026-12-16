@@ -1,6 +1,6 @@
 {
   "package_name": "quartermaster",
-  "version": "1.5.5",
+  "version": "1.5.6",
   "app_name": "Quartermaster",
   "bin_name": "quartermaster",
   "description": "Wi-Fi, Bluetooth, aircraft and LoRa mesh wardriver with WiGLE logs, uploads and Recon",
@@ -39,7 +39,7 @@
     "locales": {
       "zh-CN": {
         "title": "Quartermaster",
-        "summary": "Wi-Fi、蓝牙、飞机和 LoRa Mesh 战争驾驶：WiGLE 日志、自动上传"
+        "summary": "Wi-Fi、蓝牙、ADS-B 和 LoRa Mesh 信号采集：WiGLE 日志、自动上传"
       },
       "ja": {
         "title": "Quartermaster",

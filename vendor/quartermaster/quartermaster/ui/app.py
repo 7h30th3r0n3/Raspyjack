@@ -1,6 +1,7 @@
 """Navigation, the status bar and key hints, and the main loop."""
 
 from collections import deque
+import json
 import os
 from pathlib import Path
 import threading
@@ -8,7 +9,7 @@ import time
 
 from PIL import Image
 
-from quartermaster.aircraft import adsb, skyview
+from quartermaster.aircraft import adsb, hackrf, skyview
 from quartermaster.alerts import drive_watch, tones
 from quartermaster.lora import mesh, radios, session as lora_session, sx1262, topusb
 from quartermaster.modes import engine
@@ -17,7 +18,7 @@ from quartermaster.modes.foxhunt import FoxHunt
 from quartermaster.modes.recon_engine import AlertSound, Recon
 from quartermaster.nodes import flasher
 from quartermaster.nodes.biscuit import BiscuitLink
-from quartermaster.nodes.esp32 import NodeManager
+from quartermaster.nodes.esp32 import NodeManager, SCOUT_PLATFORM
 from quartermaster.nodes.jcmk import JcmkLink
 from quartermaster.online import accounts, updates_check, uploads
 from quartermaster.online.setup_server import SetupServer
@@ -81,6 +82,7 @@ class HardwareWatch:
         self.gh0st_bt_blocks = {} if updates_check.on_gh0st() else None
         self.serial_ports = []
         self.sdr, self.decoder, self.sky_use = [], "", ""
+        self.hackrfs, self.hackrf_tools = [], None
         self.power = None
         self.hub_power = lambda: False
         self.battery, self._battery_read = None, 0.0
@@ -108,6 +110,8 @@ class HardwareWatch:
             self.serial_ports = serial_ports()
             self.sdr, self.decoder = hardware.rtl_sdr_dongles(), adsb.find_decoder()
             self.sky_use = adsb.in_use() if self.sdr else ""
+            self.hackrfs = hackrf.devices()
+            self.hackrf_tools = adsb.find_hackrf_tools() if self.hackrfs else None
             found = hardware.stalled_usb_adapters()
             self.power = powerguard.usb_load(hubs_powered=self.hub_power())
         except OSError:
@@ -159,10 +163,15 @@ class FlashJob:
 
     state is "starting", "writing", "done" or "failed", with error in words when it failed."""
 
-    def __init__(self, nodes, target, mode, flasher_class=flasher.Flasher, manifest=flasher.MANIFEST):
+    def __init__(self, nodes, target, mode, flasher_class=flasher.Flasher, manifest=flasher.MANIFEST, *,
+                 cardputer=False):
         self.nodes, self.target, self.mode = nodes, target, mode
+        self.cardputer = cardputer is True
         self.flasher_class, self.manifest = flasher_class, manifest
+        if target.get("profile") == "scout" and manifest == flasher.MANIFEST:
+            self.manifest = flasher.SCOUT_MANIFEST
         self.state, self.error, self.waiting = "starting", "", False
+        self.stage = "Connecting"
         self.restart_needed = False
         self.done = self.total = 0
         self.path = target["path"]
@@ -192,14 +201,19 @@ class FlashJob:
 
     def node_on(self, path):
         real = os.path.realpath(path)
-        return next((node["id"] for node in self.nodes.known() + self.nodes.found()
+        detected = getattr(self.nodes, "detected", self.nodes.found)
+        return next((node["id"] for node in self.nodes.known() + detected()
                      if node["connected"] and os.path.realpath(node["port"]) == real), None)
 
     def hold(self, path):
         """Take the port of a board without node firmware. The GPS search or a look for a node may have it for a
         few seconds; the node itself when it turns out to be one."""
         deadline = time.monotonic() + PORT_WAIT
+        if hardware.port_mark(path) == "gps":
+            raise flasher.FlashError(flasher.GPS_PORT)
         while not hardware.hold_port(path, "flash"):
+            if hardware.port_mark(path) == "gps":
+                raise flasher.FlashError(flasher.GPS_PORT)
             node_id = self.node_on(path)
             if node_id is not None:
                 return node_id
@@ -210,6 +224,9 @@ class FlashJob:
             self.waiting = True
             time.sleep(PORT_STEP)
         self.waiting = False
+        if hardware.port_mark(path) == "gps":
+            hardware.let_go_port(path, "flash")
+            raise flasher.FlashError(flasher.GPS_PORT)
         if hardware.port_mark(path) == "dragon":
             hardware.let_go_port(path, "flash")
             raise flasher.FlashError(flasher.DRAGON)
@@ -220,22 +237,73 @@ class FlashJob:
 
     def run(self):
         error, held, path = "", False, None
+        identity, firmware, verified = None, None, False
         try:
+            if not self.cardputer and (self.target.get("profile") == "scout" or
+                                       self.manifest == flasher.SCOUT_MANIFEST):
+                raise flasher.FlashError(SCOUT_PLATFORM)
+            if not self.cardputer:
+                # A copied manifest must not bypass the host boundary by changing its path.
+                try:
+                    index = json.loads(Path(self.manifest).read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    raise flasher.FlashError(flasher.DAMAGED)
+                if not isinstance(index, dict):
+                    raise flasher.FlashError(flasher.DAMAGED)
+                if index.get("profile") == "scout":
+                    raise flasher.FlashError(SCOUT_PLATFORM)
             node_id = self.target["node"]
             if node_id is None:
                 node_id = self.hold(self.target["path"])
                 held = node_id is None
                 path = self.target["path"] if held else None
             if node_id is not None:
+                node = self.nodes.node(node_id)
+                if node is not None and node.get("board") == "scout-c5":
+                    if not self.cardputer:
+                        raise flasher.FlashError(SCOUT_PLATFORM)
+                    # Discovery can finish after the port was listed as an unknown ESP32.
+                    # Keep the known Scout's USB-only image even if the stale target was generic.
+                    flasher.verify_selection(flasher.chip_named("esp32c5"),
+                                             self.target.get("expected_chip", "auto"))
+                    if self.manifest == flasher.MANIFEST:
+                        self.manifest = flasher.SCOUT_MANIFEST
+                    self.target = dict(self.target, node=node_id, profile="scout", expected_chip="esp32c5",
+                                       configured=node["configured"],
+                                       title=node["name"] if node["configured"] else screens.default_name(node))
+            if self.target.get("profile") == "scout":
+                manifest, _ = flasher.load(self.manifest, "esp32c5")
+                if manifest.get("profile") != "scout":
+                    raise flasher.FlashError(flasher.SCOUT_PROFILE)
+            if node_id is not None:
                 self.waiting = False
+                if self.mode == "update" and hasattr(self.nodes, "identity_update"):
+                    identity = self.nodes.identity_update(node_id)
                 path = self.nodes.release(node_id)
                 if path is None:
                     raise flasher.FlashError(GONE)
             self.path = path
+            if hardware.port_mark(path) == "gps":
+                raise flasher.FlashError(flasher.GPS_PORT)
+            native = self.native(path)
+            if self.target.get("profile") == "scout" and not native:
+                raise flasher.FlashError(flasher.SCOUT_USB)
             with self.flasher_class(path) as board:
-                board.connect(self.native(path))
+                board.connect(native)
+                self.stage = "Checking chip and image"
+                flasher.verify_selection(getattr(board, "chip", None), self.target.get("expected_chip", "auto"),
+                                         self.target.get("profile", "standard"), native)
+                if identity is not None:
+                    index, _ = flasher.load(self.manifest, board.chip.key)
+                    firmware = index.get("version")
                 self.state = "writing"
-                board.install(self.manifest, self.mode, progress=self.progress)
+                self.stage = "Writing and verifying"
+                try:
+                    board.install(self.manifest, self.mode, progress=self.progress)
+                except flasher.RestartNeeded:
+                    verified = True
+                    raise
+                verified = True
         except flasher.RestartNeeded:
             self.restart_needed = True
         except flasher.FlashError as exc:
@@ -247,6 +315,8 @@ class FlashJob:
             if held:
                 hardware.let_go_port(path, "flash")
             if path is not None:
+                if verified and identity is not None:
+                    self.nodes.verified_identity_update(identity, firmware)
                 self.nodes.take_back(path)
         self.error = error
         self.state = "failed" if error else "done"
@@ -263,6 +333,7 @@ class App:
         set_theme(cfg.get("theme"))
         self.square = None
         profile = getattr(display, "profile", "cardputer")
+        self.cardputer = getattr(display, "profile", None) == "cardputer"
         self.waveshare = profile in ("st7735-128", "st7789-240")
         self.diy_hat = diy_hat if self.waveshare else None
         if profile in ("st7735-128", "st7789-240", "r36max"):
@@ -276,7 +347,9 @@ class App:
         self.top_board = top_board if top_board is not None else TopBoard(
             cfg.get("top_board", "standard"), module=cfg.get("top_module", "none"), cardputer=profile == "cardputer")
         self.nodes = nodes if nodes is not None else NodeManager(
-            cfg, rails=getattr(gps, "rails", None), top_reserved=self.top_board.active)
+            cfg, rails=getattr(gps, "rails", None), top_reserved=self.top_board.active, allow_scout=self.cardputer)
+        if hasattr(self.nodes, "scout_platform"):
+            self.nodes.scout_platform(self.cardputer)
         if self.top_board.active:
             self.nodes.use_adapter(self.top_board)
             self.gps.allow_uart = self.top_board.gps_enabled
@@ -285,6 +358,8 @@ class App:
         self._thread = threading.current_thread()
         self.nodes.on_change = lambda entries: self.on_screen_thread(lambda: self.change("nodes", self.nodes.entries()))
         self.nodes.on_key = lambda key: self.call_soon(lambda: self.change("cluster_key", key))
+        if hasattr(self.nodes, "commit_identity"):
+            self.nodes.on_identity = lambda request: self.call_soon(lambda: self.node_identity(request))
         self.cap = cap if cap is not None else sx1262.Cap(getattr(gps, "rails", None))
         self.country_asked = False
         self.player = tones.Player(cardputer=profile == "cardputer")
@@ -296,7 +371,8 @@ class App:
         self.fox_factory = fox or (lambda c, device: FoxHunt(c, device, self.gps))
         self.fox = None
         self.viewer_factory = viewer or (lambda: skyview.Viewer(
-            root, gps, drive=lambda: self.drive if self.wardriving else None, diy=bool(self.square)))
+            root, gps, drive=lambda: self.drive if self.wardriving else None, diy=bool(self.square),
+            source=self.cfg.get("adsb_source", "auto"), serial=self.cfg.get("adsb_hackrf_serial", "")))
         self.sky = None
         self.stick_factory = stick or stick_runner.Broker
         self.sticks = None              # what runs a tool on the RTL-SDR stick, made when the first one is asked for
@@ -442,7 +518,7 @@ class App:
         factory = {"Recon": recon_screens.Recon, "Logs": screens.Logs, "Radio": RadioMenu,
                    "Hardware": screens.Hardware,
                    "Settings": lambda: screens.Settings(diy=bool(self.square), updates=self.updates is not None,
-                                                        waveshare=self.waveshare),
+                                                        waveshare=self.waveshare, cardputer=self.cardputer),
                    "Keys": screens.Keys, "Node": NodeMenu, "Stats": StatsPages}
         self.home()
         self.push(factory[name]())
@@ -477,7 +553,7 @@ class App:
             return "%s %s." % (stops, failed)
         if self.wardriving and self.drive.waiting:
             return "%s No GPS fix yet, so nothing is logged." % stops
-        if self.wardriving and self.drive.log_path is None and not self.lora_drive_heard():
+        if self.wardriving and self.drive.log_path is None and not any(self.companions_heard()):
             return "%s Nothing has been logged yet." % stops
         return saved
 
@@ -522,7 +598,50 @@ class App:
             self.toast("The settings could not be saved", RED)
             return False
 
+    def node_identity(self, request):
+        """Commit a verified node identity on the UI thread without exposing half-saved configuration."""
+        def persist(entries):
+            if (config.node_entries(self.cfg.get("nodes", [])) != self.nodes.entries() or
+                    config.cluster_key(self.cfg.get("cluster_key")) != self.nodes.key):
+                return False
+            candidate = dict(self.cfg, nodes=entries)
+            try:
+                config.save(candidate, self.config_path or config.PATH)
+            except OSError:
+                self.toast("Node settings kept. Could not save corrected identity.", AMBER, 8)
+                return False
+            self.cfg["nodes"] = entries
+            return True
+        if self.nodes.commit_identity(request, persist):
+            self.toast("Node updated. Saved node settings kept.", GREEN, 5)
+        else:
+            self.toast("Identity not changed. Saved node settings kept; check My nodes.", AMBER, 8)
+        self.dirty = True
+
+    def review_node_identity(self, node_id):
+        request = self.nodes.identity_repair(node_id)
+        if request is None:
+            self.toast("Cannot safely match this node. Saved settings kept; check connected boards.", AMBER, 8)
+            return
+        ticket, link = request["ticket"], request["link"]
+        name = ticket["entry"].get("name") or ticket["old"]
+        detail = ("Use %s (%s) settings for %s on %s? Confirm this is the same physical board." %
+                  (name, ticket["old"], link.node_id, os.path.basename(link.real)))
+        self.confirm("Use saved node settings?", detail, "Use settings", lambda: self.node_identity(request))
+
     def change(self, key, value):
+        if key in ("adsb_source", "adsb_hackrf_serial"):
+            if self.wardriving or self.sky is not None:
+                return self.toast("Stop the wardrive and close Aircraft before changing its receiver", AMBER, 5)
+            if key == "adsb_source" and value not in ("auto", "hackrf"):
+                return
+            if key == "adsb_hackrf_serial" and not isinstance(value, str):
+                return
+            if key == "adsb_hackrf_serial" and value:
+                try:
+                    value = hackrf.serial_number(value)
+                except ValueError:
+                    return self.toast("Choose a connected HackRF receiver", AMBER, 5)
         if key in ("top_board", "top_module"):
             from quartermaster.system.topboard import BOARDS, MODULES
             options = BOARDS if key == "top_board" else MODULES
@@ -832,18 +951,54 @@ class App:
         blocked = self.flash_blocked()
         if blocked:
             return self.toast("%s. Flashing restarts the board." % blocked, AMBER, 4)
+        node = self.nodes.node(target["node"]) if target["node"] else None
+        if node is not None and node.get("board") == "scout-c5":
+            target = dict(target, profile="scout", expected_chip="esp32c5")
+        if target.get("profile") == "scout" and not self.cardputer:
+            return self.toast(SCOUT_PLATFORM, AMBER, 5)
+        if target["node"] is None and not target.get("firmware_selected"):
+            options = [("auto", "Auto-detect ESP32", "Standard node firmware"),
+                       ("esp32c5", "ESP32-C5", "2.4 and 5 GHz capable"),
+                       ("esp32c3", "ESP32-C3", "2.4 GHz"),
+                       ("esp32c6", "ESP32-C6", "2.4 GHz"),
+                       ("esp32s3", "ESP32-S3", "2.4 GHz")]
+            if self.cardputer:
+                options.append(("scout", "Scout Cap / Pro C5", "Native USB profile; experimental"))
+            initial = target.get("expected_chip", "auto")
+            if target.get("profile") == "scout":
+                options, initial = options[-1:], "scout"
+
+            def firmware(choice):
+                selected = dict(target, firmware_selected=True,
+                                profile="scout" if choice == "scout" else "standard",
+                                expected_chip="esp32c5" if choice == "scout" else choice)
+                self.ask_flash(selected)
+
+            return self.push(screens.Picker("Node firmware", options, initial, firmware))
         if target["node"] is None:
             return self.confirm("Install the node firmware?", "This erases the board and makes it a Quartermaster "
                                 "Node. It takes about a minute.", "Install", lambda: self.flash(target, "first"),
                                 default=1)
 
-        def chosen(mode):
+        def install(mode, selected, confirm=False):
             lost = self.pairing_lost(target["node"]) if mode == "first" else ""
-            if lost:
+            if lost or confirm:
                 self.confirm("Install from scratch?", "This erases the board and its settings. " + lost, "Install",
-                             lambda: self.flash(target, mode), danger=True)
+                             lambda: self.flash(selected, mode), danger=True)
             else:
-                self.flash(target, mode)
+                self.flash(selected, mode)
+
+        def chosen(mode):
+            if self.cardputer and mode == "first" and target.get("profile") != "scout" and target.get("native") and \
+                    target.get("expected_chip") == "esp32c5":
+                def profile(choice):
+                    selected = dict(target, profile=choice, expected_chip="esp32c5", firmware_selected=True)
+                    install(mode, selected, confirm=True)
+
+                options = [("standard", "Standard ESP32-C5", "Regular node firmware"),
+                           ("scout", "Scout Cap / Pro C5", "Native USB profile; experimental")]
+                return self.push(screens.Picker("Node firmware", options, "standard", profile))
+            install(mode, target)
         options = [("update", "Update", "keeps its settings"), ("first", "First install", "erases the board")]
         self.push(screens.Picker("How to flash it?", options, target["mode"], chosen))
 
@@ -869,7 +1024,7 @@ class App:
         if self.flashing():
             return self.toast("Another board is being flashed", AMBER)
         before = [node["id"] for node in self.nodes.found()]
-        self.flash_job = FlashJob(self.nodes, target, mode, self.flasher_class)
+        self.flash_job = FlashJob(self.nodes, target, mode, self.flasher_class, cardputer=self.cardputer)
         self.flash_job.start()
         self.push(screens.Flashing(self.flash_job, before))
 
@@ -1080,6 +1235,13 @@ class App:
             return 0
         return getattr(drive.mesh, "count", 0) or 0
 
+    def companions_heard(self):
+        """Aircraft and mesh records a running drive can save even without a Wi-Fi CSV."""
+        if not self.wardriving:
+            return 0, 0
+        return tuple(getattr(getattr(self.drive, side, None), "count", 0) or 0
+                     for side in ("aircraft", "mesh"))
+
     def start_wardrive(self, ask=True, lora_only=False):
         """lora_only: a LoRa wardrive, which logs mesh nodes with the LoRa cap and starts no other radio."""
         if self.node_mode_on():
@@ -1181,9 +1343,15 @@ class App:
         if not self.wardriving:
             return
         found = self.drive.tracker.summary()
-        lost = screens.plural(found["wifi"], "network")
+        aircraft, mesh_nodes = self.companions_heard()
+        parts = [screens.plural(found["wifi"], "network")] if found["wifi"] or not (aircraft or mesh_nodes) else []
         if found["ble"]:
-            lost += " and %s" % screens.plural(found["ble"], "Bluetooth device")
+            parts.append(screens.plural(found["ble"], "Bluetooth device"))
+        if aircraft:
+            parts.append("{:,} aircraft".format(aircraft))
+        if mesh_nodes:
+            parts.append(screens.plural(mesh_nodes, "mesh node"))
+        lost = " and ".join(parts)
         if getattr(self.drive, "lora_only", False):
             lost = screens.plural(self.lora_drive_heard(), "mesh node")
         if self.sent_early(path.name for path in self.drive.log_paths):
@@ -1324,6 +1492,7 @@ class App:
         self.toast("Uploading now")
 
     def delete_log(self, entry):
+        from quartermaster.system import performance
         path = entry["path"]
         try:
             path.unlink()
@@ -1335,6 +1504,11 @@ class App:
             summary.unlink()
         except OSError:
             pass
+        if not (entry.get("aircraft") or entry.get("mesh")):
+            try:
+                performance.path_for(path).unlink(missing_ok=True)
+            except OSError:
+                pass
         self.uploader.ledger.forget(path.name)
         self.stale()
         self.pop()
@@ -1801,6 +1975,11 @@ class App:
                 self.launcher.close(preserve=self.restart_for is not None)
 
     def _shutdown(self):
+        if self.cardputer and getattr(self, "_scout_gpio_workers", ()):
+            from quartermaster.ui.scout_gpio import cancel_and_wait
+            if not cancel_and_wait(self):
+                # Never replace the process while a cancelled Scout check still owns its port.
+                self.restart_for = None
         self.biscuit.stop(wait=True)
         self.jcmk.stop(wait=True)
         if self.wardriving:

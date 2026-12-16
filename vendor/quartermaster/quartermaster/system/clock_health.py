@@ -86,6 +86,15 @@ class ClockHealth:
                 self._start(False)
             return self._state
 
+    def cached_status(self):
+        """Read for diagnostics without starting a worker or extending an old result's lifetime."""
+        with self._lock:
+            state = self._state
+            age = self.monotonic() - state.checked if state.checked is not None else None
+            if age is None or not 0 <= age < EXPIRE_SECONDS:
+                return replace(state, ntp=None, synced=None, checked=None)
+            return state
+
     def enable_network_time(self, *, confirmed=False):
         """Accept a single confirmed request. The OS decides if this user is allowed to enable NTP."""
         with self._lock:

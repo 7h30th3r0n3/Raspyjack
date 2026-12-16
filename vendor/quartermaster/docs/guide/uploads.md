@@ -10,6 +10,26 @@ Quartermaster can send your logs to three sites by itself: **WiGLE**, **WDGWars*
 | Aircraft | No | Yes | Yes |
 | Mesh nodes | No | Yes | Yes |
 
+## Find aircraft and mesh uploads
+
+Quartermaster **1.5.6** adds direct links to saved radio logs on CardputerZero and the Waveshare DIY profiles.
+
+1. Record a normal wardrive or a LoRa-only wardrive. Wait for a usable GPS fix and decoded aircraft or mesh nodes, then choose **Stop + save**.
+2. Open **Logs** and press **Tab** to cycle **All**, **Wi-Fi / BT**, **Aircraft** and **Mesh**. On Waveshare DIY, choose **Type** from the K3 actions menu.
+3. From the aircraft list or **Local Captures**, **U** opens the saved **Aircraft logs**. Local Captures holds separate track/frame files; opening uploads does not convert or send those raw captures.
+4. In **Radio > LoRa**, choose **Saved mesh logs**. **U** also opens them from the live nodes, chat or packet screen.
+5. Open a saved log to read its result for each service. **U** requests an upload. Aircraft and mesh require a WDGWars or Wardrift key; a WiGLE key does not enable those destinations.
+
+If the filtered list is empty, viewing aircraft or decoded packets alone is not enough. A wardrive must have recorded data after its first usable GPS fix and finished saving. Check the saved-drive summary and any storage warning. AIR/MESH files can exist without a Wi-Fi CSV, and are retained after uploading.
+
+Mesh uploads contain identified node observations, not chat text or arbitrary raw packets. **WDGWars needs the node's own advertised position**; the receiver's GPS is not substituted. Wardrift can receive valid node identities without an advertised position. LoRaWAN/operator detections are separate alerts, not mesh-node uploads.
+
+An accepted receipt confirms delivery to the service, not points. Wardrift mesh results distinguish confirmed nodes from accepted telemetry reports: discovery-only uploads can correctly show zero reports. Aircraft receipts distinguish accepted records from credited aircraft; a confirmed upload can earn zero new credits. Empty or malformed successful HTTP replies remain unconfirmed and retry; explicit refusals remain visible. Check the site's corresponding records when validating a fresh upload.
+
+When WDGWars queues an import, its job ID stays with the saved log. Quartermaster checks that job on later upload passes, including after reopening the app, instead of resending the file. The log stays pending while processing is unconfirmed. Completed processing and import failures are reported separately; completed processing can still import zero new records. Original files remain on the device.
+
+Aircraft use WDGWars' signed aircraft API and Wardrift's aircraft gzip format. WDGWars receives the aircraft's own position and recorded observation time, never the receiver's location or the time the upload was sent. Aircraft without a usable position/time cannot be submitted to that service. A partial receipt shows how many records remain unconfirmed; it does not mark the whole file as delivered.
+
 ## Getting your keys
 
 Each site gives you a key on its own website. Uploads never need your password. Only [Stats](stats.md) asks for one, once, to sign in to your Wardrift account. The password is never saved.
@@ -112,7 +132,7 @@ Up to 1.4.23, Uploads was a screen of its own, with the tile **Uploads** and the
 | WiGLE already had it / Wardrift already had it | Nothing to do. It counts as sent. |
 | Too large for Wardrift (10 MB limit) | Wardrift does not take files this large. |
 | Nothing to send. No node gave its own position | A mesh file with nothing WDGWars can take. |
-| Wardrift takes mesh nodes only from a node key | Wardrift refused mesh nodes with this kind of key. |
+| Wardrift refused the mesh upload (403) | The service refused this request. Read the reason and check the saved Wardrift API key; mesh uses the same key as other uploads. |
 | Wardrift is busy with another upload. Will try again | It retries by itself. |
 
 ## WiGLE clock error

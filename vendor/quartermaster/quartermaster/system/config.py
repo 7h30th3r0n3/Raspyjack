@@ -44,8 +44,12 @@ SECTIONS = [
         ("ble_interval", "Bluetooth check", [(0.5, "0.5 s"), (1.0, "1 s"), (2.0, "2 s"), (5.0, "5 s")],
          "How often Bluetooth results are read."),
         ("adsb", "Aircraft (ADS-B)", [("auto", "Auto"), (True, "On"), (False, "Off")],
-         "Logs aircraft with an RTL-SDR stick. Auto listens when one is plugged in. Sent to WDGWars and Wardrift "
+         "Logs aircraft with the selected receiver. Auto listens when it is plugged in. Sent to WDGWars and Wardrift "
          "only."),
+        ("adsb_source", "Aircraft source", [("auto", "Default (RTL / system)"), ("hackrf", "HackRF (experimental)")],
+         "Default keeps RTL-SDR and existing system feeds. HackRF uses USB HRF mode at 2.4 MS/s; extra CPU and USB load."),
+        ("adsb_hackrf_serial", "HackRF receiver", [("", "Only connected HackRF")],
+         "Choose the receiver for aircraft. With more than one HackRF, select its serial. No RF amplifier or antenna power."),
         ("lora", "LoRa mesh", [("auto", "Auto"), (True, "On"), (False, "Off")],
          "Logs Meshtastic and MeshCore nodes with a LoRa cap or USB stick, for WDGWars and Wardrift. Auto listens "
          "when one is plugged in."),
@@ -55,15 +59,14 @@ SECTIONS = [
          "Warn above this estimated USB load. Port capacity and Power guard protections stay the same."),
     ]),
     ("DEEP SCAN", [
-        ("deep_scan", "Deep scan", [(False, "Off"), (True, "On")],
-         "Listens with a spare USB adapter: Flock probes, deauth floods, evil twins, and every network it hears. "
-         "6 GHz stays covered."),
+        ("deep_scan", "USB monitor mode", [(False, "Off"), (True, "On")],
+         "Off: normal scans. On: passive listening on eligible USB radios. Internal and connected Wi-Fi stay managed."),
         ("deep_scan_plan", "Listen pattern", [("balanced", "Balanced"), ("flock", "Flock first")],
-         "Balanced also covers busy 5 GHz channels. Flock first stays on 1, 6 and 11."),
+         "Auto/Off: Balanced adds busy 5 GHz channels; Flock first favors 1, 6 and 11. All USB covers every enabled channel."),
         ("deep_scan_all", "All adapters listen", [("auto", "Auto"), (False, "Off"), ("usb", "All USB")],
-         "With Deep scan On, All USB listens with capable USB radios. Auto keeps a normal scanner for each band."),
+         "With USB monitor mode On, All USB listens with capable USB radios. Auto keeps normal scans too."),
         ("deep_scan_adapter", "Monitor adapter", [("auto", "Auto")],
-         "Auto picks a spare adapter and never the only 6 GHz one."),
+         "Leave Auto for All USB, including one USB radio. A manual choice requires other radios to keep normal band coverage."),
         ("direct_scan", "Direct scans", [(False, "Off"), (True, "On")],
          "USB adapters scan through Quartermaster's radio helper instead of NetworkManager: fresher results."),
         ("radio_tuning", "Radio tuning", [(False, "Off"), (True, "During a wardrive")],
@@ -170,6 +173,7 @@ SECTIONS = [
          "Battery, USB mode and RTC status. Reads the board without changing USB mode or scheduling a power cut."),
     ]),
     ("KEYS AND ABOUT", [
+        ("diagnostics", "Diagnostics", None, "Drive performance and a support report without keys, network names or locations."),
         ("check_updates", "Check for updates", None, "Asks the AppStore and GitHub for a newer version. Nothing "
          "is downloaded."),
         ("keys", "Keys", None, "Your upload keys. They send your logs. The WiGLE and WDGWars keys also read your "
@@ -276,6 +280,8 @@ def node_entries(items):
         name = item.get("name")
         entry = {"id": node_id, "name": " ".join(name.split())[:NODE_NAME_MAX] if isinstance(name, str) else "",
                  "ble": item.get("ble") is True}
+        if item.get("wifi_band") in ("2.4", "5"):
+            entry["wifi_band"] = item["wifi_band"]
         if isinstance(item.get("led"), str) and _LED.fullmatch(item["led"]):
             entry["led"] = item["led"]
         wireless = item.get("wireless") is True
@@ -332,6 +338,9 @@ def load(path=PATH):
         cfg["lora_listen"] = data["lora_listen"]
     if data.get("lora_source") in ("auto", "cap", "usb"):
         cfg["lora_source"] = data["lora_source"]
+    serial = data.get("adsb_hackrf_serial")
+    if isinstance(serial, str) and re.fullmatch(r"[0-9a-fA-F]{32}", serial):
+        cfg["adsb_hackrf_serial"] = serial.lower()
     # Sending on LoRa is off unless the file says a plain true, and the power is one of the three offered.
     cfg["lora_tx"] = data.get("lora_tx") is True
     if data.get("lora_tx_dbm") in (10, 17, 22) and type(data["lora_tx_dbm"]) is int:

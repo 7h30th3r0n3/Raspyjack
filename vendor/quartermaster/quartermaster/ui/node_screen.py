@@ -24,9 +24,22 @@ ROW = 27
 IDLE = "ESP32 · 6 GHz"
 
 
+def scout_devices(app):
+    """UI inventory only; a factory accessory does not enter the node engine's counts."""
+    if getattr(app, "cardputer", False) is True:
+        from quartermaster.ui.scout_gpio import slot_available
+        found, known = app.nodes.found(), app.nodes.known()
+        if slot_available(app, found + known):
+            return len(found) + len(known) + 1
+    return 0
+
+
 def value(app, key):
     """What an entry says on the right, and its color."""
     if key == "nodes":
+        devices = scout_devices(app)
+        if devices:
+            return plural(devices, "device"), MUTED
         found = len(app.nodes.found())
         text = plural(len(app.cfg.get("nodes", ())), "node") + (", %d new" % found if found else "")
         return text, GOLD if found else MUTED
@@ -46,6 +59,9 @@ def tile(app):
     for link, word in modes:
         if link.state == biscuit.FAILED:
             return word
+    devices = scout_devices(app)
+    if devices:
+        return ("Scout Cap" if devices == 1 else plural(devices, "device")), MUTED
     found = len(app.nodes.found())
     if found:
         return "%d new" % found, GOLD
@@ -72,9 +88,14 @@ class NodeMenu(Screen, ListMixin):
         self.index = self.top = 0
 
     def hints(self, app):
-        return [("OK", "Open"), ("F/X", "Move"), ("Esc", "Back")]
+        scout = [("S", "Scout Cap")] if getattr(app, "cardputer", False) is True else []
+        return [("OK", "Open"), ("F/X", "Move"), *scout, ("Esc", "Back")]
 
     def handle(self, key, app):
+        if key == "S" and not key.repeat and getattr(app, "cardputer", False) is True:
+            from quartermaster.ui.scout_gpio import open_scout
+            open_scout(app)
+            return True
         if self.move(key, len(ENTRIES), len(ENTRIES)):
             return True
         if key == "ENTER" and not key.repeat:
@@ -90,6 +111,8 @@ class NodeMenu(Screen, ListMixin):
             if selected:
                 c.select(y, ROW - 2)
             icons.draw(c, icon, 12, y + (ROW - 2 - size) // 2, size, GOLD if selected else TEXT)
+            if key == "nodes" and scout_devices(app):
+                line = "Scout Cap connection and ESP32 nodes"
             text, color = value(app, key)
             face = font("mono", 9)
             right = W - 22 - (c.text_width(text, face) + 8 if text else 0)
@@ -100,7 +123,9 @@ class NodeMenu(Screen, ListMixin):
             c.text((W - 18, y + 6), "›", font("bold", 11), FAINT)
         y = TOP + 1 + len(ENTRIES) * ROW + 2
         c.line((8, y, W - 8, y))
-        c.text((10, y + 5), HELP[ENTRIES[self.index][0]], font("ui", 9), MUTED, width=W - 20)
+        key = ENTRIES[self.index][0]
+        help_line = "Check Scout Cap status or manage ESP32 nodes." if key == "nodes" and scout_devices(app) else HELP[key]
+        c.text((10, y + 5), help_line, font("ui", 9), MUTED, width=W - 20)
 
     def square(self, ui, c, app):
         """On a square HAT: the entries as a list, and under it what the chosen one says."""

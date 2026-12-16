@@ -3,6 +3,7 @@
 import time
 
 from quartermaster import __version__
+from quartermaster.aircraft import hackrf
 from quartermaster.alerts import recon
 from quartermaster.online import accounts
 from quartermaster.system import config, hardware
@@ -33,17 +34,17 @@ class Settings(Screen, ListMixin):
                "alert_place": "Where alerts appear. Hold K3 for alert controls.",
                "power_guard": "Starts USB radios one by one and eases extra ones when power runs short, so the GPS "
                               "keeps going.",
-               "adsb": "Auto listens when an RTL-SDR stick is plugged in. Aircraft go to WDGWars and Wardrift only.",
-               "deep_scan": "A spare USB adapter listens for Flock probes, deauth floods, evil twins and every "
-                            "network.",
-               "deep_scan_all": "With Deep scan On, All USB listens with capable USB radios. "
+               "adsb": "Auto listens when the selected receiver is plugged in. Aircraft go to WDGWars and Wardrift only.",
+               "deep_scan": "Off: normal scans. On: passive listening on eligible USB radios. "
+                            "Internal and connected Wi-Fi stay managed.",
+               "deep_scan_all": "With USB monitor mode On, All USB listens with capable USB radios. "
                                 "Auto keeps normal scans too.",
                "direct_scan": "USB adapters scan through the radio helper, not NetworkManager: fresher results.",
                "radio_tuning": "Power save off and full legal transmit power on USB adapters, put back after.",
                "drive_alerts": "Warns you about the devices you pick while you wardrive.",
                "drive_alert_again": "When a moving device may alert again. Fixed cameras alert once."}
 
-    def __init__(self, diy=False, *, updates=True, waveshare=False):
+    def __init__(self, diy=False, *, updates=True, waveshare=False, cardputer=False):
         self.index, self.top = 1, 0
         self._helper = None
         self.items = []
@@ -52,7 +53,11 @@ class Settings(Screen, ListMixin):
                 continue
             self.items.append((None, section, None, ""))
             if not diy:
-                self.items.extend(entries)
+                for entry in entries:
+                    self.items.append(entry)
+                    if cardputer is True and entry[0] == "top_board_status":
+                        self.items.append(("scout_status", "Scout Cap status", None,
+                                           "Check Scout factory firmware through the top connector or detached USB."))
                 continue
             for key, label, choices, help_line in entries:
                 if key in ("lora", "gps_power", "top_port", "top_usb", "top_board", "top_board_status", "top_module",
@@ -70,10 +75,13 @@ class Settings(Screen, ListMixin):
 
     @staticmethod
     def value(app, key):
+        if key == "adsb_hackrf_serial":
+            serial = app.cfg.get(key, "")
+            return "…" + serial[-8:] if serial else "Only connected HackRF"
         if key == "system_clock":
             from quartermaster.ui.screens.system_clock import clock_label
             return clock_label(app)
-        if key == "top_board_status":
+        if key in ("top_board_status", "scout_status"):
             return "Open"
         if key == "top_board":
             name = config.shown(key, app.cfg.get(key, "standard"))
@@ -116,7 +124,7 @@ class Settings(Screen, ListMixin):
             return "v" + __version__
         if key == "keys":
             return "%d of 3 set" % len(accounts.ready(app.accounts()))
-        if key == "about":
+        if key in ("about", "diagnostics"):
             return ""
         if key == "my_sounds":
             from quartermaster.alerts import tones
@@ -147,6 +155,8 @@ class Settings(Screen, ListMixin):
 
     def locked(self, app, key):
         """The mode that holds this setting until it stops, or ""."""
+        if key in ("adsb_source", "adsb_hackrf_serial") and app.sky is not None:
+            return "the aircraft viewer"
         if app.wardriving and key in self.WHILE_SCANNING:
             return "the wardrive"
         return "Recon" if app.recon_running and key in self.WHILE_RECON else ""
@@ -193,6 +203,10 @@ class Settings(Screen, ListMixin):
         if name == "system_clock":
             from quartermaster.ui.screens.system_clock import SystemClock
             app.push(SystemClock())
+        elif name == "scout_status":
+            if getattr(app, "cardputer", False) is True:
+                from quartermaster.ui.scout_gpio import open_scout
+                open_scout(app)
         elif name == "top_board_status":
             from quartermaster.ui.screens.topboard import TopBoardStatus
             app.push(TopBoardStatus())
@@ -226,6 +240,17 @@ class Settings(Screen, ListMixin):
             app.push(MySounds())
         elif name == "about":
             app.push(About())
+        elif name == "diagnostics":
+            from quartermaster.ui.screens.performance import Diagnostics
+            app.push(Diagnostics())
+        elif name == "adsb_hackrf_serial" and not self.locked(app, name):
+            choices = [("", "Only connected HackRF", "Requires exactly one HackRF")]
+            choices += [(item["serial"], "HackRF …" + item["serial"][-8:], item["label"])
+                        for item in hackrf.devices()]
+            selected = app.cfg.get(name, "")
+            if selected and selected not in {row[0] for row in choices}:
+                choices.append((selected, "…" + selected[-8:] + " (unplugged)", "Saved receiver"))
+            app.push(Picker(label, choices, selected, lambda value: app.change(name, value)))
         elif name == "deep_scan_adapter" and not self.locked(app, name):
             choices = [("auto", "Auto", "Picks a spare adapter")]
             for adapter in hardware.wifi_adapters():

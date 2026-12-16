@@ -1,3 +1,4 @@
 quartermaster/assets/node/*.bin binary
+quartermaster/assets/node/scout/*.bin binary
 # Keep the pinned module byte-identical to its published Debian package.
 quartermaster/ui/sky_screens.py whitespace=-blank-at-eof
