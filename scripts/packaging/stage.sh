@@ -87,11 +87,19 @@ export PYTHONPATH="$APP_DIR${PYTHONPATH:+:$PYTHONPATH}"
 export RJ_GPIO_BACKEND="${RJ_GPIO_BACKEND:-evdev}"
 
 # RaspyJack needs root: raw sockets, monitor mode, iptables, nmap SYN scans,
-# NFC/SPI/GPIO. The CardputerZero factory OS grants the default user passwordless
-# sudo (same assumption as the cardputerzero-pwnagotchi store app); 'sudo' is a
-# declared package dependency. Pass env explicitly to survive sudo env_reset,
-# including the PipeWire session vars so audio reaches the user's sound server.
+# NFC/SPI/GPIO. Not every image grants the default user passwordless sudo (the
+# CardputerZero factory OS does, GhostOS does not); 'sudo' is a declared package
+# dependency. Pass env explicitly to survive sudo env_reset, including the
+# PipeWire session vars so audio reaches the user's sound server.
 if [ "$(id -u)" -ne 0 ]; then
+  # The launcher has no TTY, so a password prompt would fail and kill the app
+  # silently. Fail loudly instead, with a log the user can find.
+  if ! sudo -n -l python3 "$APP_DIR/raspyjack.py" >/dev/null 2>&1; then
+    ERROR_MESSAGE="RaspyJack needs passwordless sudo for user '$(id -un)'. See the README (Install > sudo requirement)."
+    echo "$ERROR_MESSAGE" >&2
+    echo "$(date '+%F %T') $ERROR_MESSAGE" >> "$WORK_DIR/sudo-check.log" 2>/dev/null || true
+    exit 78
+  fi
   exec sudo RJ_GPIO_BACKEND="$RJ_GPIO_BACKEND" PYTHONUNBUFFERED=1 \
        PYTHONPATH="$APP_DIR" XDG_RUNTIME_DIR="$XDG_RUNTIME_DIR" \
        PULSE_SERVER="$PULSE_SERVER" SDL_AUDIODRIVER="$SDL_AUDIODRIVER" \
