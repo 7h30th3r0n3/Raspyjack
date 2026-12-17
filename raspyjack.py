@@ -4171,6 +4171,9 @@ def launch_quartermaster():
                 Dialog_info("Updating\nQuartermaster…", wait=False)
                 Quartermaster.install(update, default.payload_log)
                 command, options = Quartermaster.prepare(display, framebuffer)
+        linked_hat = display in Quartermaster.HATS
+        if linked_hat:
+            Quartermaster.check_hat(options)
     except Quartermaster.LaunchError as exc:
         Dialog(str(exc))
         return
@@ -4179,10 +4182,9 @@ def launch_quartermaster():
         Dialog("Cannot start app.\nCheck system journal.")
         return
 
-    linked_hat = display in Quartermaster.HATS and Quartermaster.HAT_LINK.is_file()
     _wait_for_button_release()
     if linked_hat:
-        Dialog_info("Starting\nQuartermaster…", wait=False)
+        Dialog_info("Starting\nQuartermaster…\nK2 cancels startup", wait=False)
     screen_lock.set()
     problem = ""
     try:
@@ -4193,14 +4195,15 @@ def launch_quartermaster():
                     LCD.LCD_ShowImage(image, 0, 0, mirror=False)
                     code = Quartermaster.run_hat(command, options, LCD, PINS, GPIO.input)
                 else:
-                    # Cardputer and earlier Pi packages still own their display directly.
+                    # Cardputer owns its framebuffer directly. A HAT never falls
+                    # back to reopening GPIO/SPI underneath RaspyJack.
                     with LCD_Config.quartermaster_display(PINS.values()):
                         code = subprocess.run(command, **options).returncode
                 if code:
                     problem = f"App exit {code}\nCheck system journal."
             except Quartermaster.LaunchError as exc:
                 problem = str(exc)
-            except (OSError, RuntimeError, KeyError, subprocess.SubprocessError) as exc:
+            except (OSError, RuntimeError, KeyError, TypeError, ValueError, subprocess.SubprocessError) as exc:
                 print(f"[Quartermaster] {exc}", flush=True)
                 problem = "Cannot start app.\nCheck system journal."
             finally:

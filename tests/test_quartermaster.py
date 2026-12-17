@@ -90,14 +90,14 @@ class QuartermasterTests(unittest.TestCase):
                     self.assertEqual(call.kwargs, {"mirror": False})
 
     def test_display_start_timeout_and_partial_frame_never_draw(self):
-        for partial in (False, True):
+        for partial_frame in (False, True):
             panel = Mock(display_type="ST7735_128")
             host, child = socket.socketpair()
             with host, child, self.assertRaises(launcher.LaunchError):
-                if partial:
+                if partial_frame:
                     child.sendall(b"broken")
                     child.close()
-                launcher._frames(host, panel, Mock(**{"poll.return_value": b""}), startup=1 if partial else 0)
+                launcher._frames(host, panel, Mock(**{"poll.return_value": b""}), startup=1 if partial_frame else 0)
             panel.LCD_ShowImage.assert_not_called()
 
     def test_menu_keeps_the_panel_and_returns_after_link_failure_or_exit(self):
@@ -112,7 +112,7 @@ class QuartermasterTests(unittest.TestCase):
                                   mark_display_dirty=Mock(), Dialog=Mock(), Dialog_info=Mock())
             with patch.object(launcher, "prepare", return_value=(["app"], {})), \
                     patch.object(launcher, "upgrade_target", return_value=None), \
-                    patch.object(launcher, "HAT_LINK", Mock(**{"is_file.return_value": True})), \
+                    patch.object(launcher, "check_hat"), \
                     patch.object(launcher, "run_hat", return_value=0, side_effect=failure) as run:
                 menu["launch_quartermaster"]()
             run.assert_called_once()
@@ -284,7 +284,7 @@ class QuartermasterTests(unittest.TestCase):
                 with self.subTest(display=display, consent=answer, error=install_error):
                     run, error_dialog = Mock(return_value=SimpleNamespace(returncode=0)), Mock()
                     menu = menu_functions({"launch_quartermaster"},
-                                          LCD=SimpleNamespace(display_type=display),
+                                          LCD=Mock(display_type=display), image=object(), GPIO=Mock(),
                                           LCD_Config=SimpleNamespace(quartermaster_display=lambda pins: contextlib.nullcontext()),
                                           PINS={}, default=SimpleNamespace(payload_log="/tmp/payload.log"),
                                           subprocess=SimpleNamespace(run=run, SubprocessError=subprocess.SubprocessError),
@@ -295,7 +295,9 @@ class QuartermasterTests(unittest.TestCase):
                                           RenderCurrentMenuOnce=Mock(), mark_display_dirty=Mock())
                     prepared = [launcher.SetupNeeded(target), (["quartermaster"], {"cwd": "/home/pi"})]
                     with patch.object(launcher, "prepare", side_effect=prepared) as prepare, \
-                         patch.object(launcher, "install", side_effect=install_error) as install:
+                         patch.object(launcher, "install", side_effect=install_error) as install, \
+                         patch.object(launcher, "check_hat") as check_hat, \
+                         patch.object(launcher, "run_hat", return_value=0) as run_hat:
                         menu["launch_quartermaster"]()
                     if answer:
                         install.assert_called_once_with(target, "/tmp/payload.log")
@@ -303,7 +305,14 @@ class QuartermasterTests(unittest.TestCase):
                         install.assert_not_called()
                     if answer and not install_error:
                         self.assertEqual(prepare.call_count, 2)
-                        run.assert_called_once_with(["quartermaster"], cwd="/home/pi")
+                        if target == "cardputer":
+                            run.assert_called_once_with(["quartermaster"], cwd="/home/pi")
+                            check_hat.assert_not_called()
+                            run_hat.assert_not_called()
+                        else:
+                            check_hat.assert_called_once_with({"cwd": "/home/pi"})
+                            run_hat.assert_called_once()
+                            run.assert_not_called()
                         menu["RenderCurrentMenuOnce"].assert_called_once_with()
                     else:
                         self.assertEqual(prepare.call_count, 1)

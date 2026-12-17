@@ -84,6 +84,34 @@ def prepare(display, framebuffer):
                      "env": env, "cwd": user.pw_dir, "stdin": subprocess.DEVNULL}
 
 
+def check_hat(options):
+    """Check the installed Pi bridge as its user before touching the working HAT."""
+    try:
+        package = subprocess.run(
+            ["/usr/bin/dpkg-query", "-W", "-f=${Package}\t${db:Status-Status}", "quartermaster-pi"],
+            capture_output=True, text=True, timeout=5)
+        if package.returncode or package.stdout.split() != ["quartermaster-pi", "installed"]:
+            raise LaunchError("Pi package missing.\nInstall Quartermaster.")
+        if not HAT_LINK.is_file():
+            raise LaunchError("Pi display link missing.\nReinstall Pi package.")
+        # Import only the display bridge. It opens no GPIO, SPI, keyboard or socket
+        # until constructed. The isolated interpreter ignores user Python paths.
+        probe = (
+            "import pathlib, sys; "
+            f"sys.path.insert(0, {str(HAT_LINK.parents[2])!r}); "
+            "from quartermaster.ui import hat_link; "
+            f"assert pathlib.Path(hat_link.__file__).resolve() == pathlib.Path({str(HAT_LINK)!r}).resolve(); "
+            "assert all(callable(getattr(hat_link.HatLink, name, None)) for name in ('show', 'poll', 'close'))"
+        )
+        result = subprocess.run(["/usr/bin/python3", "-I", "-c", probe], **options,
+                                capture_output=True, text=True, timeout=20)
+    except subprocess.TimeoutExpired as exc:
+        raise LaunchError("Pi display check timed out.\nSee system journal.") from exc
+    if result.returncode:
+        print("[Quartermaster HAT] " + result.stderr[-4096:].strip(), flush=True)
+        raise LaunchError("Pi display link failed.\nReinstall Pi package.")
+
+
 class HatKeys:
     """Use RaspyJack's live mapping, including any display flip. Ignore held launch keys."""
 
@@ -136,6 +164,8 @@ def _frames(link, panel, keys, startup=45):
         if deadline is not None and now >= deadline:
             raise LaunchError("No display frame.\nCheck app version.")
         buttons = keys.poll(now)
+        if deadline is not None and 5 in buttons:
+            raise LaunchError("Start cancelled.")
         if buttons and deadline is None:
             try:
                 link.sendall(buttons)
@@ -154,7 +184,7 @@ def _frames(link, panel, keys, startup=45):
             offset, deadline = 0, None
 
 
-def run_hat(command, options, panel, pins, read):
+def run_hat(command, options, panel, pins, read, *, startup=45):
     """Keep the already working HAT with RaspyJack until the Pi app exits."""
     keys = HatKeys(pins, read)
     parent, child = socket.socketpair()
@@ -163,7 +193,7 @@ def run_hat(command, options, panel, pins, read):
         with subprocess.Popen(command, **dict(options, env=env, pass_fds=(child.fileno(),))) as process:
             child.close()
             try:
-                _frames(parent, panel, keys)
+                _frames(parent, panel, keys, startup=startup)
                 return process.wait(timeout=15)
             except BaseException:
                 parent.close()
@@ -201,8 +231,8 @@ def upgrade_target(command):
 
 
 if __name__ == "__main__":
-    # RaspyJack supplies the display and releases its hardware before launch.
-    # This entry also works from a console when the application is installed.
+    # A standalone console launch owns its display directly. RaspyJack's menu
+    # uses run_hat() for Waveshare and releases only the Cardputer framebuffer.
     import argparse
 
     parser = argparse.ArgumentParser(description=__doc__)
