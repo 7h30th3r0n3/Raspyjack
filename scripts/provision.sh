@@ -20,6 +20,10 @@ LOG="$STATUS_DIR/provision.log"
 DONE_MARKER="/var/lib/raspyjack/provision.done"
 
 mkdir -p "$STATUS_DIR" /var/lib/raspyjack 2>/dev/null || true
+
+# /tmp is a small tmpfs on some images (32 MB on GhostOS); pip downloads like the
+# 30 MB PyBoy wheel fail there with "No space left on device".
+export TMPDIR=/var/tmp
 exec >>"$LOG" 2>&1
 echo "==== provision run $(date -Is) ===="
 
@@ -108,6 +112,14 @@ PY
 
 # ---------------------------------------------------------------- tools
 
+# Some images only enable Debian 'main' (no non-free-firmware), so a package can
+# be unknown to apt. That is permanent, not a failure worth retrying every boot.
+has_install_candidate() {
+  local candidate
+  candidate=$(apt-cache policy "$1" 2>/dev/null | awk '/Candidate:/ {print $2}')
+  [ -n "$candidate" ] && [ "$candidate" != "(none)" ]
+}
+
 do_aptextras() {
   local marker=/var/lib/raspyjack/aptextras.done
   [ -f "$marker" ] && { set_step aptextras done "already installed"; return 0; }
@@ -116,12 +128,17 @@ do_aptextras() {
   # store's own apt transaction may still hold the dpkg lock, so wait for it
   # instead of failing the task.
   local APT="apt-get -o DPKG::Lock::Timeout=600 install -y --no-install-recommends"
-  if DEBIAN_FRONTEND=noninteractive $LOWPRIO $APT $APTEXTRAS_PKGS 2>/dev/null; then
+  local available="" skipped="" p
+  for p in $APTEXTRAS_PKGS; do
+    if has_install_candidate "$p"; then available="$available $p"; else skipped="$skipped $p"; fi
+  done
+  [ -n "$skipped" ] && echo "aptextras: skipping packages with no candidate in the enabled apt sources:$skipped"
+  if DEBIAN_FRONTEND=noninteractive $LOWPRIO $APT $available 2>/dev/null; then
     touch "$marker"; set_step aptextras done ""; return 0
   fi
-  # Retry once package-by-package so one unavailable package can't fail them all.
-  local ok=1 p
-  for p in $APTEXTRAS_PKGS; do
+  # Retry once package-by-package so one failing package can't fail them all.
+  local ok=1
+  for p in $available; do
     DEBIAN_FRONTEND=noninteractive $LOWPRIO $APT "$p" 2>/dev/null || ok=0
   done
   if [ "$ok" -eq 1 ]; then touch "$marker"; set_step aptextras done ""; return 0; fi

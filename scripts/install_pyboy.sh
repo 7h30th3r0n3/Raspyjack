@@ -6,6 +6,9 @@ set -euo pipefail
 info()  { printf "\e[1;32m[INFO]\e[0m %s\n"  "$*"; }
 warn()  { printf "\e[1;33m[WARN]\e[0m %s\n"  "$*"; }
 
+# /tmp can be a small tmpfs (32 MB on GhostOS), too small for the PyBoy wheel.
+export TMPDIR="${TMPDIR:-/var/tmp}"
+
 info "Installing PyBoy dependencies..."
 
 # SDL2 library (required by PyBoy)
