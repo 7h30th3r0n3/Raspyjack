@@ -51,7 +51,7 @@ not erase the CardputerZero's saved wardrives.
 
 ## Open Scout from RaspyJack
 
-1. Install Quartermaster 1.5.7 or newer using RaspyJack's Quartermaster entry or
+1. Install Quartermaster 1.5.8 or newer using RaspyJack's Quartermaster entry or
    the CardputerZero store. If Quartermaster already works with your Scout, keep
    its existing Scout setup and firmware.
 2. For a new Scout, follow Quartermaster's
@@ -150,7 +150,9 @@ transport before reporting a live link.
 | Wardrive shows Nodes 0 | A saved row is not an active scanner. Check the connection and **Scanner** role. A relay-only **Hub** is excluded from the scanner count; selecting Hub does not establish remote-node reception. |
 | The LOGS screen is visible | This browses saved captures. Start a new Wardrive and verify that its elapsed timer advances before treating it as an active recording test. |
 | Scout interrupts when a USB adapter is attached | Stop/save, retain the exact error and link counters, and use the documented recovery procedure. GPS lock alone does not establish the C5 link or rule out all power problems. The accepted USB replug test is not a guarantee for every adapter/hub load. |
-| Interrupted / Recovery required | The exchange ended in an uncertain state. Do not repeatedly press Connect, drain the UART, reset counters or change serial speeds. Follow the [GPIO recovery instructions](../vendor/quartermaster/docs/Scout-GPIO-Flow.md#if-the-link-is-interrupted). Closing and reopening alone is not a guaranteed firmware recovery. |
+| Interrupted / Recovery required | The exchange ended in an uncertain state. In Quartermaster 1.5.8, Stop + save, then open **Connection status → Recover C5** to wait for the previous session to expire and verify a fresh connection. Recovery can fail safely; it does not reset the cap or change the GPS connection. Do not repeatedly press Connect, drain the UART, reset counters or change serial speeds. Follow the [GPIO recovery instructions](../vendor/quartermaster/docs/Scout-GPIO-Flow.md#if-the-link-is-interrupted). Closing and reopening alone is not a guaranteed firmware recovery. |
+| Session limit reached | The current GPIO protocol has a 65,535-native-record session limit, including status/control records as well as observations. Save the recording, then use explicit recovery. Automatic session renewal is not included. |
+| UART clock warning | This concerns the host timing used by the GPIO UART, not the system date or network-time setting used for uploads. Follow the connection error and recovery guidance; changing GPS baud or NTP cannot repair this serial transfer. |
 | The launcher does not appear after fitting the cap | Move the host's physical switch fully OFF, disconnect external power, and remove Scout with its USB unplugged. Check the host alone, then use the owning setup helper's [rollback procedure](../vendor/quartermaster/docs/Scout-GPIO-Flow.md#updates-and-disabling-the-host-setup). Do not repeatedly reflash the cap to repair an unknown host boot problem. |
 
 Always stop and save before changing hardware. A software shutdown alone is not
@@ -177,7 +179,7 @@ the checks that distinguish a UI state from a verified connection and save.
 
 The current native integration provides setup status and the Quartermaster
 handoff. Other RaspyJack payloads do not yet receive live Scout observations or
-GPS fixes. Quartermaster 1.5.7 exposes these objects inside its own process; it
+GPS fixes. Quartermaster 1.5.8 exposes these objects inside its own process; it
 does not publish an external observation service. Reading saved node settings
 cannot substitute for that service.
 

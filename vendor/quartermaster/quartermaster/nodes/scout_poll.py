@@ -51,8 +51,24 @@ class ProtocolError(ValueError):
     pass
 
 
+class SessionLimit(ProtocolError):
+    """The bounded on-wire sequence space requires a new verified session."""
+
+
 class TransportError(RuntimeError):
     pass
+
+
+class ClockCheckTimeout(TransportError):
+    """The read-only host clock query exhausted its bounded retry budget."""
+
+
+class WriteTimeout(TransportError):
+    """Serial write outcome is ambiguous; no request may be repeated."""
+
+
+class TransactionTimeout(TransportError):
+    """The original physical-frame deadline expired."""
 
 
 class Busy(TransportError):
@@ -146,6 +162,7 @@ class Exchange:
         self.before_transaction = before_transaction
         self.timeout = float(timeout)
         self.failed = False
+        self.failure_reason = ""
         self._last_time = None
         self._lock = threading.Lock()
         self._phase, self._received = "idle", 0
@@ -167,7 +184,7 @@ class Exchange:
             elapsed = round(min(999.999, max(0.0, now - start)) * 1000)
             # Bound the diagnostic and never include payload bytes or session IDs.
             timings = ", ".join("%dB at %dms" % pair for pair in self._bursts[:4])
-            raise TransportError("Transaction expired during %s (%d ms, %d/%d reply bytes) %s%s" %
+            raise TransactionTimeout("Transaction expired during %s (%d ms, %d/%d reply bytes) %s%s" %
                                  (self._phase, elapsed, self._received, WIRE_BYTES, self._kind,
                                   " [" + timings + "]" if timings else ""))
         return self.timeout - (now - start)
@@ -221,7 +238,17 @@ class Exchange:
             require(frame.session == request.session and frame.kind in kinds and
                     frame.sequence == expected_sequence and frame.fragment == fragment, "Unexpected reply identity")
             return Reply(frame, start, self._now())
-        except BaseException:
+        except BaseException as exc:
+            # Fixed codes only: UI status must never expose exception payloads.
+            if not self.failure_reason:
+                self.failure_reason = (
+                    "clock-timeout" if isinstance(exc, ClockCheckTimeout) else
+                    "host-check" if self._phase == "host guard" else
+                    "write-timeout" if isinstance(exc, WriteTimeout) or
+                    self._phase == "write" and isinstance(exc, TransactionTimeout) else
+                    "write-interrupted" if self._phase == "write" else
+                    "reply-timeout" if isinstance(exc, TransactionTimeout) else
+                    "invalid-reply" if isinstance(exc, ProtocolError) else "reply-interrupted")
             self.failed = True
             raise
         finally:
@@ -371,7 +398,9 @@ class Client:
         except Cancelled:
             self.cancelled = True
             raise
-        except BaseException:
+        except BaseException as exc:
+            if isinstance(exc, SessionLimit):
+                self.io.failure_reason = "session-limit"
             self.active = False
             self.io.abort()
             raise
@@ -442,7 +471,8 @@ class Client:
         with self._operation():
             self._cancelled(cancel)
             require(self.active, "Session is not open")
-            require(self.record_sequence <= 65535, "Record sequence exhausted; renew externally")
+            if self.record_sequence > 65535:
+                raise SessionLimit("Record sequence exhausted; renew externally")
             first, self._prefetched = self._prefetched, None
             if first is None:
                 first = self.io.transact(Frame(Kind.POLL, self.session), {Kind.DATA, Kind.EMPTY},
@@ -497,7 +527,9 @@ class Client:
         # poison an otherwise synchronized transport session.
         validate_command(line)
         with self._operation():
-            require(self.active and self.command_sequence <= 65535, "Command session/sequence unavailable")
+            require(self.active, "Command session unavailable")
+            if self.command_sequence > 65535:
+                raise SessionLimit("Command sequence exhausted; renew externally")
             envelope = struct.pack("<HHH", len(line), crc16(line), 0) + line
             replies = []
             for offset in range(0, len(envelope), COMMAND_BYTES):

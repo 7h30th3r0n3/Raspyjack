@@ -27,6 +27,11 @@ class Settings(Screen, ListMixin):
     WHILE_RECON = {key for section, entries in config.SECTIONS if section == "DEEP SCAN"
                    for key, _, _, _ in entries} | {"pi_hat", "scout_scan_band", "radio_assignments"}
     HELPER_EVERY = 5.0
+    DEBUG_OVERRIDES = {"deep_scan_all": "All USB (debug)", "deep_scan_adapter": "Auto (debug)",
+                       "deep_scan_plan": "All bands (debug)"}
+    MONITOR_HELP = {False: "Normal scans; restore USB interfaces at stop.",
+                    True: "Use your saved monitor policy and radio band assignments.",
+                    "debug": "Each eligible USB sweeps all enabled bands; saved band limits pause. More CPU/power."}
     PI_HELP = {"gps_source": "Auto finds a USB receiver or uses gpsd.",
                "country": "Nodes use the Wi-Fi channels allowed in this country.",
                "check_updates": "Checks GitHub for a newer DIY package.",
@@ -35,8 +40,7 @@ class Settings(Screen, ListMixin):
                "power_guard": "Starts USB radios one by one and eases extra ones when power runs short, so the GPS "
                               "keeps going.",
                "adsb": "Auto listens when the selected receiver is plugged in. Aircraft go to WDGWars and Wardrift only.",
-               "deep_scan": "Off: normal scans. On: passive listening on eligible USB radios. "
-                            "Internal and connected Wi-Fi stay managed.",
+               "deep_scan": "Off: normal scans. On: saved monitor settings. Debug: each USB sweeps all bands; more CPU/power.",
                "deep_scan_all": "With USB monitor mode On, All USB listens with capable USB radios. "
                                 "Auto keeps normal scans too.",
                "direct_scan": "USB adapters scan through the radio helper, not NetworkManager: fresher results.",
@@ -76,6 +80,8 @@ class Settings(Screen, ListMixin):
 
     @staticmethod
     def value(app, key):
+        if app.cfg.get("deep_scan") == "debug" and key in Settings.DEBUG_OVERRIDES:
+            return Settings.DEBUG_OVERRIDES[key]
         if key == "adsb_hackrf_serial":
             serial = app.cfg.get(key, "")
             return "…" + serial[-8:] if serial else "Only connected HackRF"
@@ -201,6 +207,9 @@ class Settings(Screen, ListMixin):
             return super().handle(key, app)
         if key.repeat:
             return True
+        if app.cfg.get("deep_scan") == "debug" and name in self.DEBUG_OVERRIDES:
+            app.toast("Choose USB monitor On or Off to use saved settings", AMBER, 5)
+            return True
         if name == "radio_assignments":
             from quartermaster.ui.screens.radio_assignments import RadioAssignments
             app.push(RadioAssignments())
@@ -264,7 +273,8 @@ class Settings(Screen, ListMixin):
         elif self.locked(app, name):
             app.toast("Stop %s to change this" % self.locked(app, name), AMBER)
         elif key == "ENTER" and len(choices) > 2:
-            app.push(Picker(label, [(value, text, "") for value, text in choices], app.cfg.get(name),
+            descriptions = self.MONITOR_HELP if name == "deep_scan" else {}
+            app.push(Picker(label, [(value, text, descriptions.get(value, "")) for value, text in choices], app.cfg.get(name),
                             lambda value: app.change(name, value)))
         else:
             values = [value for value, _ in choices]

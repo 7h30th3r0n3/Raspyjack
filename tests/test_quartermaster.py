@@ -327,8 +327,9 @@ class QuartermasterTests(unittest.TestCase):
                                       (launcher.DIY, "pi", "quartermaster-pi")):
             for version, expected in (("1.3.1", target), ("1.4.19", target), ("1.4.23~raspyjack1", target),
                                       ("1.4.23", target), ("1.5.1", target), ("1.5.2", target),
-                                      ("1.5.2-0.5", target), ("1.5.3~rc.1", target), ("1.5.3", target), ("1.5.4", target), ("1.5.5~rc6", target), ("1.5.5", target), ("1.5.6~rc5", target), ("1.5.6", target), ("1.5.7~rc1", target), ("1.5.7", None),
-                                      ("1.5.7-1", None), ("1.5.8", None),
+                                      ("1.5.2-0.5", target), ("1.5.3~rc.1", target), ("1.5.3", target), ("1.5.4", target), ("1.5.5~rc6", target), ("1.5.5", target), ("1.5.6~rc5", target), ("1.5.6", target), ("1.5.7~rc1", target), ("1.5.7", target),
+                                      ("1.5.7-1", target), ("1.5.8~rc1", target), ("1.5.8~rc2", target),
+                                      ("1.5.8", None), ("1.5.8-1", None), ("1.5.9", None),
                                       ("2.0", None), (None, None)):
                 def run(args, **kwargs):
                     if args[0] == "/usr/bin/dpkg-query":
@@ -346,11 +347,11 @@ class QuartermasterTests(unittest.TestCase):
             from quartermaster.online.updates_check import newer
 
             self.assertEqual(__version__, build)
-            self.assertEqual(build, "1.5.7")
-            order = ["1.4.23", "1.5.1", "1.5.2", "1.5.2-1", "1.5.3", "1.5.4", "1.5.5", "1.5.6", build, "1.5.8"]
+            self.assertEqual(build, "1.5.8")
+            order = ["1.4.23", "1.5.1", "1.5.2", "1.5.2-1", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", build, "1.5.9"]
             self.assertTrue(all(newer(right, left) for left, right in zip(order, order[1:])))
-            self.assertTrue(newer(build, "1.5.7~rc1"))
-            self.assertFalse(newer("1.5.7~rc1", "1.5.6"))
+            self.assertTrue(newer(build, "1.5.8~rc1"))
+            self.assertFalse(newer("1.5.8~rc1", "1.5.7"))
             self.assertFalse(newer(build, build))
 
     def test_platform_launchers_keep_home_groups_and_drop_the_root_environment(self):

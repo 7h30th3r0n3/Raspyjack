@@ -6,8 +6,9 @@ host. The factory PINGEQUA firmware check and the detached USB node image are se
 [Scout Cap guide](Scout-Cap.md) for those choices, hardware links and attribution.
 
 Quartermaster 1.5.7 includes the opt-in host setup and a separate GPIO image in the on-device USB flasher.
-The physically tested development combination was host application `1.5.7~rc1`, Scout firmware
-`1.3.2-scout-gpio-exp.3`, capability `gpio-flow2`, and **38400 baud, 8N1** on the C5 link. The factory
+Physical checks began with host application `1.5.7~rc1` and continued with the official `1.5.7` package
+and its persistent setup. Both used Scout firmware `1.3.2-scout-gpio-exp.3`, capability `gpio-flow2`,
+and **38400 baud, 8N1** on the C5 link. The factory
 identification path remains at 115200 baud. Do not change the GPS baud rate to match either C5 transport.
 
 This is experimental CardputerZero support. It is excluded from Waveshare DIY and other host profiles.
@@ -18,25 +19,40 @@ host kernels, hubs, power supplies or adapter loads.
 
 | Check | Observed result | Scope |
 | --- | --- | --- |
-| Cold start and idle GPIO connection | Five-minute identity/status check completed with 2,346 valid replies, no invalid frames or timeouts, and no C5 restart during the check | One cap and one prepared CardputerZero |
+| Development-profile cold start and idle GPIO connection | Five-minute identity/status check completed with 2,346 valid replies, no invalid frames or timeouts, and no C5 restart during the check | One cap and one prepared CardputerZero |
 | Application connection | Scout remained connected, with GPS locked and usable display and controls | Prepared host, Scout USB unplugged |
 | Short recording with USB adapter removal and reinsertion | A 6 minute 6 second wardrive saved successfully; the node count stayed at one, GPS remained locked, and no new application errors were logged | One MediaTek `0e8d:7961` USB Wi-Fi adapter was physically removed and reconnected |
 | Saved output from that recording | 283 valid coordinate-bearing rows, no malformed rows and no recorded GPS loss | Combined receiver output; the WiGLE CSV does not prove which rows came from Scout |
 | Host cleanup | Idle test released its serial owner and restored the supply it had acquired | This does not authorize cutting a rail owned by GPS or another device |
+| Official application and persistent setup | The published 1.5.7 package installed successfully; saved data and configuration hashes were retained. The owning trial helper removed its one-boot configuration, a detached normal boot passed, and the installed setup helper's `--enable` and `--check` passed with a valid original-configuration backup | Migration from the reviewed trial on the same cap and host; no manual deletion of trial files |
+| First normal cold boot with the cap seated | The GPIO UART appeared without tryboot, setup reported no further reboot required, and the regular application showed live C5, locked GPS and one Scout for two minutes | Scout USB unplugged; one completed normal cold boot |
+| Application reconnects after that boot | Two complete close/reopen/reconnect cycles passed, with no new application errors | Explicit connection attempts in the ordinary 1.5.7 application |
+| Short saved recording in the normal application | A 30.4-second recording saved 108 valid coordinate-bearing rows, with no malformed rows, recorded GPS loss or scan errors; saving completed in about 0.14 seconds | Scout on 5 GHz and internal radios; no external USB Wi-Fi adapter was present. Combined rows do not establish Scout-specific attribution |
+| Normal-app recording with two USB Wi-Fi adapters | A 6 minute 48 second recording saved 256 valid coordinate-bearing rows: 156 Wi-Fi and 100 Bluetooth rows, representing 91 distinct Wi-Fi and 51 Bluetooth devices. Saving completed in about 0.216 seconds | Internal 2.4 GHz, Scout 5 GHz and two tri-band USB adapters; one USB adapter was removed and reconnected. The operator reported one Scout and a locked GPS indication through that action |
+| Counters from the dual-USB recording | Two usable-fix loss transitions were counted. Total measured unusable-fix time was 7.13 seconds, including any initial acquisition wait; the longest gap was 6.04 seconds, and `skipped_no_fix` was 17. Each USB adapter recorded one managed-scan failure; internal Wi-Fi recorded none. Scout observation-processing errors were zero. The application error log did not grow | The report does not measure Scout sweep completion/failure counts or preserve a GPS event timeline. The counters do not establish causes or prove that USB reconnection caused the GPS gaps or scan failures. This was not an error-free or continuously usable-GPS recording |
+| Scout contribution counters in that recording | The Scout source reported 185 observations and eight first sightings | Source counters are separate from the combined CSV; they do not identify individual saved rows as Scout-origin rows |
 
 The successful run followed a verified cold start. An earlier attempt before that cold start was confirmed
 received no OPEN reply; its cause was not established. Earlier 115200-baud experimental images also showed
 intermittent link faults. Those failures are not evidence that arbitrary baud rates or older images work.
 
-Wireless hub traffic, Recon, long repeated workloads, switching GPS sources while connected and loading every
-USB port still need physical acceptance. The tested setup used a one-time host boot configuration and an
-explicitly enabled development application. The persistent setup below has software checks but has not yet
-completed the equivalent physical cold-boot test. An ordinary application update leaves it disabled unless
-the user explicitly enables it.
+The first recording evidence used a one-time host configuration and an explicitly enabled development
+application. The later migration verified the published package and persistent setup through one normal
+cold boot, two application reconnects, a short saved Scout/internal-radio recording and the dual-USB recording
+described above. The dual-USB run retained the Scout connection and saved successfully, but its usable-GPS
+gaps and USB scan errors remain part of the result. Further cold starts, wireless hub traffic, Recon, long
+repeated workloads, switching GPS sources while connected and loading every USB port still need physical acceptance. An ordinary application update leaves
+the host setup disabled unless the user explicitly enables it.
+
+The 1.5.8 release candidate also completed a short ordinary recording with live Scout and GPS,
+and saved 114 coordinate-bearing rows without malformed data. A separate diagnostic check observed
+both USB monitors visiting 2.4, 5 and 6 GHz while internal Wi-Fi retained internet access.
+These checks do not establish improved network counts or validate recovery after every physical
+contact fault. The explicit recovery action still needs broader field acceptance.
 
 ## First installation on CardputerZero
 
-Use the CardputerZero package from the [1.5.7 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.7).
+Use the CardputerZero package from the [1.5.8 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.8).
 The supported host is Compute Module 0 Rev 1.0 with kernel `6.18.39+rpt-rpi-v8`, the reviewed CardputerZero v5
 display overlay, Raspberry Pi firmware UART overlay and baseline boot configuration. Different kernels,
 modified boot directives or replacement overlays need a separate compatibility review. Keep the checks enabled.
@@ -156,7 +172,8 @@ These screens are rendered examples with sample identities and counters, not pho
 - **Last verified** on the factory page is a cached identity check, not an active data connection.
 - **Live** on **GPIO link** means a recent status sample from the managed connection is available.
 - **Interrupted / Recovery required** means the connection stopped after an ambiguous transfer. No automatic
-  retry is attempted. Saved settings remain intact; old counters are labeled as the last verified status.
+  retry is attempted. Saved settings remain intact; cached counters and a fixed **Last fault** label describe
+  the previous connection. **Session limit reached** instead identifies a local sequence-space limit.
 - A saved **5 GHz** preference controls a scanner's assignment. It does not mean that the C5 is connected,
   scanning now, or contributing a geotagged record.
 
@@ -205,11 +222,42 @@ Stop and save the active recording before changing connections. Record the appli
 GPS state, last verified link counters and the bounded transport error. Do not post API keys, wireless names,
 device addresses or location-bearing captures when reporting a transport fault.
 
-A partial, corrupt or late transfer closes the host link and blocks reconnection in that application session.
-It sends no blind retry, reset or drain command. The device lease expires after 30 seconds without a valid
-request; expiry alone does not establish that an interrupted application session is safe to reuse. The firmware
-also disables its UART adapter until restart after a local transmit failure. Closing and reopening the app is
-therefore not a guaranteed device recovery procedure.
+A partial, corrupt or late transfer closes the host link and blocks ordinary reconnection in that application
+session. Complete records already accepted before the failure retain their original source and observation
+timing; an incomplete or unacknowledged record is never replayed. Other adapters and GPS can continue recording.
+
+After saving, open **Node > My nodes > Scout Cap > Connection status** and choose **Recover C5**. Recovery waits
+about 32 seconds without sending requests, allowing the reviewed firmware's 30-second lease to expire. It
+requires an empty host transmit queue throughout and discards only a bounded amount of stale input. It then
+uses a fresh session identifier and verifies the firmware and board identity before clearing the interrupted
+state. It does not reset the board, change GPIO routing, alter GPS or send any part of the failed request again.
+The operation is blocked during Wardrive, Recon and flashing and can be cancelled.
+
+These rendered examples show the interrupted link and the explicit recovery action:
+
+<p>
+  <img src="screens/scout-interrupted.png" width="320" alt="Scout GPIO link retains its last verified counters and shows a serial write timeout">
+  <img src="screens/scout-recover.png" width="320" alt="Recover C5 is available after saving, with GPS shown independently">
+</p>
+
+**Last fault** distinguishes serial write/reply failures, rejected replies, host checks and the session limit.
+**UART clock check timed out** means a query of the host clock used for UART timing took too long. It is separate
+from the system date and NTP synchronization used by HTTPS uploads. Only this read-only query receives bounded
+retries before a serial request: at most three 0.4-second attempts and two 0.05-second waits. A wrong clock value
+or changed pin configuration is still refused. Write bursts use the remaining original 0.5-second transaction
+budget; a partial or failed write is not retried.
+
+Recovery can fail safely. The firmware disables its UART adapter until restart after a local transmit failure.
+A partially received first OPEN can also leave a parser prefix without an active lease to expire. Neither
+condition is fixed by waiting or by closing and reopening the app. If recovery fails, close Quartermaster,
+switch the CardputerZero fully off and disconnect charging and powered USB accessories before powering it on
+again. Keep the Scout's own USB socket empty while seated. Do not reseat the cap while powered.
+
+The current protocol also has a hard limit of **65,535 native records per session**, including native control
+and status records; this is not a unique-network count. The command sequence has its own 65,535-command limit.
+At either limit, the host stops without wrapping or replaying and reports **Session limit reached**. Save the
+recording and use explicit recovery. Automatic session renewal remains unimplemented, so this limit still
+matters for long or busy drives.
 
 Use the prepared host's recovery/rollback procedure. A full host power-off must use the physical power switch;
 a software shutdown alone is not a cap power-cycle. Keep Scout USB disconnected while seated. Use

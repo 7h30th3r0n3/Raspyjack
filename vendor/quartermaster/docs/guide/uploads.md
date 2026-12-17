@@ -26,7 +26,11 @@ Mesh uploads contain identified node observations, not chat text or arbitrary ra
 
 An accepted receipt confirms delivery to the service, not points. Wardrift mesh results distinguish confirmed nodes from accepted telemetry reports: discovery-only uploads can correctly show zero reports. Aircraft receipts distinguish accepted records from credited aircraft; a confirmed upload can earn zero new credits. Empty or malformed successful HTTP replies remain unconfirmed and retry; explicit refusals remain visible. Check the site's corresponding records when validating a fresh upload.
 
-When WDGWars queues an import, its job ID stays with the saved log. Quartermaster checks that job on later upload passes, including after reopening the app, instead of resending the file. The log stays pending while processing is unconfirmed. Completed processing and import failures are reported separately; completed processing can still import zero new records. Original files remain on the device.
+When WDGWars queues an import, its job ID stays with the saved log. **One Upload press is enough to follow that accepted job:** Quartermaster checks its status automatically, including with **Only when asked** selected and after reopening the app. These follow-up checks finish the file already submitted; they do not authorize sending other waiting files. A queued aircraft batch can finish and continue the remaining batches of that same file. Quartermaster keeps the job ID while processing is unconfirmed and checks it instead of resending queued data.
+
+Healthy queued-job checks start after 5 seconds, then wait 10, 20, 30 and at most 60 seconds between checks. Multiple pending jobs take turns; a long-running job does not prevent another from completing. Connection failures, or a failure at another service in the same pass, use the longer retry schedule below. With **Only when asked**, checks pause after 30 attempts per job if processing is still unconfirmed; **Upload** resumes checks of the same job. A refused key pauses them until the key is repaired. Completed processing and import failures are reported separately; completed processing can still import zero new records. Original files remain on the device.
+
+WDGWars mesh receipts must account for the whole submitted batch before Quartermaster advances to the next batch. An incomplete or inconsistent count stays pending. All-zero counters without an explicit error or duplicate message also remain unconfirmed: a zero rejected count does not mean every node was refused. The server provides aggregate counts, so Quartermaster cannot identify individual unconfirmed rows; a later attempt retries that unresolved batch while preserving every earlier confirmed batch. If the counts exceed the batch size, Quartermaster also leaves the receipt unconfirmed: it cannot safely infer which counters overlap. This can leave a server-processed batch pending until a usable receipt or explicit duplicate confirmation arrives; check the website if it persists. Explicit whole-batch duplicate receipts remain accepted. Merged nodes are shown separately from new nodes.
 
 Aircraft use WDGWars' signed aircraft API and Wardrift's aircraft gzip format. WDGWars receives the aircraft's own position and recorded observation time, never the receiver's location or the time the upload was sent. Aircraft without a usable position/time cannot be submitted to that service. A partial receipt shows how many records remain unconfirmed; it does not mark the whole file as delivered.
 
@@ -88,7 +92,17 @@ Keys are stored on the Cardputer in a file only your user can read.
 
 With **Settings > Send logs** on **Automatic** (the default), finished logs are sent whenever the Cardputer is online. A wardrive's log is sent once you stop the wardrive, never while it is still being written. On a very long drive the log is split into parts of 8 MB, and a finished part may be sent while you still drive. With **Only when asked**, press **U** on the Logs screen or on the summary of a wardrive.
 
-If a site cannot be reached, Quartermaster tries again later, waiting longer each time (1, 2, 5, 10 and 15 minutes).
+With **Automatic**, if a site cannot be reached, Quartermaster tries again later, waiting longer each time (1, 2, 5, 10 and 15 minutes). With **Only when asked**, a failed submission waits for another Upload press. Already accepted WDGWars jobs use the status-check schedule described above.
+
+## Recovering upload history
+
+Quartermaster stores delivery receipts in `uploads.json` beside its `logs` directory. If that history contains damaged entries, it preserves the original in an owner-private `.uploads.json.recovery-…` file before saving any repair. Valid receipts and queued job IDs are retained. Damage to a display or attempt counter does not make an already delivered log upload again.
+
+An entry whose delivery or resume position cannot be trusted shows **Upload history needs review**. Other valid entries continue normally. If the entire history cannot be read as JSON, existing recordings are held for review instead of resending the archive; new recordings can still upload. If the original cannot be preserved or read because of a storage error, uploads pause until storage recovers.
+
+Check the affected file on the service's website before retrying it from that file's details with **U**. A general Upload press does not clear these review holds. Keep the recovery copy private: it contains saved filenames and service receipt details. Recovery never deletes or rewrites the original recordings.
+
+If a damaged entry still contains a valid WDGWars job ID, its first explicit retry checks **only that job**. The original batch progress stays intact. A completed job cannot establish that the entire file was delivered when its batch history is damaged, so the file remains marked for review. After checking the site's result, another deliberate retry of that individual file starts it again; previously accepted batches may be submitted again. Other held files remain held. An invalid job ID is cleared only by an explicit retry of that file after review.
 
 ## Joining your home Wi-Fi
 

@@ -107,6 +107,40 @@ Existing saved choices remain unchanged. **Auto** retains the previous combinati
 monitor adapters. **Off** retains the previous single-monitor behavior. All USB is included in the 1.5.6
 CardputerZero and DIY downloads, with the physical field-test limits described above.
 
+### USB monitor debug
+
+For an explicit full-band hardware check, stop Wardrive or Recon and choose
+**Settings > USB monitor mode > Debug all USB**. This is a third choice on the existing monitor selector.
+It uses the All USB policy and automatic monitor selection for that session without replacing the saved
+**All adapters listen**, **Monitor adapter**, **Listen pattern**, or per-radio band preferences.
+
+![The USB monitor selector includes an explicit Debug all USB choice](../screens/settings-monitor-debug.png)
+
+Each eligible external USB radio independently visits all its kernel-enabled frequencies. Unlike normal
+All USB, this diagnostic mode does not divide the channel list between adapters. A tri-band radio can test
+2.4, 5 and 6 GHz; a dual-band radio tests only its enabled bands. Product names such as AC1200 do not determine
+the capability. No country, regulatory setting, or disabled channel is changed.
+
+- Keep **Wi-Fi adapters** on **All** or **USB only** so the radios are included. A radio set to **Disabled** in
+  Radio assignments remains disabled. **Wi-Fi bands kept** still controls which received networks are recorded.
+- Saved USB band limits are temporarily ignored only while an eligible radio is a debug monitor. A connected
+  USB radio or one carrying the default route keeps its ordinary scan assignment and connection. Internal Wi-Fi
+  stays managed for internet access. GPS, Scout, Bluetooth and ESP32 node choices are unchanged.
+- **Hardware** marks listening radios as Debug. **Settings > Diagnostics** shows each monitor's enabled channels,
+  current plan, actual visited channels per band, tune failures, receive drops and measurement age. A planned
+  channel is not proof it was visited. An older helper without measurements shows that it is waiting for data.
+- Each plan remains limited to 64 channels; subsequent plans cover omitted channels. Hotplugged eligible radios
+  join the same test. Existing CPU and power protections can limit listeners or return a radio to ordinary scans.
+- Stop and save normally to restore monitor interfaces. The setting remains selected for another test until
+  you choose **On** or **Off**. **On** resumes the saved monitor policy and band assignments; **Off** uses normal
+  scans. The separate saved preferences have not been overwritten.
+
+This mode does more duplicate work and can use more CPU, USB bandwidth and power. It is for comparing radio
+coverage and diagnosing failures, not a promise of faster scanning or higher network counts. After stopping,
+export Diagnostics for a report containing channel counts and frequencies without network names, MAC addresses,
+USB serials, credentials or GPS coordinates. Wardrive logs retain the debug measurements in their Performance
+view; the most recent Recon debug measurements remain available until the app closes.
+
 ### When the processor gets busy
 
 On a very busy street, listening adapters go back to normal scans one at a time. Under **Auto** or **Off**, a single listener first skips data frames, then reads beacons less often, then switches to the Flock first pattern (11, 6 and 1, with a pass over the other 2.4 GHz channels, and no 5 GHz), and at last returns to normal scans. The Hardware screen says so, for example "Busy CPU: Flock channels only".

@@ -780,7 +780,7 @@ class Receiver:
 
     def stop(self):
         self._stop.set()
-        if self._thread is not None:
+        if self._thread is not None and self._thread.ident is not None:
             self._thread.join(self.poll + STOP_WAIT + 5)
         self._end()
 

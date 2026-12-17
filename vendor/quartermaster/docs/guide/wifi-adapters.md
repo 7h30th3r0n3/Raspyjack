@@ -42,23 +42,50 @@ For image builders keeping a vendor kernel, the community rtw89 backport built a
 saved Wi-Fi and Bluetooth preferences. These optional assignments apply to wardriving and Recon; ESP32 nodes
 keep their separate settings in **My nodes**.
 
+The Wi-Fi picker distinguishes a single band from a combination:
+
+| Choice | Meaning |
+| --- | --- |
+| **Auto (no limit)** | No per-radio band limit. The global band filter and normal monitor policy still apply. |
+| **2.4 GHz only**, **5 GHz only**, **6 GHz only** | Scan the one named band. |
+| **2.4 + 5 GHz**, **2.4 + 6 GHz**, **5 + 6 GHz** | Scan both named bands. The help text says **Scan both bands**. |
+| **Disabled** | Leave this adapter out of scanning; do not disconnect its Wi-Fi connection. |
+
+Only supported choices appear. Saved assignments retain the same meaning; these labels do not change scan
+behavior. **Debug all USB** temporarily tests the full enabled-frequency list on eligible USB monitors without
+changing saved assignments. Returning to On or Off restores those assignments. Monitor Off remains the default.
+
 For a CardputerZero with a tri-band USB adapter:
 
 1. Stop the wardrive or Recon. Leave **Settings > Wi-Fi adapters** on **All** and **Wi-Fi bands kept** on **All**
    if you want to collect all three bands.
-2. Open **Hardware**, highlight the built-in Wi-Fi radio and press **OK**. Choose **2.4 GHz**. You can also open
+2. Open **Hardware**, highlight the built-in Wi-Fi radio and press **OK**. Choose **2.4 GHz only**. You can also open
    **Settings > Scanning > Radio assignments** and select it there.
 3. Select the USB Wi-Fi adapter and choose **5 + 6 GHz**. Only combinations supported by that radio are offered.
 4. Select **Built-in Bluetooth** and choose **Use this radio** to keep host Bluetooth scanning on that controller.
    Leave the main Bluetooth scan switch on. This does not change Bluetooth settings on external scanner nodes.
 5. Start the next wardrive. To restore the old automatic behavior, set each assignment back to **Auto**.
 
-An explicit Wi-Fi band assignment constrains the channels requested for a normal scan. **Wi-Fi bands kept** is
-still a separate filter on recorded results. Assigned radios use normal scans even when USB monitor mode is on.
-If a restricted scan cannot run through the radio helper or the driver's direct scan interface, the radio reports
-the problem instead of silently scanning all bands. Disabled or unavailable channels remain excluded by the kernel.
+An explicit Wi-Fi band assignment constrains the radio's channels. With **USB monitor mode On** and
+**All adapters listen All USB**, an eligible disconnected USB radio keeps listening passively and hops only
+through its assigned, enabled frequencies. All enabled channels in those bands are covered over successive
+rounds, including non-preferred 6 GHz channels. A connected radio or one carrying the internet connection stays
+in normal scanning mode. The built-in Wi-Fi connection and Scout/GPS settings are unchanged.
+
+When USB monitoring is off, unavailable, or using the older balanced Deep scan policy, assigned radios use
+normal scans restricted to those bands. A busy NetworkManager scan is given a short chance to finish; Quartermaster
+does not disconnect the network or change NetworkManager ownership to enforce the assignment. If the helper or
+driver cannot perform the bounded scan, its reason appears instead of silently scanning all bands.
+**Wi-Fi bands kept** is still a separate filter on recorded results. Disabled or unavailable channels remain
+excluded by the kernel; a product name such as AC1200 does not grant 6 GHz support.
 Partial band limits are offered for USB adapters. Built-in radios offer their full supported band set, Auto and
 Disabled; CardputerZero's built-in set is 2.4 GHz. The helper's USB-only permission boundary is unchanged.
+
+If the status says the **radio helper needs updating**, finish and save the drive, close Quartermaster and any
+other Quartermaster sessions, then install the current package and reopen it. The app and helper must come from
+the same package. If it still reports an old helper, restart the device after saving and closing the apps.
+**Radio busy; retrying the selected bands** means another scan is in flight; it retries without changing the
+assignment. A missing-helper or permission message identifies the install/restart action that is needed.
 
 Assignments follow the radio's permanent address, then its USB serial when available, rather than assuming that
 `wlan0`, `wlan1` or `hci0` always belongs to the same device. Without those identifiers, the preference follows its
@@ -67,13 +94,20 @@ controller that is unplugged does not silently switch to another controller.
 If two physical devices report the same identity, an explicit assignment is refused until they can be distinguished.
 These choices govern Quartermaster's scan requests; other applications and OS background scanning remain separate.
 
+For a hardware coverage test, **USB monitor mode > Debug all USB** temporarily gives each eligible disconnected
+USB monitor a full sweep of its enabled bands. It preserves these saved assignments, Disabled radios and internet
+connections. Return to **On** or **Off** to use the normal preferences. The [debug guide](deep-scan.md#usb-monitor-debug)
+explains the additional load and how to compare planned channels with actual visits in Diagnostics.
+
 ## 6 GHz
 
 To scan 6 GHz, look for **6 GHz** in the adapter's supported bands on the Hardware screen. The **MediaTek MT7921AU** and **MT7925U** are examples. A Wi-Fi 6 or Wi-Fi 7 label alone does not specify the bands enabled for that model and country. The CardputerZero's built-in Wi-Fi covers 2.4 GHz.
 
 In the United States, 6 GHz may only be scanned by listening: the adapter waits to hear each network instead of calling out to it. Linux enforces this rule, and Quartermaster leaves it alone.
 
-[Deep scan](deep-scan.md) never takes the only 6 GHz adapter away from normal scans.
+With **All adapters listen > Auto** or **Off**, [Deep scan](deep-scan.md) retains ordinary coverage when
+there is only one 6 GHz adapter. **All USB** and **Debug all USB** can instead use that eligible,
+disconnected adapter for passive monitoring. These explicit choices still protect internet connections.
 
 ## "Driver CD" adapters
 

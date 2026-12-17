@@ -118,6 +118,10 @@ def _report(found):
         if not isinstance(monitor, dict):
             raise ValueError("Invalid performance monitor")
         clean["monitor"] = item = {}
+        if "debug" in monitor:
+            if type(monitor["debug"]) is not bool:
+                raise ValueError("Invalid monitor debug flag")
+            item["debug"] = monitor["debug"]
         _numbers(monitor, item, ("queue_dropped",), nullable=("cpu", "parse_us", "switch_gap_ms", "coverage_age"))
         if "coverage" in monitor:
             coverage = monitor["coverage"]
@@ -129,6 +133,14 @@ def _report(found):
                     raise ValueError("Invalid performance coverage entry")
                 measured = {}
                 _numbers(entry, measured, ("tune_failures", "received", "dropped", "lost_batches"))
+                for key in ("enabled_frequencies", "planned_frequencies"):
+                    if key in entry:
+                        frequencies = entry[key]
+                        if not isinstance(frequencies, list) or len(frequencies) > MAX_FREQUENCIES or any(
+                                type(f) is not int or not (2412 <= f <= 2484 or 4900 <= f <= 7125)
+                                for f in frequencies):
+                            raise ValueError("Invalid monitor debug frequencies")
+                        measured[key] = list(frequencies)
                 bands = entry.get("bands", {})
                 if not isinstance(bands, dict) or any(b not in ("2.4", "5", "6") for b in bands):
                     raise ValueError("Invalid performance coverage bands")
@@ -160,6 +172,21 @@ def monitor_snapshot(status):
     monitor = {key: stats.get(key) for key in ("cpu", "parse_us", "switch_gap_ms")}
     monitor.update(coverage=status.get("coverage", []), coverage_age=status.get("coverage_age"),
                    queue_dropped=status.get("queue_dropped", 0))
+    if status.get("debug") is True:
+        listeners = status.get("listeners") or []
+        if not isinstance(listeners, list) or not isinstance(monitor["coverage"], list) or \
+                len(listeners) > MAX_RADIOS or len(monitor["coverage"]) > MAX_RADIOS:
+            return None
+        measured = {item["interface"]: item for item in monitor["coverage"]
+                    if isinstance(item, dict) and isinstance(item.get("interface"), str)}
+        coverage = []
+        for item in listeners:
+            if not isinstance(item, dict) or not isinstance(item.get("interface"), str):
+                return None
+            coverage.append(dict(measured.get(item["interface"], {}),
+                                 enabled_frequencies=item.get("enabled_frequencies", []),
+                                 planned_frequencies=item.get("planned_frequencies", [])))
+        monitor.update(debug=True, coverage=coverage)
     try:
         return _report({"schema": 1, "monitor": monitor})["monitor"]
     except (ValueError, OverflowError):

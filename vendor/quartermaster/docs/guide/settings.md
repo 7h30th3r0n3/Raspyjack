@@ -40,7 +40,7 @@ See [Deep scan and the radio helper](deep-scan.md) for the full story.
 
 | Setting | Choices | What it does |
 | --- | --- | --- |
-| USB monitor mode | **Off**, On | Off uses ordinary scans. On listens passively with eligible external USB radios. This is the existing Deep scan switch; saved preferences are preserved. |
+| USB monitor mode | **Off**, On, Debug all USB | Off uses ordinary scans. On uses the saved passive-monitor policy. Debug all USB gives each eligible disconnected USB radio its own complete enabled-channel sweep, temporarily overriding its band limits; CPU/power protections remain active. On/Off restores the saved preferences. [Debug details](deep-scan.md#usb-monitor-debug). |
 | Listen pattern | **Balanced**, Flock first | Balanced also covers busy 5 GHz channels. Flock first stays on channels 1, 6 and 11. |
 | All adapters listen | **Auto**, Off, All USB | Auto reserves ordinary coverage per band. Off uses one eligible monitor. All USB schedules every kernel-enabled channel on eligible USB radios when Monitor adapter is Auto. To disable monitoring entirely, set USB monitor mode Off. |
 | Monitor adapter | **Auto**, or one of your USB adapters | Auto picks a spare adapter, and never the only 6 GHz one. |

@@ -61,8 +61,8 @@ SECTIONS = [
          "Wardrive and Recon: choose a radio, then its bands or Bluetooth role. Auto keeps the existing behavior."),
     ]),
     ("DEEP SCAN", [
-        ("deep_scan", "USB monitor mode", [(False, "Off"), (True, "On")],
-         "Off: normal scans. On: passive listening on eligible USB radios. Internal and connected Wi-Fi stay managed."),
+        ("deep_scan", "USB monitor mode", [(False, "Off"), (True, "On"), ("debug", "Debug all USB")],
+         "Off: normal scans. On: saved monitor settings. Debug: each USB sweeps all bands; more CPU/power."),
         ("deep_scan_plan", "Listen pattern", [("balanced", "Balanced"), ("flock", "Flock first")],
          "Auto/Off: Balanced adds busy 5 GHz channels; Flock first favors 1, 6 and 11. All USB covers every enabled channel."),
         ("deep_scan_all", "All adapters listen", [("auto", "Auto"), (False, "Off"), ("usb", "All USB")],

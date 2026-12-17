@@ -35,6 +35,10 @@ class Hardware(Screen):
             cards.append({"tag": "!", "color": AMBER, "title": title, "edge": AMBER, "detail": detail,
                           "detail_color": AMBER})
         deep = status.get("deep") if status is not None else None
+        if status is None and app.recon_running:
+            scanning = {a["interface"]: a for a in app.recon.radio_status()}
+            if app.recon.deep is not None:
+                deep = app.recon.deep.status()
         monitor = (deep or {}).get("monitor")
         guard = (status or {}).get("power") or {}
         parked = set(guard.get("parked") or ()) | set((deep or {}).get("paused") or ())
@@ -213,7 +217,8 @@ class Hardware(Screen):
     def listen_card(item):
         """A second or further adapter listening with All adapters listen."""
         return {"tag": "MON", "color": GOLD, "title": "%s  %s" % (item["interface"], item.get("label", "")),
-                "detail": "Listens on its own %s" % plural(item.get("channels") or 0, "channel"),
+                "detail": ("Debug full sweep: " if item.get("debug") else "Listens on its own ") +
+                          plural(item.get("channels") or 0, "channel"),
                 "right": item.get("original", "")}
 
     @staticmethod
@@ -225,12 +230,15 @@ class Hardware(Screen):
         if len(listeners) > 1 and mine is not None:
             heard = "ch 11·6·1 + %d more, %d listen" % (max(0, mine["channels"] - 3), len(listeners))
         parts = ["Deep scan: " + heard]
+        if deep.get("debug"):
+            bands = " + ".join(monitor.get("bands") or ())
+            parts = ["Debug: %s GHz; %s planned" % (bands, (mine or {}).get("channels", 0))]
         if stats.get("frames_per_s") is not None:
             parts.append("{:,} fr/s".format(int(stats["frames_per_s"])))
             parts.append("%.1f%% dropped" % (stats.get("dropped_share") or 0.0))
         counts = deep.get("counts") or {}
         right = "%d Flock" % counts.get("flock", 0)
-        if deep.get("level", 0) >= 3:
+        if deep.get("level", 0) >= 3 and not deep.get("debug"):
             parts = ["Busy CPU: Flock channels only"]
         card = {"tag": "MON", "color": GOLD, "title": "%s  %s" % (monitor.get("interface"), monitor.get("label", "")),
                 "detail": "  ·  ".join(parts), "right": right}
@@ -269,23 +277,27 @@ class Hardware(Screen):
         from quartermaster.radio import helper_client
         if not app.cfg.get("deep_scan"):
             return None
+        title = "USB monitor debug" if app.cfg.get("deep_scan") == "debug" else "Deep scan"
         diy = bool(getattr(app, "square", None))
         if deep is None:
             if not os.path.exists(helper_client.SOCKET):
-                return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": "Deep scan",
+                return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": title,
                         "detail": helper_client.words("missing", diy=diy), "detail_color": AMBER}
-            return {"tag": "DEEP", "color": MUTED, "title": "Deep scan",
+            return {"tag": "DEEP", "color": MUTED, "title": title,
                     "detail": "Starts with the next wardrive or Recon."}
         if deep.get("state") != "ready":
-            return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": "Deep scan",
+            return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": title,
                     "detail": helper_client.words(deep.get("state"), deep.get("detail", ""), diy=diy),
                     "detail_color": AMBER}
         if deep.get("error"):
-            return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": "Deep scan", "detail": deep["error"],
+            return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": title, "detail": deep["error"],
                     "detail_color": AMBER}
         if deep.get("unavailable"):
-            return {"tag": "DEEP", "color": AMBER, "title": "Deep scan unavailable", "detail": deep["unavailable"],
+            return {"tag": "DEEP", "color": AMBER, "title": title + " unavailable", "detail": deep["unavailable"],
                     "detail_color": AMBER}
+        if deep.get("debug"):
+            return {"tag": "DEBUG", "color": AMBER, "title": "USB monitor debug active",
+                    "detail": "Each radio sweeps all enabled bands. See Diagnostics for visited channels."}
         return None
 
     @staticmethod

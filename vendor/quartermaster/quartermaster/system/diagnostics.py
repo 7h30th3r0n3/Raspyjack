@@ -14,7 +14,7 @@ SETTINGS = frozenset(("deep_scan", "deep_scan_all", "deep_scan_plan", "direct_sc
 AUDIO_COUNTS = ("pending", "coalesced", "expired", "played", "failures")
 
 
-def collect(cfg, adapters, drive=None, clock=None, player=None):
+def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
     """Use already cached hardware information; no shell commands or radio probes."""
     settings = {}
     for key, _, choices, _ in config.SETTINGS:
@@ -33,6 +33,14 @@ def collect(cfg, adapters, drive=None, clock=None, player=None):
     if drive is not None:
         found["drive"] = getattr(drive, "performance_status", drive.performance.snapshot)()
         found["recording"] = drive.state == "running"
+    candidates = [(getattr(source, "state", "") in ("running", "stopping"),
+                   getattr(source.deep, "debug_report_at", 0.0), source.deep)
+                  for source in (drive, recon) if getattr(getattr(source, "deep", None), "debug", False) is True]
+    if cfg.get("deep_scan") == "debug" and candidates:
+        deep = max(candidates, key=lambda item: item[:2])[2]
+        snapshot = getattr(deep, "debug_report", None) or performance.monitor_snapshot(deep.status())
+        if snapshot is not None:
+            found["usb_monitor_debug"] = snapshot
     if clock is not None:
         state = clock.cached_status() if hasattr(clock, "cached_status") else ClockStatus()
         found["clock"] = {"ntp": state.ntp, "synced": state.synced}

@@ -44,6 +44,8 @@ DONE, DUPLICATE, REJECTED, AUTH, RETRY, NOTHING = "done", "duplicate", "rejected
 SETTLED = (DONE, DUPLICATE, REJECTED, NOTHING)
 BACKOFF = (60, 120, 300, 600, 900)
 IDLE_CHECK = 60
+JOB_POLL_BACKOFF = (5, 10, 20, 30, 60)
+JOB_POLL_LIMIT = 30
 CERTIFICATE_DATE = ("Certificate date check failed. Check device date/time and internet time sync. "
                     "If correct, the site may need to renew its certificate.")
 _DATE_ERRORS = (CERTIFICATE_DATE, "The clock is not set yet. Will try again")
@@ -61,12 +63,13 @@ def log_paths(folder):
 
 class Outcome:
     """What a site did with a file. sent: confirmed mesh nodes, or confirmed Wardrift aircraft parts."""
-    __slots__ = ("state", "detail", "ref", "sent", "counts", "job")
+    __slots__ = ("state", "detail", "ref", "sent", "counts", "job", "pending")
 
-    def __init__(self, state, detail="", ref="", sent=0, counts=None, job=None):
+    def __init__(self, state, detail="", ref="", sent=0, counts=None, job=None, pending=False):
         self.state, self.detail, self.ref, self.sent = state, str(detail)[:160], str(ref)[:64], sent
         self.counts = counts
         self.job = job
+        self.pending = pending
 
     def __repr__(self):
         return "Outcome(%r, %r, %r)" % (self.state, self.detail, self.ref)
@@ -234,7 +237,7 @@ def _wdgwars_job(accounts, base, job):
     if data.get("error"):
         return unknown
     if state in ("queued", "processing"):
-        return Outcome(RETRY, "WDGWars job %d is %s; will check again" % (job, state), job, job=job)
+        return Outcome(RETRY, "WDGWars job %d is %s; will check again" % (job, state), job, job=job, pending=True)
     if state != "done" or not isinstance(result, dict):
         return unknown
     if result.get("ok") is False or result.get("success") is False or result.get("error"):
@@ -259,7 +262,7 @@ def _wdgwars_upload(path, accounts, base, file_type="text/csv", job=None):
     if status in (200, 201, 202) and data.get("ok") is True and not data.get("error"):
         job = data.get("job_id")
         if type(job) is int and job > 0:
-            return Outcome(RETRY, "WDGWars queued it (job %d); processing is pending" % job, job, job=job)
+            return Outcome(RETRY, "WDGWars queued it (job %d); processing is pending" % job, job, job=job, pending=True)
         if status != 202 and "job_id" not in data:
             return Outcome(DONE, "WDGWars has it")
     if status in (200, 201, 202):
@@ -480,7 +483,7 @@ def _wdgwars_aircraft(path, accounts, base, sent=0, counts=None, progress=None, 
                 if type(queued) is int and queued > 0:
                     pending = len(part)
                     return partial(Outcome(RETRY, "WDGWars queued an aircraft batch (job %d)" % queued,
-                                           queued, job=queued))
+                                           queued, job=queued, pending=True))
         if status in (201, 202) and answer.get("ok") is not False and not answer.get("error"):
             return partial(Outcome(RETRY, "WDGWars answered without a valid aircraft receipt. "
                                    "Delivery is unconfirmed; will retry"))
@@ -519,7 +522,7 @@ def _wdgwars_aircraft(path, accounts, base, sent=0, counts=None, progress=None, 
 
 
 def _wdgwars_mesh(path, accounts, base, sent=0, counts=None, progress=None):
-    """Mesh nodes go to WDGWars signed, 1000 at a time. A reply that counts none of them took none of them."""
+    """Advance whole mesh batches only when the receipt accounts for every submitted node."""
     try:
         data = mesh.load(path)
     except (OSError, EOFError, ValueError, zlib.error):
@@ -572,11 +575,17 @@ def _wdgwars_mesh(path, accounts, base, sent=0, counts=None, progress=None):
             if duplicate:
                 skipped += len(part)
             else:
-                return partial(Outcome(REJECTED, "WDGWars answered but took none of the %d nodes" % len(part)))
+                return partial(Outcome(RETRY, "WDGWars did not account for the %d nodes. "
+                                       "Delivery is unconfirmed; will retry" % len(part)))
+        elif sum(received) != len(part):
+            # Aggregate counters do not identify which rows received a verdict. Do not guess that a
+            # partial count is a prefix, or that overlapping counts mean every node was processed.
+            return partial(Outcome(RETRY, "WDGWars mesh receipt does not account for this whole batch. "
+                                   "Delivery is unconfirmed; will retry"))
         new, seen, merged, refused = new + received[0], seen + received[1], merged + received[2], refused + received[3]
         why = answer.get("meshcore_reject_reasons")
         for reason, count in (why.items() if isinstance(why, dict) else ()):
-            if isinstance(count, int) and count > 0:
+            if type(count) is int and count > 0:
                 reason = re.sub(r"[^a-z0-9_]", "", str(reason).lower())[:24] or "other"
                 reasons[reason] = reasons.get(reason, 0) + count
         taken += len(part)
@@ -589,7 +598,8 @@ def _wdgwars_mesh(path, accounts, base, sent=0, counts=None, progress=None):
         return Outcome(REJECTED, "WDGWars refused all %d nodes%s" % (refused, why))
     if new + merged + refused == 0:
         return Outcome(DUPLICATE, "WDGWars already had the %d nodes" % len(records))
-    parts = ["%d new" % (new + merged)] + (["%d already seen" % seen] if seen else []) + \
+    parts = ["%d new" % new] + (["%d merged" % merged] if merged else []) + \
+        (["%d already seen" % seen] if seen else []) + \
         (["%d refused (%s)" % (refused, _reasons(reasons)) if reasons else "%d refused" % refused] if refused else [])
     left = len(data["nodes"]) - len(records)
     return Outcome(DONE, "WDGWars took %s%s" % (", ".join(parts), ". %d gave no position" % left if left else ""))
@@ -699,11 +709,14 @@ _UPLOAD = {"wigle": _wigle_upload, "wdgwars": _wdgwars_upload, "wardrift": _ward
 _TEST = {"wigle": _wigle_test, "wdgwars": _wdgwars_test, "wardrift": _wardrift_test}
 
 
-def upload(service, path, accounts, endpoints=None, reporter=None, sent=0, progress=None, counts=None, job=None):
+def upload(service, path, accounts, endpoints=None, reporter=None, sent=0, progress=None, counts=None, job=None,
+           job_only=False):
     path = Path(path)
     if service not in sites(path.name):
         return Outcome(REJECTED, "Not for %s" % keys.SERVICE_NAMES[service])
     base = (endpoints or ENDPOINTS)[service]
+    if job_only and service == "wdgwars":
+        return _guarded(lambda: _wdgwars_job(accounts, base, job))
     if mesh.is_mesh(path):
         if service == "wdgwars":
             return _guarded(lambda: _wdgwars_mesh(path, accounts, base, sent, counts, progress))
@@ -733,16 +746,63 @@ class Ledger:
     def __init__(self, path):
         self.path = Path(path)
         self.lock = threading.Lock()
+        self._damaged = None
+        self._read_failed = False
+        self._load()
+
+    @staticmethod
+    def _held(entry=None):
+        entry = dict(entry) if isinstance(entry, dict) else {}
+        entry.update(state=REJECTED, review=True,
+                     detail="Upload history needs review. Check the site before retrying this file")
+        if type(entry.get("job")) is int and entry["job"] > 0:
+            entry["job_review"] = True
+        return entry
+
+    def _load(self):
+        self.data, self.unsaved, self._read_failed = {}, False, False
         try:
-            data = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            data = {}
-        self.data = data if isinstance(data, dict) else {}
-        self.unsaved = False
+            original = self.path.read_bytes()
+        except FileNotFoundError:
+            return
+        except OSError:
+            self.unsaved = self._read_failed = True
+            faults.note("Reading the upload list")
+            return
+        try:
+            data = json.loads(original)
+        except (ValueError, UnicodeError):
+            data = None
+        if not isinstance(data, dict):
+            # The old delivery history is unknown. Hold existing files rather than silently upload
+            # the entire archive again; new recordings can still be uploaded normally.
+            try:
+                files = log_paths(self.path.parent / "logs")
+            except FileNotFoundError:
+                files = []
+            except OSError:
+                self.unsaved = self._read_failed = True
+                faults.note("Recovering the upload list")
+                return
+            data = {path.name: {service: self._held() for service in sites(path.name)} for path in files}
+            self.unsaved = True
+        for name, services in data.items():
+            if not isinstance(services, dict):
+                self.data[name] = {service: self._held() for service in sites(name)}
+                self.unsaved = True
+                continue
+            self.data[name] = {}
+            for service, entry in services.items():
+                clean = self._clean_entry(name, service, entry)
+                self.data[name][service] = clean
+                self.unsaved |= clean != entry
+        if self.unsaved:
+            self._damaged = original
+
         # Older versions settled a queued 202 response immediately. Only this exact old receipt identifies
         # a server job; synchronous receipts and unrelated references must keep their existing meaning.
         for services in self.data.values():
-            entry = services.get("wdgwars") if isinstance(services, dict) else None
+            entry = services.get("wdgwars")
             if not isinstance(entry, dict) or entry.get("state") != DONE:
                 continue
             match = re.fullmatch(r"WDGWars has it \(job ([1-9][0-9]*)\)", str(entry.get("detail", "")))
@@ -751,6 +811,52 @@ class Ledger:
             entry.update(state=RETRY, job=int(match.group(1)),
                          detail="WDGWars queued it (job %s); processing is pending" % match.group(1))
             self.unsaved = True
+
+    def _clean_entry(self, name, service, entry):
+        if not isinstance(entry, dict):
+            return self._held()
+        clean = dict(entry)
+        for field in ("tries", "time"):
+            if field in clean and (type(clean[field]) is not int or clean[field] < 0):
+                clean[field] = 0
+        for field in ("detail", "ref"):
+            if field in clean and not isinstance(clean[field], str):
+                clean[field] = ""
+        state = clean.get("state", "")
+        if state not in (*SETTLED, AUTH, RETRY):
+            return self._held(clean)
+        # A damaged display/attempt counter must not invalidate a confirmed receipt. Progress, however,
+        # decides which records would be sent next: preserve it for review instead of resetting to zero.
+        if state in SETTLED:
+            return clean
+        if "job" in clean and (type(clean["job"]) is not int or clean["job"] <= 0):
+            return self._held(clean)
+        if "job_review" in clean:
+            if clean["job_review"] is True and service == "wdgwars" and \
+                    type(clean.get("job")) is int and clean["job"] > 0:
+                return clean
+            return self._held(clean)
+        sent = clean.get("sent", 0)
+        if type(sent) is not int or sent < 0:
+            return self._held(clean)
+        counts = clean.get("counts", {})
+        if not isinstance(counts, dict):
+            return self._held(clean)
+        count_fields = ("new", "seen", "merged", "refused", "skipped", "unconfirmed", "pending",
+                        "accepted", "counted", "parts", "duplicates", "credited", "credited_parts")
+        if any(type(counts[field]) is not int or counts[field] < 0 for field in count_fields if field in counts):
+            return self._held(clean)
+        if service == "wdgwars" and mesh.is_mesh(name) and sent:
+            fields = ("new", "seen", "merged", "refused", "skipped")
+            if any(field not in counts for field in fields) or sum(counts[field] for field in fields) != sent:
+                return self._held(clean)
+        if "reasons" in counts:
+            reasons = counts["reasons"]
+            valid = {k: v for k, v in reasons.items() if type(v) is int and v >= 0} \
+                if isinstance(reasons, dict) else {}
+            if valid != reasons:
+                clean["counts"] = dict(counts, reasons=valid)
+        return clean
 
     def entry(self, name, service):
         with self.lock:
@@ -765,9 +871,22 @@ class Ledger:
 
     def record(self, name, service, outcome, now):
         with self.lock:
+            if self._read_failed:
+                return False
             entry = self.data.setdefault(name, {}).setdefault(service, {})
             entry.update(state=outcome.state, detail=outcome.detail, ref=outcome.ref, time=int(now),
                          tries=int(entry.get("tries", 0)) + 1)
+            if entry.get("job_review") is True and service == "wdgwars" and \
+                    type(entry.get("job")) is int and entry["job"] > 0:
+                # A readable job result cannot recover a damaged batch cursor. Keep the original progress
+                # and job identity; this was a status check, not evidence that the entire file is delivered.
+                if outcome.state in SETTLED:
+                    entry.update(state=REJECTED, review=True, job_result=outcome.state, job_detail=outcome.detail,
+                                 job_receipt=outcome.counts,
+                                 detail=("WDGWars job %s %s. Batch history needs review before retrying this file" %
+                                         (entry["job"], "finished" if outcome.state == DONE else "failed")))
+                self._save()
+                return not self.unsaved
             if outcome.job is not None and outcome.state not in SETTLED:
                 entry["job"] = outcome.job
             else:
@@ -790,8 +909,17 @@ class Ledger:
             changed = False
             for file_name, services in self.data.items():
                 if name in (None, file_name):
-                    for service in [s for s, e in services.items() if e.get("state") == REJECTED]:
-                        del services[service]
+                    for service in [s for s, e in services.items() if e.get("state") == REJECTED and
+                                    (not e.get("review") or name is not None)]:
+                        entry = services[service]
+                        job = entry.get("job")
+                        if service == "wdgwars" and entry.get("review") and type(job) is int and job > 0 and \
+                                entry.get("job_result") not in SETTLED:
+                            # Even an explicit retry must retain an already accepted server job.
+                            entry.update(state=RETRY, job_review=True)
+                            entry.pop("review", None)
+                        else:
+                            del services[service]
                         changed = True
             if changed:
                 self._save()
@@ -804,6 +932,10 @@ class Ledger:
     def save(self):
         """Try again to save a list that could not be saved. True once it is on disk."""
         with self.lock:
+            if self._read_failed:
+                self._load()
+                if self._read_failed:
+                    return False
             if self.unsaved:
                 self._save()
             return not self.unsaved
@@ -811,6 +943,15 @@ class Ledger:
     def _save(self):
         tmp = self.path.with_name("." + self.path.name)
         try:
+            if self._damaged is not None:
+                backup = self.path.with_name(".%s.recovery-%s" % (self.path.name, secrets.token_hex(8)))
+                fd = os.open(str(backup), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(fd, "wb") as out:
+                    out.write(self._damaged)
+                    out.flush()
+                    wigle.fsync(out.fileno())
+                self._sync_folder()
+                self._damaged = None
             fd = os.open(str(tmp), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(fd, "w", encoding="utf-8") as out:
                 out.write(json.dumps(self.data, indent=1, sort_keys=True))
@@ -868,6 +1009,11 @@ class Uploader:
         self._thread = None
         self._pass = threading.Lock()
         self._with_rows = set()
+        self._job_polls = {}
+        self._polling = False
+        self._last_polled_job = None
+        self._job_waiting = False
+        self._ordinary_retry = False
         self.reporter = Reporter(cfg, clock)
 
     def start(self):
@@ -902,17 +1048,38 @@ class Uploader:
                 return
             manual, self._manual = self._manual, False
             self._wake.clear()
-            if not manual and not self.cfg.get("auto_upload", True):
-                delay, self.next_try = IDLE_CHECK, None
-                continue
+            if manual:
+                self._job_polls.clear()
+            pending_only = not manual and not self.cfg.get("auto_upload", True)
             try:
-                retry = self.run_pass()
+                retry = self.run_pass(pending_only=pending_only)
+                jobs = self._pending_jobs()
             except Exception:
                 faults.note("Uploads")
-                retry = True
-            self.failures = self.failures + 1 if retry else 0
+                retry, jobs = True, set()
+                self._ordinary_retry = True
+            self.failures = self.failures + 1 if retry and (self._ordinary_retry or not self._job_waiting) else 0
             delay = BACKOFF[min(self.failures, len(BACKOFF)) - 1] if retry else IDLE_CHECK
-            self.next_try = self.clock() + delay if retry and self.cfg.get("auto_upload", True) else None
+            self._polling = bool(jobs)
+            if jobs and self._job_waiting and not self._ordinary_retry:
+                attempt = self._job_polls.get(self._last_polled_job, 0)
+                delay = JOB_POLL_BACKOFF[min(attempt, len(JOB_POLL_BACKOFF) - 1)]
+            self.next_try = self.clock() + delay if jobs or retry and self.cfg.get("auto_upload", True) else None
+
+    def _pending_jobs(self):
+        """Only accepted WDGWars jobs authorize status checks while automatic uploads are off."""
+        if "wdgwars" in self.blocked or not keys.configured(keys.load(self.accounts_path), "wdgwars"):
+            return set()
+        jobs = set()
+        for path in self.logs():
+            entry = self.ledger.entry(path.name, "wdgwars")
+            job = entry.get("job")
+            if not mesh.is_mesh(path) and entry.get("state") not in SETTLED and type(job) is int and job > 0:
+                jobs.add((path.name, job))
+        self._job_polls = {job: count for job, count in self._job_polls.items() if job in jobs}
+        if not self.cfg.get("auto_upload", True):
+            jobs = {job for job in jobs if self._job_polls.get(job, 0) < JOB_POLL_LIMIT}
+        return jobs
 
     def logs(self):
         """Finished logs with at least one row, and aircraft and mesh files, oldest first. The file still being
@@ -940,16 +1107,23 @@ class Uploader:
             self.blocked.clear()
         return accounts
 
-    def run_pass(self):
-        """Try every file that a site still lacks. Returns True when something has to be retried."""
+    def run_pass(self, pending_only=False):
+        """Try missing uploads, or only finish previously accepted jobs. True means work remains unconfirmed."""
         with self._pass:
+            self._last_polled_job, self._job_waiting, self._ordinary_retry = None, False, False
             if not self.ledger.save():
+                self._ordinary_retry = True
                 return True
             accounts = self._accounts()
             services = [s for s in keys.ready(accounts) if s not in self.blocked]
+            pending = self._pending_jobs()
+            next_job = min(pending, key=lambda job: (self._job_polls.get(job, 0), job)) if pending else None
+            paths = self.logs()
+            if next_job is not None:
+                paths.sort(key=lambda path: (path.name != next_job[0], path.name))
             retry = False
             try:
-                for path in self.logs():
+                for path in paths:
                     waiting = [s for s in services if s in sites(path.name) and not self.ledger.settled(path.name, s)]
                     if not waiting:
                         continue
@@ -959,9 +1133,18 @@ class Uploader:
                         self.current = (path.name, service)
                         extra = {}
                         entry = self.ledger.entry(path.name, service)
+                        job_key = (path.name, entry.get("job")) if type(entry.get("job")) is int else None
+                        if pending_only and (service != "wdgwars" or job_key not in pending):
+                            continue
                         if service == "wdgwars" and not mesh.is_mesh(path) and "job" in entry:
                             extra["job"] = entry["job"]
-                        if mesh.is_mesh(path) or adsb.is_aircraft(path):
+                            if job_key is not None:
+                                self._job_polls[job_key] = self._job_polls.get(job_key, 0) + 1
+                                self._last_polled_job = job_key
+                        if entry.get("job_review") is True and service == "wdgwars" and \
+                                job_key is not None and job_key[1] > 0:
+                            extra["job_only"] = True
+                        elif mesh.is_mesh(path) or adsb.is_aircraft(path):
                             extra.update({"sent": entry.get("sent", 0),
                                      "progress": lambda outcome: path.exists() and
                                      self.ledger.record(path.name, service, outcome, self.clock())})
@@ -969,14 +1152,24 @@ class Uploader:
                                 extra["reporter"] = self.reporter
                             extra["counts"] = entry.get("counts")
                         outcome = self.sender(service, path, accounts, self.endpoints, **extra)
+                        if outcome.state == RETRY and not getattr(outcome, "pending", False):
+                            self._ordinary_retry = True
+                        if service == "wdgwars":
+                            self._job_waiting = getattr(outcome, "pending", False)
                         if self.ledger.unsaved:
+                            self._ordinary_retry = True
                             self.last[service] = (outcome.state, outcome.detail, self.clock())
                             return True
                         if not path.exists():
                             continue
                         saved = self.ledger.record(path.name, service, outcome, self.clock())
                         self.last[service] = (outcome.state, outcome.detail, self.clock())
+                        if pending_only and outcome.job is not None and job_key is not None and \
+                                self._job_polls.get(job_key, 0) >= JOB_POLL_LIMIT and outcome.state == RETRY:
+                            self.last[service] = (RETRY, "WDGWars job still unconfirmed. Press Upload to check again; "
+                                                  "the queued file will not be resent", self.clock())
                         if not saved:
+                            self._ordinary_retry = True
                             return True
                         if outcome.state == AUTH:
                             self.blocked[service] = True
@@ -1026,5 +1219,5 @@ class Uploader:
         waiting = sum(s["waiting"] for s in services.values())
         return {"files": len(files), "services": services, "waiting": waiting, "current": self.current,
                 "uploading": self.current is not None,
-                "next_try": self.next_try if self.cfg.get("auto_upload", True) else None,
+                "next_try": self.next_try if self.cfg.get("auto_upload", True) or self._polling else None,
                 "auto": bool(self.cfg.get("auto_upload", True)), "keys": len(keys.ready(accounts))}

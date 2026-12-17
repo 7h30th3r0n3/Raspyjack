@@ -372,6 +372,8 @@ class AdapterScanner:
         self.blind = 0              # sweeps in a row that the events did not tell of: from two on, poll instead
         self._read_at = None
         self._handed = {}
+        self._helper_error = ""
+        self._direct_error = ""
 
     def _run(self, args, timeout=20, text=True):
         if not text:
@@ -386,6 +388,7 @@ class AdapterScanner:
         if freqs is not None and not freqs:
             raise ScanUnavailable("No enabled channels for the selected bands")
         text = None
+        self._helper_error = ""
         helper = self.adapter.get("helper")
         if helper is not None:
             text = self._helper_sweep(helper)
@@ -400,13 +403,16 @@ class AdapterScanner:
             result = self._run(command)
             if result.returncode == 0:
                 self.direct, self.method, text = True, "iw", result.stdout
-            elif "not permitted" in (result.stderr or "").lower() or "(-1)" in (result.stderr or ""):
-                self.direct = False
-            elif "busy" not in (result.stderr or "").lower() and self.direct is None:
-                self.direct = False
+            else:
+                self._direct_error = ((result.stderr or "").strip() or "direct scan failed").splitlines()[-1][:80]
+                if "not permitted" in self._direct_error.lower() or "(-1)" in self._direct_error:
+                    self.direct = False
+                elif "busy" not in self._direct_error.lower() and self.direct is None:
+                    self.direct = False
         if text is None:
             if freqs is not None:
-                raise ScanUnavailable("Band-limited scan unavailable. Check the radio helper or choose Auto.")
+                detail = self._helper_error or self.adapter.get("scan_helper_error") or self._direct_error
+                raise ScanUnavailable(detail or "Selected-band scans need the radio helper. Update Quartermaster.")
             text = self._managed_sweep(started)
             self.method = "nm+iw"
         read = self.clock()
@@ -446,18 +452,32 @@ class AdapterScanner:
         """A sweep the radio helper starts, when Direct scans is on. None sends the adapter back to the usual way."""
         from quartermaster.radio.helper_client import HelperError
         freqs = self.adapter.get("scan_freqs")
-        try:
-            args = {"iface": self.interface}
-            if freqs is not None:
-                args["freqs"] = list(freqs)
-            text = helper.request("scan", **args)["text"]
-        except HelperError as exc:
-            self.last_error = str(exc)[:80]
-            if freqs is None and "busy" not in str(exc).lower():
-                self.adapter = dict(self.adapter, helper=None)
+        features = getattr(helper, "features", None)
+        if freqs is not None and features is not None and "scan_freqs" not in features:
+            self._helper_error = "Radio helper needs updating. Close Quartermaster, update and restart."
             return None
-        self.method = "helper"
-        return text
+        args = {"iface": self.interface}
+        if freqs is not None:
+            args["freqs"] = list(freqs)
+        # NetworkManager may already have a scan in flight. Let it finish without disconnecting a network,
+        # changing its ownership, or widening the selected bands. Auto retains its existing fallback.
+        for attempt in range(8 if freqs is not None else 1):
+            try:
+                text = helper.request("scan", **args)["text"]
+            except HelperError as exc:
+                self._helper_error = self.last_error = str(exc)[:80]
+                busy = "busy" in str(exc).lower() or "(-16)" in str(exc)
+                if freqs is not None and busy:
+                    if attempt < 7 and not self.halt.is_set():
+                        self.sleep(0.25)
+                        if not self.halt.is_set():
+                            continue
+                    raise ScanUnavailable("Radio busy; retrying the selected bands")
+                if freqs is None and not busy:
+                    self.adapter = dict(self.adapter, helper=None)
+                return None
+            self.method = "helper"
+            return text
 
     def _managed_sweep(self, started):
         """Ask NetworkManager for a sweep and read the kernel's results when it is over. The kernel says when that
@@ -594,7 +614,15 @@ class WifiFleet:
             return [entry[0] for entry in self.running.values()]
 
     def start(self):
-        self.refresh(self.adapters)
+        try:
+            self.refresh(self.adapters)
+        except BaseException:
+            # Earlier adapters may already be scanning when a later worker cannot start.
+            try:
+                self.stop()
+            except Exception:
+                faults.note("Cleaning up a failed Wi-Fi start")
+            raise
 
     def refresh(self, adapters):
         present = {a["interface"]: a for a in adapters}
@@ -619,9 +647,17 @@ class WifiFleet:
                     scanner.handover = self._handing(scanner, gone)
                 self.running[name] = (scanner, gone, self._delay(adapter))
                 if name not in self._workers:
-                    thread = threading.Thread(target=self._worker, args=(name,), daemon=True, name="wifi-" + name)
-                    self._workers[name] = thread
-                    thread.start()
+                    thread = None
+                    try:
+                        thread = threading.Thread(target=self._worker, args=(name,), daemon=True, name="wifi-" + name)
+                        self._workers[name] = thread
+                        thread.start()
+                    except BaseException:
+                        gone.set()
+                        del self.running[name]
+                        if thread is None or thread.ident is None:
+                            self._workers.pop(name, None)
+                        raise
             self._began = True
 
     def _handing(self, scanner, gone):
@@ -700,7 +736,8 @@ class WifiFleet:
             threads = list(self._workers.values())
         deadline = time.monotonic() + 25
         for thread in threads:
-            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+            if thread.ident is not None:
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
         self.events.stop()
 
     def status(self):

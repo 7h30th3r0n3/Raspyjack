@@ -23,7 +23,7 @@ from quartermaster.logbook import wigle
 from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.logbook.tracker import distance_m
 from quartermaster.logbook.timed_position import TimedPositions, timed
-from quartermaster.modes.engine import BANDS, DEFAULT_ROOT, MIN_FREE_BYTES, _ScoutSession
+from quartermaster.modes.engine import BANDS, DEFAULT_ROOT, MIN_FREE_BYTES, _ScoutSession, _stop_deep, _stop_source
 from quartermaster.radio import deepscan
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.system import radio_choices
@@ -187,9 +187,11 @@ class Recon:
             for thread in self._threads:
                 thread.start()
             self._scout.start(BANDS.get(self.cfg.get("wifi_bands", "all")))
-        except Exception:
-            self.state = "idle"
-            ownership.release("recon")
+        except BaseException:
+            if self.state == "running":
+                _stop_source("Cleaning up a failed Recon start", self.stop)
+            else:
+                ownership.release("recon")
             raise
 
     def _deep_scan(self, usable):
@@ -200,7 +202,7 @@ class Recon:
         try:
             deep = self.deep = self.deep_class(self.cfg)
             if not deep.open():
-                return usable
+                return deep.scanners(usable)
             deep.plan_roles(usable, self._node_bands())
             deep.start(self._wifi_sink, self._deep_frame)
             managed = deep.managed(usable)
@@ -208,6 +210,10 @@ class Recon:
             return deep.scanners(managed)
         except Exception:
             faults.note("Starting Deep scan in Recon")
+            if self.deep is not None:
+                if not _stop_deep(self.deep, "Cleaning up a failed Recon Deep scan start"):
+                    raise RuntimeError("Radio helper cleanup failed; Recon was not started")
+                self.deep = None
             return usable
 
     def _node_bands(self):
@@ -260,19 +266,17 @@ class Recon:
             self._stop.set()
         self._scout.stop()
         if self.nodes is not None:
-            self.nodes.detach(self)
+            _stop_source("Detaching Recon nodes", self.nodes.detach, self)
         if self.fleet is not None:
-            self.fleet.stop()
+            _stop_source("Stopping Recon Wi-Fi scans", self.fleet.stop)
         if self.deep is not None:
-            try:
-                self.deep.stop()
-            except Exception:
-                faults.note("Stopping Deep scan in Recon")
+            _stop_deep(self.deep, "Stopping Deep scan in Recon")
         deadline = time.monotonic() + STOP_TIMEOUT
         for thread in self._threads:
-            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+            if thread.ident is not None:
+                _stop_source("Joining a Recon worker", thread.join, timeout=max(0.0, deadline - time.monotonic()))
         if self.ble is not None:
-            self.ble.close()
+            _stop_source("Stopping Recon Bluetooth scans", self.ble.close)
         # Sources finish callbacks already handed to us before this gate closes. If storage outlives the
         # bounded join, the last admitted observer closes the file; stop must not close between its chunks.
         with self._observations:

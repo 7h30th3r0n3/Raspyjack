@@ -1,3 +1,5 @@
+# Preserve every pinned upstream Git blob without checkout newline conversion.
+* -text
 quartermaster/assets/node/*.bin binary
 quartermaster/assets/node/scout/*.bin binary
 quartermaster/assets/node/scout/gpio/*.bin binary

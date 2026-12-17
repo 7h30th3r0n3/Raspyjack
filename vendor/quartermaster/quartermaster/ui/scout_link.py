@@ -19,6 +19,13 @@ _RESETS = {
     9: "Brownout", 10: "SDIO", 11: "USB", 12: "JTAG", 13: "eFuse",
     14: "Power glitch", 15: "CPU lockup",
 }
+_FAILURES = {
+    "clock-timeout": "UART clock check timed out", "host-check": "Host check failed",
+    "write-timeout": "Serial write timed out", "write-interrupted": "Serial write interrupted",
+    "reply-timeout": "Reply timed out", "invalid-reply": "Invalid reply",
+    "reply-interrupted": "Reply interrupted",
+    "session-limit": "Session limit reached",
+}
 
 
 def available(app):
@@ -40,12 +47,14 @@ class ScoutLink(Screen):
         self.worker = None
         self.cancel = threading.Event()
         self.error = ""
+        self.recovering = False
 
     def hints(self, app):
         if self.worker:
             return [("Esc", "Cancel")]
-        if available(app) and not scout_gpio.blocked(app):
-            return [("OK", "Connect C5"), ("Esc", "Back")]
+        recovery = scout_gpio.recovery_required(app)
+        if available(app) and not scout_gpio.blocked(app, recovery=recovery):
+            return [("OK", "Recover C5" if recovery else "Connect C5"), ("Esc", "Back")]
         return super().hints(app)
 
     def handle(self, key, app):
@@ -55,13 +64,15 @@ class ScoutLink(Screen):
         return super().handle(key, app)
 
     def start(self, app):
+        recovery = scout_gpio.recovery_required(app)
         if app.screen is not self or self.worker or self.cancel.is_set() or \
-                not available(app) or scout_gpio.blocked(app):
+                not available(app) or scout_gpio.blocked(app, recovery=recovery):
             return
         self.error = ""
+        self.recovering = recovery
         connector = ScoutConnector(cardputer=True, enabled=True, profile=app._scout_profile,
                                    cancelled=self.cancel.is_set, scan_band=app.cfg.get("scout_scan_band", "5"),
-                                   rails=getattr(app.gps, "rails", None))
+                                   rails=getattr(app.gps, "rails", None), recovery=recovery)
 
         def finish(node_id, error):
             if self.cancel.is_set():
@@ -74,7 +85,8 @@ class ScoutLink(Screen):
                 # Use the same identity review and add/settings flow as USB nodes.
                 app.pop()
                 app.open_nodes(node_id)
-                app.toast("Scout C5 connected through the top connector", GOLD, 5)
+                app.toast("Scout C5 recovered through the top connector" if recovery else
+                          "Scout C5 connected through the top connector", GOLD, 5)
 
         def run():
             node_id, error = None, ""
@@ -109,11 +121,17 @@ class ScoutLink(Screen):
         c.text((95, TOP + 28), gps, font("bold", 10), color)
         c.text((10, TOP + 48), "C5 link", font("ui", 10), MUTED)
         interrupted = scout_gpio.recovery_required(app)
-        word = "Interrupted" if interrupted else "Connecting…" if self.worker else "Not connected"
+        word = ("Recovering…" if self.recovering else "Connecting…") if self.worker else \
+            "Interrupted" if interrupted else "Not connected"
         c.text((95, TOP + 48), word, font("bold", 10), AMBER if interrupted else GOLD)
-        detail = ("Connection stopped after a transport error. Recovery is required." if interrupted else
-                  self.error or ("Verifying the installed node firmware. GPS keeps running." if self.worker else
-                                 scout_gpio.blocked(app) or "Press OK to connect the reviewed node firmware."))
+        if self.worker:
+            detail = ("Waiting for the old C5 session to expire. Recovery takes about 32 seconds."
+                      if self.recovering else "Verifying the installed node firmware. GPS keeps running.")
+        else:
+            detail = scout_gpio.blocked(app, recovery=interrupted) or (
+                "Press OK to recover the C5 connection. GPS keeps running." if interrupted else
+                "Press OK to connect the reviewed node firmware.")
+        detail = self.error or detail
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:3]):
             c.text((10, TOP + 73 + index * 13), line, font("ui", 10), AMBER if interrupted or self.error else MUTED)
         footer = "Saved node settings are unchanged." if interrupted else "Factory firmware needs a separate status check."
@@ -152,6 +170,8 @@ class ScoutLinkStatus(Screen):
             c.text_right(W - 12, y, "—" if value is None else "{:,}".format(value), font("mono", 10), TEXT)
         c.text((10, TOP + 106), "Recovery required. No automatic retry." if interrupted else
                "Queue retries are not a lost-record count.", font("ui", 9), AMBER if interrupted else MUTED)
-        c.text((10, TOP + 119), "Counters show the last verified status." if interrupted and sampled is not None else
+        failure = _FAILURES.get(status.get("failure_reason")) if interrupted else None
+        c.text((10, TOP + 119), "Last fault · " + failure if failure else
+               "Counters show the last verified status." if interrupted and sampled is not None else
                "No cached status is available." if interrupted else
                "Unplaced records have no verified GPS time.", font("ui", 9), MUTED)

@@ -221,11 +221,11 @@ def parse_iw_phy(text):
                 freq = int(match.group(1))
                 if 2412 <= freq <= 2484 or 4900 <= freq <= 7125:
                     freqs.append(freq)
-                if freq < 3000:
+                if 2412 <= freq <= 2484:
                     bands.add("2.4")
-                elif freq < 5925:
+                elif 4900 <= freq < 5925:
                     bands.add("5")
-                elif freq <= 7125:
+                elif 5925 <= freq <= 7125:
                     bands.add("6")
     order = [b for b in ("2.4", "5", "6") if b in bands]
     return {"bands": order, "monitor": "monitor" in modes, "freqs": sorted(set(freqs))}

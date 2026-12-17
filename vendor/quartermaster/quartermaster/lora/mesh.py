@@ -560,7 +560,7 @@ class Listener:
 
     def stop(self):
         self._stop.set()
-        if self._thread is not None:
+        if self._thread is not None and self._thread.ident is not None:
             self._thread.join(5)
 
     def name(self):

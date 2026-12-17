@@ -1,7 +1,7 @@
 # Scout Cap implementation and maintainer guide
 
 This explains the CardputerZero Scout integration submitted with Quartermaster
-1.5.7: the hardware route, transport choices, application ownership, fixes and
+1.5.8: the hardware route, transport choices, application ownership, fixes and
 acceptance evidence. Start with the [user guide](scout-cap.md) for installation
 and daily use. The [pinned source and notices](../vendor/quartermaster/PROVENANCE.md)
 identify the application and firmware being described.
@@ -107,6 +107,27 @@ Device transmit/drain failure disables that UART adapter until restart. A
 30-second idle lease expiry releases a session but does not prove that an
 application with an ambiguous transfer can safely reconnect.
 
+Quartermaster 1.5.8 adds an explicit **Recover C5** action after collection stops.
+It waits for the old lease to expire without sending keepalives, with a 32-second
+wait, checks for an empty host transmit queue, bounds discarded stale input,
+then verifies a fresh connection. Cancellation and failed verification leave the
+link blocked; they do not replay the original ambiguous request, reset the cap,
+change pin routing or cut a GPS-owned supply. A firmware-side transmit failure
+can still require the documented physical restart.
+
+Slow read-only host clock queries receive a bounded retry before the serial
+request. Partial UART writes use the remaining original 500 ms exchange budget,
+not a new timeout for every burst. A clean requested stop is distinct from a
+failed exchange; failed or partial closes retain fault information and release
+the owned host resources. Accepted Scout batches are delivered before a failed
+source is removed, with recording-generation checks still in force.
+
+The current protocol has a **65,535-native-record session limit**, including
+status/control records as well as observations, and a separate command sequence
+limit. Exhaustion remains visible and requires saving and explicit recovery;
+automatic session renewal is not implemented. These changes do not update the
+Scout firmware or qualify uninterrupted operation under every load.
+
 The portable core has 16 bounded queue slots, reserved control capacity and
 bounded fairness. Full queues apply backpressure; a refusal is not automatically
 a lost record. Abandoned records and invalid frames have separate counters.
@@ -151,8 +172,10 @@ Both the reconnaissance entry and native Scout page use the same
 2. Pass the account's UID, GID, supplementary groups, home and valid runtime
    environment. This keeps settings, credentials and captures under the same
    account as standalone Quartermaster.
-3. Pause the parent menu/display path and close RaspyJack's framebuffer mapping
-   and descriptor on CardputerZero. Wait synchronously for the child app.
+3. On CardputerZero, pause the parent menu/display path and close RaspyJack's
+   framebuffer mapping and descriptor. On Waveshare, validate the installed Pi
+   bridge before pausing the menu and keep the LCD/buttons owned by RaspyJack.
+   Wait synchronously for the child app; see the [Waveshare handoff](quartermaster-waveshare.md).
 4. Let Quartermaster own the live C5 and GPS connections. The native setup page
    does not start a second serial reader, GPS helper or power manager.
 5. On child exit, restore RaspyJack's display/input setup, flush virtual input,
@@ -187,6 +210,8 @@ this work does not enable Scout GPIO or Scout flashing there.
 | GPS visible, C5 absent | Preserve GPS's UART and use the explicit, validated C5 GPIO route | C5 and GPS were live together during accepted recordings |
 | Identity check mistaken for scanner support | Separate factory checks, USB profile and managed GPIO image | Factory PING/PONG is not native FLOW2 scanning |
 | Link faults under the earlier experimental setup | Bounded polling, paced requests, fixed replies, leased TX and the reviewed 38400-baud profile | Later cold-start and USB replug runs passed; no single cause is claimed for every earlier failure |
+| Ambiguous interrupted session | Explicit lease-expiry recovery and a newly verified link, without replaying the interrupted request | Recovery can fail; firmware transmit faults and physical contact faults can still require a cold restart |
+| Native record sequence exhausted | Report the existing session limit and require save/recovery | Automatic renewal is not included |
 | Display/pin or power ownership conflicts | Reserve the reviewed C5 pins at boot, retain display CS0, check the running environment and share rail ownership inside Quartermaster | A failing preflight stops connection instead of reconfiguring working hardware |
 | Duplicate or misleading Scout rows | Retain the identified Scout entry and separate saved identity/preferences from live connection | A generic C5 is not renamed solely because its chip matches; distinct identities remain distinct |
 | A held exit key affects the resumed menu | Reclaim evdev input and clear menu caches on return | Repeated success, error and start-failure regressions pass |
@@ -194,6 +219,8 @@ this work does not enable Scout GPIO or Scout flashing there.
 | Delayed observations receive a wrong GPS location | Bound capture time and require covering GPS history | Timing-unknown GPIO relay/BLE observations remain unplaced |
 
 ## Source map
+
+An [engineering note](https://github.com/valleytechsolutions/scout-cap-firmware/blob/c91a4d7aa462abc933ad3249c8c8cc0414f68de4/docs/cardputerzero-quartermaster.md) and [machine-readable acceptance record](https://github.com/valleytechsolutions/scout-cap-firmware/blob/c91a4d7aa462abc933ad3249c8c8cc0414f68de4/docs/cardputerzero-quartermaster.json) have also been submitted to PINGEQUA as [draft PR #1](https://github.com/pingequalab/scout-cap-firmware/pull/1). The documentation describes the reviewed CardputerZero route, transport, recovery and evidence; upstream review is pending. It changes no factory firmware and does not establish compatibility of a different firmware image.
 
 | Responsibility | Owning source |
 | --- | --- |
@@ -212,13 +239,16 @@ this work does not enable Scout GPIO or Scout flashing there.
 
 ## Verification and acceptance
 
-The RaspyJack launcher, native setup and input-return changes were exercised on
-Debian 13 / Python 3.13: **38 tests passed, with no skips**. These are 20 launcher,
-12 readiness-helper and 6 shared input-return tests. Reproduce them from the
-RaspyJack checkout:
+The Quartermaster 1.5.8 integration was exercised on Debian 12 / Python 3.11
+(Pillow 9.4.0, NumPy 1.24.2) and Debian 13 / Python 3.13 (Pillow 11.1.0,
+NumPy 2.2.4): **47 tests passed on each, with no skips**. These are 29 launcher
+and Waveshare checks, 12 readiness-helper checks and 6 shared input-return
+checks. Both platform packages were built. The Waveshare tests used the extracted
+Pi package with both display sizes, both flip settings and repeated launch/quit.
+Reproduce the suites from the RaspyJack checkout:
 
 ```sh
-python3 -B -m unittest discover -s tests -p test_quartermaster.py -v
+python3 -B -m unittest discover -s tests -p 'test_quartermaster*.py' -v
 python3 -B -m unittest discover -s tests -p test_scout_helper.py -v
 python3 -B -m unittest discover -s tests -p test_lora_input_return.py -v
 ```
@@ -227,10 +257,12 @@ Use a disposable Linux environment for the complete result. The actual child
 UID/GID transition test needs a root test process and is skipped without one;
 it must be included when claiming the no-skips result. The suites inject
 peripherals and use temporary files/processes, not a physical radio. Include the
-tracked keyboard and LoRa modules when using a partial source export. The full
-Quartermaster protocol/native suite requires its
-[pinned upstream checkout](https://github.com/valleytechsolutions/Quartermaster/tree/0bde4b292c0a97ebe2ac9ead6d8d2b1068f81592);
-that complete suite is not vendored into RaspyJack.
+tracked keyboard and LoRa modules when using a partial source export. The
+[Waveshare check instructions](quartermaster-waveshare.md#software-checks-and-physical-acceptance)
+show how to use the extracted Pi package. Changed-Python lint and installer shell
+syntax checks also passed. The full Quartermaster protocol/native suite requires
+the [pinned upstream source](../vendor/quartermaster/PROVENANCE.md); that complete
+suite is not vendored into RaspyJack.
 
 The 17 December 2026 CardputerZero checks used Quartermaster 1.5.7,
 `1.3.2-scout-gpio-exp.3`, Scanner / 5 GHz, the cap's USB socket empty, and one

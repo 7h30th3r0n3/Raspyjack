@@ -181,6 +181,16 @@ locally; its detail page offers **Add a wireless node**. A chosen role or saved 
 from live readiness. **GPIO link** shows cached counters and whether the latest status is live.
 **Interrupted / Recovery required** means the link stopped after an ambiguous transfer; it does not mean
 the cap was physically unplugged. There is no automatic retry and saved node settings remain intact.
+After **Stop + save**, open the Scout's **Connection status** and choose **Recover C5**. This explicit action
+waits about 32 seconds, then verifies a new connection without changing GPS, power or pin routing. It can be
+cancelled. If recovery fails, close Quartermaster and use the physical power-off procedure in the
+[Scout recovery guide](../Scout-GPIO-Flow.md#if-the-link-is-interrupted). A UART clock warning concerns the
+serial link's host timing, not the date/NTP setting used by uploads.
+
+The current GPIO protocol has a 65,535-record session limit, including native status/control records as well
+as observations. Reaching it shows **Session limit reached** and requires saving and explicit recovery;
+automatic session renewal is not implemented. Ordinary USB adapters and the separate GPS keep their existing
+operation when the Scout link stops.
 
 The original Pingequa `1.1.0` firmware has a separate **Check** operation on a prepared host. It verifies C5
 identity while reading the existing GPS status; it does not create a scanning node or pair a hub.

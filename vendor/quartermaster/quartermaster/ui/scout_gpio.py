@@ -202,14 +202,14 @@ def open_gpio(app):
     app.push(ScoutLink() if available(app) else ScoutGPIO())
 
 
-def blocked(app, own_worker=None):
+def blocked(app, own_worker=None, *, recovery=False):
     if not supported(app):
         return "CardputerZero only"
     if any(worker is not own_worker for worker, _ in active_checks(app)):
         return "Finishing the previous Scout check"
     from quartermaster.nodes.scout_managed import RECOVERY_MARK
     from quartermaster.system import hardware
-    if hardware.port_mark(scout_gpio.PORT) == RECOVERY_MARK:
+    if hardware.port_mark(scout_gpio.PORT) == RECOVERY_MARK and not recovery:
         return "Scout link needs recovery before reconnecting."
     return app.flash_blocked() or ("Wait for flashing to finish" if app.flashing() else "")
 

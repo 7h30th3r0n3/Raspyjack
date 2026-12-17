@@ -11,7 +11,7 @@ def seconds(value):
     return "%.2f s" % value if isinstance(value, (int, float)) else "Unknown"
 
 
-def drive_rows(found):
+def drive_rows(found, *, include_monitor=True):
     if not found:
         return [("", "No performance report for this drive.", MUTED)]
     rows = [("Measured", seconds(found.get("seconds"))),
@@ -37,11 +37,28 @@ def drive_rows(found):
                  ("Sweep mean", seconds(radio.get("sweep_seconds", 0) / sweeps) if sweeps else "No sweep yet"),
                  ("Scan errors", str(radio.get("scan_errors", 0))),
                  ("Processing", seconds(radio.get("processing_seconds", 0)))]
-    monitor = found.get("monitor") or {}
+    if include_monitor:
+        rows += monitor_rows(found.get("monitor") or {})
+    rows += [("", "Whole drive totals, including every rotated log part. GPS gaps include the first fix wait.", MUTED),
+             ("", "New entries count the first adapter to add a tracked network. A very long drive can forget "
+              "and rediscover entries. With fix counts observations, not saved rows.", MUTED)]
+    return rows
+
+
+def monitor_rows(monitor):
+    rows = [("USB monitor", "Debug all USB", GOLD)] if monitor.get("debug") else []
     for index, item in enumerate(monitor.get("coverage") or ()):
         rows += [("", "Monitor %d" % (index + 1), GOLD),
                  ("Tune errors", str(item.get("tune_failures", 0))),
                  ("RX drops", str(item.get("dropped", 0)))]
+        if monitor.get("debug"):
+            enabled = set(item.get("enabled_frequencies", ()))
+            planned = set(item.get("planned_frequencies", ()))
+            visited = {freq for band in item.get("bands", {}).values() for freq in band.get("frequencies", ())}
+            rows += [("Enabled", "%d channels" % len(enabled)),
+                     ("Planned now", "%d channels" % len(planned)),
+                     ("Visited", "%d / %d channels" % (len(visited & enabled), len(enabled))
+                      if "bands" in item else "Waiting for measurement")]
         for band, stats in item.get("bands", {}).items():
             rows.append((band + " GHz", "%d channels; %d tunes" %
                          (len(stats.get("frequencies", ())), stats.get("visits", 0))))
@@ -49,9 +66,6 @@ def drive_rows(found):
     if monitor:
         rows += [("Sample age", seconds(monitor.get("coverage_age"))),
                  ("Queue drops", str(monitor.get("queue_dropped", 0)))]
-    rows += [("", "Whole drive totals, including every rotated log part. GPS gaps include the first fix wait.", MUTED),
-             ("", "New entries count the first adapter to add a tracked network. A very long drive can forget "
-              "and rediscover entries. With fix counts observations, not saved rows.", MUTED)]
     return rows
 
 
@@ -77,7 +91,7 @@ class Diagnostics(Details):
 
     def rows(self, app):
         found = diagnostics.collect(app.cfg, app.hw.adapters, app.drive, app.clock_health,
-                                    player=getattr(app, "player", None))
+                                    player=getattr(app, "player", None), recon=app.recon)
         rows = [("Version", found["version"]), ("Peak RAM", "%.1f MiB" % found["peak_process_mib"]),
                 ("Errors", str(sum(found["error_counts"].values()))),
                 ("", self.result or "Export a report after stopping the scan. Download it through Phone setup.", MUTED),
@@ -92,7 +106,9 @@ class Diagnostics(Details):
                      ("Recent failures", str(audio.get("failures", 0))),
                      ("", "Queue full counts extra tone requests. Their detections remain logged.", MUTED)]
         if "drive" in found:
-            rows += drive_rows(found["drive"])
+            rows += drive_rows(found["drive"], include_monitor="usb_monitor_debug" not in found)
+        if "usb_monitor_debug" in found:
+            rows += monitor_rows(found["usb_monitor_debug"])
         return rows
 
     def handle(self, key, app):
@@ -104,7 +120,7 @@ class Diagnostics(Details):
             app.toast("Stop the scan before exporting diagnostics", AMBER)
             return True
         found = diagnostics.collect(app.cfg, app.hw.adapters, app.drive, app.clock_health,
-                                    player=getattr(app, "player", None))
+                                    player=getattr(app, "player", None), recon=app.recon)
         self.busy, self.result = True, "Saving report…"
 
         def save():

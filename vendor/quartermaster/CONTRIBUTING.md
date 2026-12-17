@@ -75,6 +75,8 @@ interrupted release, and the single distribution-status command.
 
 A version lives in three places that change together: `quartermaster/__init__.py`, `app-builder.json` and the
 heading of its section in `CHANGELOG.md`. The README and the guides name it too, and a test fails until they agree.
+Update the documented release versions in `tests/release_versions.py` when promoting a stable release, including
+the DIY version used by the guide's download examples.
 
 `release.yml` builds and publishes the CardputerZero package for a `v<version>` tag. For `pi-v<version>`,
 `release-pi.yml` publishes the DIY package and `pi-images.yml` publishes the images. The AppStore listing is

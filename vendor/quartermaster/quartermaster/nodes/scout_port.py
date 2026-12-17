@@ -219,6 +219,7 @@ class NodePort:
         """Cached worker data only: safe for UI calls while holding manager locks."""
         return dict(self._status or {}, unplaced=self.unplaced, rejected=self.rejected,
                     received=self.received, host_counter_scope="connection",
+                    failure_reason=self.client.io.failure_reason,
                     sampled_at=self._status_at if self._status is not None else None)
 
     def read_node_record(self):
@@ -325,14 +326,15 @@ class NodePort:
     def _finish_close(self):
         self.closed = True
         self._pending = None
-        if self.client.active and not self.client.io.failed:
-            try:
+        try:
+            if self.client.active and not self.client.io.failed:
                 self.client.close()
-            except (ProtocolError, TransportError):
-                pass
-        callback, self._on_closed = self._on_closed, None
-        if callback is not None:
-            callback()
+        except (ProtocolError, TransportError, OSError):
+            pass
+        finally:
+            callback, self._on_closed = self._on_closed, None
+            if callback is not None:
+                callback()
 
     def close(self):
         self._stop.set()

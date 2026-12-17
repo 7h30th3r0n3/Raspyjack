@@ -242,6 +242,28 @@ class _ScoutSession:
         return [found] if found is not None else []
 
 
+def _stop_source(where, stop, *args, **kwargs):
+    """One failed close must not skip the other radios or the recording's final save."""
+    try:
+        stop(*args, **kwargs)
+    except Exception:
+        faults.note(where)
+        return False
+    return True
+
+
+def _stop_deep(deep, where):
+    """Close the helper lease even if an earlier worker or monitor cleanup failed."""
+    stopped = _stop_source(where, deep.stop)
+    client = getattr(deep, "client", None)
+    if client is not None:
+        closed = _stop_source("Closing the radio helper", client.close)
+        if closed:
+            deep.client = None
+        return stopped and closed
+    return stopped
+
+
 class Wardrive:
     def __init__(self, cfg, gps, root=DEFAULT_ROOT, adapters=None, ble=None, fleet=WifiFleet, clock=time.time,
                  nodes=None, receiver=adsb.Receiver, sdr=None, cap=None, listener=mesh.Listener, alerts=DriveWatch,
@@ -272,6 +294,7 @@ class Wardrive:
         self.logs = self.root / "logs"
         self.clock = clock
         self.state = "idle"
+        self._owns_radios = False
         self.error = self.failed = self.write_fault = ""
         self._journal_error = ""
         self.adapters = adapters
@@ -355,10 +378,15 @@ class Wardrive:
         try:
             self._begin()
         except BaseException:
-            if self.state != "running":
+            try:
+                # The UI has not received this drive yet. Finish even a partial start here,
+                # including observations accepted before the failing worker was launched.
+                self.stop()
+            except Exception:
+                faults.note("Cleaning up a failed wardrive start")
+            finally:
+                self._release_radios()
                 _writing.discard(os.path.realpath(str(self.logs)))
-                if self.guard is not None:
-                    self.guard.stop()
             raise
 
     def _begin(self):
@@ -379,6 +407,8 @@ class Wardrive:
                 not (self.nodes is not None and self.nodes.in_use()) and not self._scout.available():
             raise RuntimeError("No Wi-Fi adapter found and Bluetooth is off")
         ownership.claim("wardrive")
+        self._owns_radios = True
+        self.watch = None
         self._scout_positions.clear()
         self.write_fault = ""
         self._stop.clear()
@@ -463,6 +493,8 @@ class Wardrive:
             plan.update(self.guard.start(chosen))
         except Exception:
             faults.note("Starting the power guard")
+            if self.guard is not None:
+                _stop_source("Cleaning up the power guard", self.guard.stop)
             self.guard = None
         return plan
 
@@ -527,7 +559,7 @@ class Wardrive:
         try:
             deep = self.deep = self.deep_class(self.cfg)
             if not deep.open():
-                return chosen
+                return deep.scanners(chosen)
             deep.plan_roles(chosen, self._node_bands())
             deep.start(self._wifi_sink, self._deep_frames, self._deep_flood, self._deep_clash)
             managed = deep.managed(chosen)
@@ -535,6 +567,10 @@ class Wardrive:
             return deep.scanners(managed)
         except Exception:
             faults.note("Starting Deep scan")
+            if self.deep is not None:
+                if not _stop_deep(self.deep, "Cleaning up a failed Deep scan start"):
+                    raise RuntimeError("Radio helper cleanup failed; scanning was not started")
+                self.deep = None
             return chosen
 
     def _node_bands(self):
@@ -558,6 +594,7 @@ class Wardrive:
     def _watch_on(self):
         if self.watch is not None or self.alerts is None or not self.cfg.get("drive_alerts", True):
             return
+        watch = None
         try:
             watch = self.alerts(self.cfg, self.gps, self.root, player=self.player, clock=self.clock)
             if isinstance(watch, DriveWatch):
@@ -569,6 +606,8 @@ class Wardrive:
                 self.nodes.dragon_sink = watch.offer_external
         except Exception:
             faults.note("Starting drive alerts")
+            if watch is not None:
+                _stop_source("Cleaning up drive alerts", watch.stop)
 
     def _unhook(self, watch):
         if self.nodes is not None and getattr(self.nodes, "dragon_sink", None) == watch.offer_external:
@@ -839,7 +878,12 @@ class Wardrive:
         self._parts.put((writer.path, waiting))
         if self._finisher is None:
             self._finisher = threading.Thread(target=self._finish_parts, daemon=True, name="wardrive-parts")
-            self._finisher.start()
+            try:
+                self._finisher.start()
+            except BaseException:
+                if self._finisher.ident is None:
+                    self._finisher = None
+                raise
 
     def _finish_parts(self):
         while True:
@@ -859,9 +903,12 @@ class Wardrive:
 
     def _parts_done(self):
         """Wait until every part handed over has been finished."""
-        if self._finisher is not None:
+        if self._finisher is not None or not self._parts.empty():
             self._parts.put(None)
-            self._finisher.join()
+            if self._finisher is None:
+                self._finish_parts()
+            else:
+                self._finisher.join()
             self._finisher = None
 
     def _names(self, kind, mac, ssid, auth):
@@ -921,11 +968,44 @@ class Wardrive:
         """Stop and keep nothing of this wardrive. See stop()."""
         self.stop(save=False)
 
+    def _release_radios(self):
+        if self._owns_radios:
+            ownership.release("wardrive")
+            self._owns_radios = False
+
+    def _stop_sources(self):
+        self._stop.set()
+        self._scout.stop()
+        with self._staged:
+            pass
+        if self.guard is not None:
+            _stop_source("Stopping the power guard", self.guard.stop)
+        if self.nodes is not None:
+            _stop_source("Detaching wardrive nodes", self.nodes.detach, self)
+        if self.fleet is not None:
+            _stop_source("Stopping Wi-Fi scans", self.fleet.stop)
+        if self.deep is not None:
+            _stop_deep(self.deep, "Stopping Deep scan")
+        for thread in self._threads:
+            if thread.ident is not None:
+                _stop_source("Joining a wardrive worker", thread.join, timeout=5)
+        with self._saving:
+            pass
+        if self.aircraft is not None:
+            _stop_source("Stopping aircraft reception", self.aircraft.stop)
+        if self.mesh is not None:
+            _stop_source("Stopping LoRa reception", self.mesh.stop)
+        if self.ble is not None:
+            _stop_source("Stopping Bluetooth scans", self.ble.close)
+        if self.watch is not None:
+            self._unhook(self.watch)
+            _stop_source("Stopping drive alerts", self.watch.stop)
+
     def stop(self, save=True):
         """End the wardrive and finish its files. With save off they are removed instead: every part of its log,
         its journal, its summary, its aircraft, mesh and alert files. Files of earlier wardrives are not touched:
         an alert file an earlier wardrive began is cut back to where this one found it."""
-        if self.state != "running":
+        if self.state != "running" and not self._owns_radios:
             return
         began = time.monotonic()
         monitor_stats = None
@@ -933,34 +1013,21 @@ class Wardrive:
             monitor_stats = self.deep.status() if self.deep is not None else None
         except Exception:
             faults.note("Reading final monitor measurements")
-        self._stop.set()
-        self._scout.stop()
-        with self._staged:
-            pass
-        if self.guard is not None:
-            self.guard.stop()
-        if self.nodes is not None:
-            self.nodes.detach(self)
-        if self.fleet is not None:
-            self.fleet.stop()
-        if self.deep is not None:
-            try:
-                self.deep.stop()
-            except Exception:
-                faults.note("Stopping Deep scan")
-        for thread in self._threads:
-            thread.join(timeout=5)
-        with self._saving:
-            pass
-        if self.aircraft is not None:
-            self.aircraft.stop()
-        if self.mesh is not None:
-            self.mesh.stop()
-        if self.ble is not None:
-            self.ble.close()
-        if self.watch is not None:
-            self._unhook(self.watch)
-            self.watch.stop()
+        self._stop_sources()
+        try:
+            self._save_stop(save, began, monitor_stats)
+        finally:
+            with self._lock:
+                if self.state != "stopped":
+                    if self.writer is not None:
+                        _stop_source("Closing a wardrive recording", self.writer.close)
+                        self.writer = None
+                    self._stopped = time.monotonic()
+                    self.state = "stopped"
+            self._release_radios()
+            _writing.discard(os.path.realpath(str(self.logs)))
+
+    def _save_stop(self, save, began, monitor_stats):
         if save:
             self._flush_extremes()
         self._parts_done()
@@ -980,7 +1047,7 @@ class Wardrive:
             self._stopped = time.monotonic()
             self.state = "stopped"
         if save:
-            ownership.release("wardrive")
+            self._release_radios()
             with self._saving:
                 self._write_summary()
             self._write_aircraft()
@@ -997,8 +1064,7 @@ class Wardrive:
             finally:
                 # No new drive may reuse an alert path before its old writer
                 # is fenced and the discarded contribution has been removed.
-                ownership.release("wardrive")
-        _writing.discard(os.path.realpath(str(self.logs)))
+                self._release_radios()
 
     def _write_performance(self, save_seconds, monitor_stats):
         """A report about the whole drive beside each finished Wi-Fi log, never an upload candidate."""
