@@ -40,6 +40,7 @@ MAX_SCANS = 4
 SCAN_THREADS = 2 * MAX_SCANS
 MAX_ID = 2 ** 31 - 1
 MAX_PLAN = 64
+MAX_SCAN_FREQS = 256
 MIN_DWELL, MAX_DWELL, IW_DWELL = 60, 1000, 250
 IDLE_EXIT = 60.0
 SCAN_TIMEOUT = 20
@@ -632,7 +633,7 @@ class Session:
         try:
             if freqs is not None:
                 allowed = self.system.phy_info(self.system.phy(iface))["freqs"]
-                words += ["freq"] + [str(f) for f in check_freqs(freqs, allowed)]
+                words += ["freq"] + [str(f) for f in check_freqs(freqs, allowed, MAX_SCAN_FREQS)]
             code, out, err = self.system.run("iw", *words, timeout=SCAN_TIMEOUT)
         finally:
             with self.helper.lock:
@@ -1710,8 +1711,8 @@ def _int(value):
     return value
 
 
-def check_freqs(freqs, allowed):
-    if not isinstance(freqs, list) or not 0 < len(freqs) <= MAX_PLAN:
+def check_freqs(freqs, allowed, limit=MAX_PLAN):
+    if not isinstance(freqs, list) or not 0 < len(freqs) <= limit:
         raise Refused("bad frequency list")
     out = []
     for freq in freqs:

@@ -55,7 +55,8 @@ class About(Screen):
         c.paste(c.art("quartermaster-logo-dark.png", (120, 84)), (8, TOP + 3))
         c.text((126, TOP + 2), "Quartermaster", font("display", 17), GOLD)
         c.text((126, TOP + 23), "Version %s" % __version__, font("ui", 10), TEXT)
-        c.text((126, TOP + 36), "Wardriver for every radio", font("ui", 9), MUTED)
+        c.text((126, TOP + 36), "Local test preview" if "~" in __version__ else "Wardriver for every radio",
+               font("ui", 9), MUTED)
         c.text((126, TOP + 47), "for the Raspberry Pi" if app.square else "for the CardputerZero", font("ui", 9), MUTED)
         c.text((126, TOP + 60), REPO, font("ui", 7), FAINT)
         for i, line in enumerate(c.wrap(THANKS, W - 134, font("ui", 7))[:3]):

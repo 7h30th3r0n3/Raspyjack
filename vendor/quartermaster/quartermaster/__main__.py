@@ -9,7 +9,7 @@ import tempfile
 import threading
 
 
-def main(argv=None):
+def main(argv=None, *, scout_profile=None):
     parser = argparse.ArgumentParser(prog="quartermaster", description="Quartermaster wardriver")
     parser.add_argument("--display", choices=("cardputer", "st7735-128", "st7789-240", "r36max"), default="cardputer",
                         help="CardputerZero, Waveshare 1.44-inch / 1.3-inch LCD HAT, or R36MAX")
@@ -32,6 +32,9 @@ def main(argv=None):
     cardputer = args.display == "cardputer"
     handheld = args.display == "r36max"
     cfg = config.load()
+    if cardputer and scout_profile is None:
+        from quartermaster.nodes.scout_profile import approved
+        scout_profile = approved(cardputer=True)
     board = topboard.TopBoard(cfg.get("top_board", "standard"), module=cfg.get("top_module", "none"), cardputer=cardputer)
     usb_gps_serial = os.environ.get("QUARTERMASTER_USB_GPS_SERIAL", "")
 
@@ -153,6 +156,8 @@ def main(argv=None):
             extra["diy_hat"], watch["battery_reader"] = hat, hat.battery
         if board.active:
             extra["top_board"] = board
+        if cardputer and scout_profile is not None:
+            extra["scout_profile"] = scout_profile
         app = App(display, keyboard, gps, cfg, root=DEFAULT_ROOT, splash=not args.no_splash, intro=intro,
                   hw=HardwareWatch(gps_ports=gps_ports, **watch),
                   cap=sx1262.Cap(rails, cardputer=cardputer, reserved=board.active),

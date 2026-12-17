@@ -1,13 +1,45 @@
 """Bluetooth scanning through BlueZ over D-Bus. It never connects to or pairs with a device."""
 
 from contextlib import suppress
+import hashlib
 import time
 
 from quartermaster.radio.wifi import ScanUnavailable
-from quartermaster.system import faults, hardware
+from quartermaster.system import faults, hardware, radio_choices
 
 RESTART_SECONDS = 5.0
 RECONNECTING = "Bluetooth controller timed out. Reconnecting…"
+OBSERVATION_LIMIT = 20000
+MIN_POLL_IDLE = 0.05
+
+
+def fresh_observation(item, previous):
+    """A changed BlueZ observation, including evidence arriving later at an unchanged signal strength.
+
+    Identical cached snapshots are not new receptions. Only a small fingerprint is retained for each address.
+    """
+    address = item.get("address")
+    if not address:
+        return False
+    fields = (item.get("address_type", 1), bool(item.get("classic")), item.get("name") or "",
+              tuple(sorted(str(value) for value in item.get("uuids") or ())),
+              tuple(sorted((int(key), bytes(value)) for key, value in (item.get("manufacturer") or {}).items())),
+              tuple(sorted((str(key), bytes(value)) for key, value in (item.get("service_data") or {}).items())),
+              bytes(item.get("raw_ad") or b""), item.get("tx_power"), item.get("appearance"))
+    stamp = (item["rssi"], hashlib.blake2s(repr(fields).encode("utf-8", "replace"), digest_size=16).digest())
+    if previous.get(address) == stamp:
+        return False
+    previous.pop(address, None)
+    if len(previous) >= OBSERVATION_LIMIT:
+        previous.pop(next(iter(previous)))
+    previous[address] = stamp
+    return True
+
+
+def poll_delay(interval, began, now):
+    """Honor the configured start-to-start cadence while leaving a small idle period under heavy load."""
+    interval = max(0.0, float(interval))
+    return max(min(interval, MIN_POLL_IDLE), interval - max(0.0, now - began))
 
 
 def ble_refusal(name, text=""):
@@ -27,13 +59,14 @@ class BleScanner:
 
     name = "BLE"
 
-    def __init__(self, recovery=None, source="auto", adapters=None):
+    def __init__(self, recovery=None, source="auto", adapters=None, assignments=None):
         self.bus = self.adapter = self.manager = None
         self.adapter_path = None
         self.started = False
         self._restarted = None
         self.recovery = recovery
         self.source = source
+        self.assignments = dict(assignments or {})
         self.adapters = hardware.bluetooth_adapters if adapters is None else adapters
 
     def open(self):
@@ -41,13 +74,14 @@ class BleScanner:
         if self.started:
             return self
         calls = {}
-        private = self.recovery is not None
+        private = self.recovery is not None or bool(self.assignments)
         if private:
+            calls["timeout"] = 4
+        if self.recovery is not None:
             if self.recovery.in_progress():
                 raise ScanUnavailable(RECONNECTING)
             if not self.recovery.begin():
                 raise ScanUnavailable("Bluetooth discovery stopped")
-            calls["timeout"] = 4
         try:
             import dbus
         except ImportError as exc:
@@ -73,16 +107,20 @@ class BleScanner:
     def _start_discovery(self, bus, manager, objects, calls):
         dbus = self.dbus
         available = [p for p, ifaces in objects.items() if "org.bluez.Adapter1" in ifaces]
-        if self.source == "auto":
+        if self.source == "auto" and not self.assignments:
             path = next(iter(available), None)
         else:
-            eligible = {item["name"] for item in self.adapters()
-                        if item["external"] == (self.source == "external")}
+            eligible = radio_choices.bluetooth_names(self.adapters(), self.source, self.assignments)
             path = next((p for p in available if str(p).rsplit("/", 1)[-1] in eligible), None)
         if path is None:
-            self._recover_if_stalled(self.adapter_path, objects)
+            if self.assignments:
+                self.adapter_path = None
+            else:
+                self._recover_if_stalled(self.adapter_path, objects)
             missing = {"external": "No USB Bluetooth adapter found",
                        "internal": "No built-in Bluetooth adapter found"}
+            if self.assignments:
+                raise ScanUnavailable("No selected Bluetooth radio found. Check Radio assignments.")
             raise ScanUnavailable(missing.get(self.source, "No Bluetooth adapter found"))
         self.adapter_path = path
         adapter = dbus.Interface(bus.get_object("org.bluez", path), "org.bluez.Adapter1")
@@ -110,8 +148,15 @@ class BleScanner:
     def scan(self):
         if not self.started:
             self.open()
+        if self.assignments:
+            eligible = radio_choices.bluetooth_names(self.adapters(), self.source, self.assignments)
+            if str(self.adapter_path).rsplit("/", 1)[-1] not in eligible:
+                # hci numbers can be reused after unplugging. Do not read or reset a replacement controller.
+                self._close_discovery(stop=False)
+                self.adapter_path = None
+                raise ScanUnavailable("Selected Bluetooth radio changed. Waiting for its assignment.")
         try:
-            calls = {"timeout": 4} if self.recovery is not None else {}
+            calls = {"timeout": 4} if self.recovery is not None or self.assignments else {}
             objects = self.manager.GetManagedObjects(byte_arrays=True, **calls)
         except self.dbus.exceptions.DBusException as exc:
             self._close_discovery()
@@ -177,10 +222,10 @@ class BleScanner:
         self.bus = self.adapter = self.manager = None
         if stop and started and adapter is not None:
             with suppress(Exception):
-                if self.recovery is None:
-                    adapter.StopDiscovery()
-                else:
+                if self.recovery is not None or self.assignments:
                     adapter.StopDiscovery(timeout=3)
-        if self.recovery is not None and bus is not None:
+                else:
+                    adapter.StopDiscovery()
+        if (self.recovery is not None or self.assignments) and bus is not None:
             with suppress(Exception):
                 bus.close()

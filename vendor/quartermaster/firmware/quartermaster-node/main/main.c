@@ -76,6 +76,9 @@ void node_hello(proto_hello_t *h)
     h->psram_mb = psram_mb;
     h->board = board;
     h->caps = node.no_ble ? CHIP_CAPS "+espnow" : CHIP_CAPS "+ble+espnow";
+#if NODE_SCOUT_GPIO_FLOW
+    h->caps = node.no_ble ? CHIP_CAPS "+espnow+gpio-flow2" : CHIP_CAPS "+ble+espnow+gpio-flow2";
+#endif
     memcpy(h->country, p.country, 3);
     h->plan = p.version;
     h->running = node.running;
@@ -235,7 +238,7 @@ void node_run(bool on)
 
 static void button_setup(void)
 {
-    if (NODE_SCOUT_USB) {
+    if (NODE_SCOUT_BOARD) {
         button_on = false;
         return;
     }
@@ -249,7 +252,7 @@ static void button_setup(void)
 
 static void button_poll(uint32_t now)
 {
-    if (!NODE_SCOUT_USB && button_on && wire_button(&button, gpio_get_level(CHIP_BUTTON), now)) {
+    if (!NODE_SCOUT_BOARD && button_on && wire_button(&button, gpio_get_level(CHIP_BUTTON), now)) {
         air_unpair();
         uplink_log("wireless: pairing cleared");
     }
@@ -503,11 +506,11 @@ void app_main(void)
     }
     ESP_ERROR_CHECK(err);
     identify();
-    if (NODE_SCOUT_USB) {
+    if (NODE_SCOUT_BOARD) {
         board = "scout-c5";
     }
-    bool gpio_link = !NODE_SCOUT_USB && strcmp(board, "stamp-c5") == 0;
-    proto_led_pins(NODE_SCOUT_USB ? 0 : gpio_link ? CHIP_LED_PINS & ~(CHIP_PINS(6, 7)) : CHIP_LED_PINS);
+    bool gpio_link = !NODE_SCOUT_BOARD && strcmp(board, "stamp-c5") == 0;
+    proto_led_pins(NODE_SCOUT_BOARD ? 0 : gpio_link ? CHIP_LED_PINS & ~(CHIP_PINS(6, 7)) : CHIP_LED_PINS);
     load(&led_cfg);
     proto_plan_t p;
     proto_default_plan(&p, stored_cc);
@@ -519,10 +522,10 @@ void app_main(void)
     if (crash) {
         uplink_log("reset: %s", crash);
     }
-    if (!NODE_SCOUT_USB) {
+    if (!NODE_SCOUT_BOARD) {
         led_init(&led_cfg);
     }
-    if (!NODE_SCOUT_USB) {
+    if (!NODE_SCOUT_BOARD) {
         button_setup();
     }
     scan_init(stored_cc);
@@ -538,7 +541,7 @@ void app_main(void)
         if (usb_serial_jtag_is_connected()) {
             unplugged = now;
         }
-        if (!NODE_SCOUT_USB && !host_seen && node.role == ROLE_USB && now - unplugged >= NODE_AIR_AFTER_MS) {
+        if (!NODE_SCOUT_BOARD && !host_seen && node.role == ROLE_USB && now - unplugged >= NODE_AIR_AFTER_MS) {
             host_seen = true;
             air_begin();
         }

@@ -12,7 +12,7 @@ from quartermaster.ui.screens.logs import SITE_SHORT, STAMP, LogDetail, Logs, li
 from quartermaster.ui.screens.nodes import (BOARD_NAMES, BOOT_HELP, CHIP_LIGHTS, FOREIGN, LIGHTS, Flashing,
                                             FlashTargets, NodeDetail, Nodes, Pairing, board_name, boot_help,
                                             bundled_firmware, channels_text, default_name, flash_targets, foreign,
-                                            hub_note, light_name, lights_of, link_text, node_word, old_firmware,
+                                            hub_note, light_name, lights_of, link_text, node_profile, node_word, old_firmware,
                                             saved_name)
 from quartermaster.ui.screens.report import LogReport
 from quartermaster.ui.screens.settings import IgnoreList, Settings, entry_kind, supported_alerts
@@ -29,6 +29,6 @@ __all__ = [
     "IgnoreList", "MySounds", "Settings", "entry_kind",
     "supported_alerts", "BOARD_NAMES", "BOOT_HELP", "CHIP_LIGHTS", "FOREIGN", "LIGHTS", "Flashing", "FlashTargets",
     "NodeDetail", "Nodes", "Pairing", "board_name", "boot_help", "bundled_firmware", "channels_text", "default_name",
-    "flash_targets", "foreign", "hub_note", "light_name", "lights_of", "link_text", "node_word", "old_firmware",
+    "flash_targets", "foreign", "hub_note", "light_name", "lights_of", "link_text", "node_profile", "node_word", "old_firmware",
     "saved_name", "REPO", "THANKS", "About", "Tips", "Updates",
 ]

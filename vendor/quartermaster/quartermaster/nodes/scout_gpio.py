@@ -156,8 +156,10 @@ def _platform(tty, sysfs):
 
 
 class _Environment:
-    def __init__(self, root=Path("/"), run=subprocess.run):
-        self.root, self.run = root, run
+    def __init__(self, root=Path("/"), run=subprocess.run, baudrate=115200):
+        if type(baudrate) is not int or baudrate not in (38400, 115200):
+            raise ValueError("Unreviewed Scout UART speed")
+        self.root, self.run, self.baudrate = root, run, baudrate
 
     def path(self, name):
         return self.root / name.lstrip("/")
@@ -220,7 +222,7 @@ class _Environment:
             def _reset_input_buffer(self):
                 pass
 
-        port = FixedSerial(port=None, baudrate=115200, bytesize=serial.EIGHTBITS,
+        port = FixedSerial(port=None, baudrate=self.baudrate, bytesize=serial.EIGHTBITS,
                            parity=serial.PARITY_NONE, stopbits=serial.STOPBITS_ONE,
                            timeout=0.02, write_timeout=0.2, xonxoff=False, rtscts=False,
                            dsrdtr=False, exclusive=True)

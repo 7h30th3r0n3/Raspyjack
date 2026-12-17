@@ -8,6 +8,7 @@ import hashlib
 import json
 import operator
 import os
+import re
 import struct
 import time
 import zlib
@@ -16,6 +17,8 @@ from collections import namedtuple
 ASSETS = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "assets")
 MANIFEST = os.path.join(ASSETS, "node", "quartermaster-node.json")
 SCOUT_MANIFEST = os.path.join(ASSETS, "node", "scout", "quartermaster-node.json")
+SCOUT_GPIO_MANIFEST = os.path.join(ASSETS, "node", "scout", "gpio", "quartermaster-node.json")
+SCOUT_PROFILES = ("scout", "scout-gpio")
 
 FLASH_BEGIN, FLASH_DATA, SYNC, WRITE_REG, READ_REG = 0x02, 0x03, 0x08, 0x09, 0x0A
 SPI_SET_PARAMS, SPI_ATTACH, CHANGE_BAUDRATE = 0x0B, 0x0D, 0x0F
@@ -83,7 +86,8 @@ FAILED = "Writing the firmware failed. Plug the board in again and retry."
 MISMATCH = "The firmware on the board did not check out after writing. Retry."
 GPS_PORT = "This port belongs to a GPS. Select the ESP32 USB port instead."
 SCOUT_USB = "Scout needs its native USB port. GPIO flashing is not supported."
-SCOUT_PROFILE = "This is a Scout. Select the Scout USB firmware profile."
+SCOUT_PROFILE = "This Scout needs its selected Scout firmware profile."
+SCOUT_DETACH = "Detach Scout from the top connector and use only its USB socket."
 CHIP_MISMATCH = "Selected %s, but found %s. Nothing was written."
 
 
@@ -138,11 +142,27 @@ def chip_named(key):
     return next((chip for chip in CHIPS.values() if chip.key == key), None)
 
 
+def manifest_for(profile="standard"):
+    """Keep the ordinary, Scout USB and Scout GPIO images in separate asset folders."""
+    return {"standard": MANIFEST, "scout": SCOUT_MANIFEST, "scout-gpio": SCOUT_GPIO_MANIFEST}[profile]
+
+
+def firmware_profile(version):
+    """Classify only the explicit Scout version suffixes; malformed Scout versions fail closed."""
+    if not isinstance(version, str):
+        return None
+    if re.fullmatch(r"[vV]?\d+\.\d+\.\d+-scout-gpio-exp\.\d+", version):
+        return "scout-gpio"
+    if re.fullmatch(r"[vV]?\d+\.\d+\.\d+-scout\.\d+", version):
+        return "scout"
+    return None if "-scout" in version else "standard"
+
+
 def verify_selection(chip, expected="auto", profile="standard", native=True):
     """User selection narrows detected hardware; it never overrides the ROM identity."""
-    if (expected != "auto" and chip_named(expected) is None) or profile not in ("standard", "scout"):
+    if (expected != "auto" and chip_named(expected) is None) or profile not in ("standard", *SCOUT_PROFILES):
         raise FlashError("Unknown node firmware selection. Select the board again.")
-    if profile == "scout":
+    if profile in SCOUT_PROFILES:
         expected = "esp32c5"
         if not native:
             raise FlashError(SCOUT_USB)
@@ -172,11 +192,14 @@ def load(manifest_path=MANIFEST, chip="esp32c5"):
     try:
         manifest = dict(chips[chip])
         profile = top.get("profile", "standard")
-        if profile not in ("standard", "scout") or manifest.get("profile", profile) != profile:
+        if profile not in ("standard", *SCOUT_PROFILES) or manifest.get("profile", profile) != profile:
             raise ValueError("conflicting firmware profiles")
-        if profile == "scout" and (set(chips) != {"esp32c5"} or top.get("board") != "scout-c5"
+        if profile in SCOUT_PROFILES and (set(chips) != {"esp32c5"} or top.get("board") != "scout-c5"
                                    or top.get("transport") != "native-usb"):
             raise ValueError("invalid Scout firmware metadata")
+        if profile == "scout-gpio" and (top.get("gpio_transport") != "scout-gpio-poll-v2" or
+                                        type(top.get("gpio_baudrate")) is not int or top["gpio_baudrate"] != 38400):
+            raise ValueError("invalid Scout GPIO transport metadata")
         manifest.setdefault("version", top.get("version"))
         manifest["profile"] = profile
     except (TypeError, ValueError, AttributeError) as e:
@@ -223,7 +246,7 @@ def checked_images(manifest, piece, chip):
         version = manifest["version"]
         if not isinstance(version, str) or not version:
             raise ValueError("missing firmware version")
-        if ("-scout." in version) != (manifest["profile"] == "scout"):
+        if firmware_profile(version) != manifest["profile"]:
             raise ValueError("firmware version does not match its profile")
         if base != 0 or boot < base or boot >= app_offset or app_offset < base:
             raise ValueError("invalid firmware offsets")

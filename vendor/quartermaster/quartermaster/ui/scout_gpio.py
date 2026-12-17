@@ -21,14 +21,35 @@ class LastCheck:
     checked_at: float
 
 
+def scout_nodes(app, managed=None):
+    """Known local identities only; a name or generic C5 chip never proves Scout."""
+    if not supported(app):
+        return []
+    managed = app.nodes.found() + app.nodes.known() if managed is None else managed
+    profile = getattr(app, "_scout_profile", None)
+    identity = getattr(profile, "expected_factory_id", None) if getattr(profile, "accepted", False) is True else None
+    return [node for node in managed if not node.get("wireless") and
+            (node.get("board") == "scout-c5" or identity is not None and node.get("id") == identity)]
+
+
 def slot_available(app, managed=None):
-    """Show a configured accessory slot, never infer a scanning node or physical identity."""
+    """Use the saved Scout row after identification; never merge saved identities."""
     if not supported(app):
         return False
-    managed = app.nodes.found() + app.nodes.known() if managed is None else managed
-    if any(node.get("board") == "scout-c5" and node.get("connected") and node.get("port")
-           for node in managed):
-        return False  # A live USB Scout already has its own managed node row.
+    known = scout_nodes(app, managed)
+    profile = getattr(app, "_scout_profile", None)
+    expected = getattr(profile, "expected_factory_id", None) if getattr(profile, "accepted", False) is True else None
+    if expected is not None:
+        known = [node for node in known if node.get("id") == expected]
+    if known:
+        return False
+    return prepared(app)
+
+
+def prepared(app):
+    """Passive, cached host setup check; it never proves that a cap is seated."""
+    if not supported(app):
+        return False
     now = time.monotonic()
     cached = getattr(app, "_scout_gpio_presence", None)
     if cached is None or now - cached[0] >= 2.0 or now < cached[0]:
@@ -40,13 +61,104 @@ def slot_available(app, managed=None):
     return cached[1]
 
 
+def saved_gpio_available(app, node):
+    """Keep the explicit top-connector action on an identified saved row."""
+    from quartermaster.nodes.esp32 import IDENTITY_REVIEW, IDENTITY_SAVE_FAILED, IDENTITY_SAVING
+    from quartermaster.ui.scout_link import available
+    if not scout_nodes(app, [node]) or not node.get("configured") or node.get("connected") or \
+            node.get("updating") or node.get("error") in (IDENTITY_REVIEW, IDENTITY_SAVE_FAILED, IDENTITY_SAVING):
+        return False
+    expected = getattr(getattr(app, "_scout_profile", None), "expected_factory_id", None)
+    return (not available(app) or expected is None or node.get("id") == expected) and prepared(app)
+
+
+def reconnect_available(app, node):
+    """Offer an explicit action only; disconnected status remains unchanged."""
+    from quartermaster.ui.scout_link import available
+    return available(app) and saved_gpio_available(app, node)
+
+
+def recovery_required(app, node=None):
+    """Read the existing quarantine mark without changing or probing the link."""
+    from quartermaster.nodes.scout_managed import RECOVERY_MARK
+    from quartermaster.system import hardware
+    if not supported(app) or hardware.port_mark(scout_gpio.PORT) != RECOVERY_MARK:
+        return False
+    if node is None:
+        return True
+    if node.get("wireless"):
+        return False
+    transport = node.get("transport", "").startswith("scout-gpio-")
+    if node.get("connected") and not transport:
+        return False
+    profile = getattr(app, "_scout_profile", None)
+    expected = getattr(profile, "expected_factory_id", None) if getattr(profile, "accepted", False) is True else None
+    return node.get("id") == expected if expected is not None else transport
+
+
 def last_check_word(app):
+    from quartermaster.ui.scout_link import available
+    if recovery_required(app):
+        return "Interrupted", AMBER
+    if available(app):
+        return "Connect C5", GOLD
+    if scan_snapshot(app).get("scanning") is True:
+        return "Scanning", GREEN
     checked = getattr(app, "_scout_gpio_last_check", None)
     if checked is not None and checked.status is not None:
-        return "Last verified", GREEN
+        return "Last verified", MUTED
     if checked is not None and checked.error:
         return "Check again", AMBER
     return "Check", GOLD
+
+
+def scan_snapshot(app):
+    """Only report the source's current state, never promote an identity check."""
+    source = getattr(app, "scout", None)
+    if not supported(app) or source is None:
+        return {}
+    try:
+        value = source.status()
+        return value if isinstance(value, dict) else {}
+    except Exception:
+        return {}
+
+
+def band_label(app):
+    return {"2.4": "2.4 GHz", "5": "5 GHz", "all": "2.4 + 5 GHz"}.get(
+        app.cfg.get("scout_scan_band", "5"), "5 GHz")
+
+
+def active_band_label(status):
+    bands = set(status.get("active_bands", ()))
+    return "2.4 + 5 GHz" if bands == {"2.4", "5"} else \
+        "2.4 GHz" if bands == {"2.4"} else "5 GHz" if bands == {"5"} else "Bands pending"
+
+
+def scan_word(app):
+    status = scan_snapshot(app)
+    if status.get("scanning") is True:
+        return "Scanning", GREEN
+    if status.get("state") == "ready":
+        return "Ready", GOLD
+    return "Unavailable", AMBER
+
+
+def hardware_card(app):
+    """A prepared GPIO slot is not proof that a scanner is physically connected."""
+    if not slot_available(app):
+        return None
+    status = scan_snapshot(app)
+    word, color = scan_word(app)
+    checked = getattr(app, "_scout_gpio_last_check", None)
+    identified = checked is not None and checked.status is not None
+    active = status.get("scanning") is True
+    detail = ("%s · %d observations" % (active_band_label(status), status.get("received", 0)) if active else
+              "%s selected · Scan link unavailable" % band_label(app) if identified else
+              "%s selected · Check the C5 in My nodes" % band_label(app))
+    return {"tag": "SCOUT", "color": color, "title": "Scout Cap · ESP32-C5",
+            "right": word if active else "Not scanning", "detail": detail,
+            "bands": tuple(status.get("active_bands", ())) if active else ()}
 
 
 def active_checks(app):
@@ -72,7 +184,8 @@ def open_scout(app):
     """One entry point: focus the configured GPIO slot, or offer the USB status page."""
     if not supported(app):
         return
-    if slot_available(app):
+    managed = scout_nodes(app)
+    if managed or slot_available(app):
         from quartermaster.ui.screens.nodes import Nodes
         app.open_nodes()
         # A first-use country picker can sit above the Nodes page.
@@ -84,11 +197,20 @@ def open_scout(app):
         app.push(ScoutMenu())
 
 
+def open_gpio(app):
+    from quartermaster.ui.scout_link import ScoutLink, available
+    app.push(ScoutLink() if available(app) else ScoutGPIO())
+
+
 def blocked(app, own_worker=None):
     if not supported(app):
         return "CardputerZero only"
     if any(worker is not own_worker for worker, _ in active_checks(app)):
         return "Finishing the previous Scout check"
+    from quartermaster.nodes.scout_managed import RECOVERY_MARK
+    from quartermaster.system import hardware
+    if hardware.port_mark(scout_gpio.PORT) == RECOVERY_MARK:
+        return "Scout link needs recovery before reconnecting."
     return app.flash_blocked() or ("Wait for flashing to finish" if app.flashing() else "")
 
 
@@ -122,7 +244,7 @@ class ScoutMenu(Screen, ListMixin):
             return True
         if key == "ENTER" and not key.repeat:
             if self.ENTRIES[self.index][0] == "gpio":
-                app.push(ScoutGPIO())
+                open_gpio(app)
             else:
                 from quartermaster.ui.scout_usb import ScoutUSB
                 app.push(ScoutUSB())
@@ -169,9 +291,20 @@ class ScoutGPIO(Screen):
             return [("Esc", "Cancel")]
         if blocked(app):
             return super().hints(app)
-        return [("OK", "Check again" if self.checked_at is not None else "Check"), ("Esc", "Back")]
+        return [("OK", "Check again" if self.checked_at is not None else "Check"),
+                ("B", "Bands"), ("Esc", "Back")]
 
     def handle(self, key, app):
+        if key == "B" and not key.repeat and supported(app) and not self.worker:
+            if app.wardriving or app.recon_running or app.flashing():
+                app.toast("Stop scanning and flashing before changing Scout bands", AMBER, 5)
+                return True
+            from quartermaster.system.config import SCOUT_SCAN_SETTING
+            from quartermaster.ui.screens.dialogs import Picker
+            app.push(Picker("SCOUT SCAN BANDS", [(value, label, "") for value, label in SCOUT_SCAN_SETTING[2]],
+                            app.cfg.get("scout_scan_band", "5"),
+                            lambda value: app.change("scout_scan_band", value)))
+            return True
         if key == "ENTER" and not key.repeat and not self.worker:
             self._start(app)
             return True
@@ -223,20 +356,24 @@ class ScoutGPIO(Screen):
         if not supported(app):
             return empty_state(c, "chip", "Scout check unavailable", "CardputerZero only")
         self._restore(app)
-        c.text((10, TOP + 2), "Scout Cap · ESP32-C5 · Factory GPIO", font("bold", 12), TEXT)
+        c.text((10, TOP + 2), "Scout Cap · ESP32-C5 · Top connector", font("bold", 12), TEXT)
         if self.worker:
             link, color = "Checking…", GOLD
         elif self.error:
             link, color = "Not verified", AMBER
         elif self.status is not None:
-            link, color = "Verified at last check", GREEN
+            link, color = "Verified at last check", MUTED
         else:
             link, color = "Not checked", MUTED
         gps, gps_color = gps_status(app)
         firmware = "Pingequa " + self.status.version if self.status is not None else "—"
-        rows = (("C5 link", link, color), ("Firmware", firmware, TEXT), ("Host GPS", gps, gps_color))
+        scan, scan_color = scan_word(app)
+        live = scan_snapshot(app)
+        scan_bands = active_band_label(live) if live.get("scanning") is True else band_label(app)
+        rows = (("C5 link", link, color), ("Firmware", firmware, TEXT), ("Host GPS", gps, gps_color),
+                ("Local scan", scan_bands + " · " + scan, scan_color))
         for index, (label, value, color) in enumerate(rows):
-            y = TOP + 30 + index * 18
+            y = TOP + 24 + index * 17
             c.text((10, y), label, font("ui", 10), MUTED)
             c.text((89, y), value, font("bold", 10), color, width=W - 99)
         reason = blocked(app, self.worker)
@@ -252,5 +389,5 @@ class ScoutGPIO(Screen):
         else:
             detail = "Press OK to check the seated Scout."
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:2]):
-            c.text((10, TOP + 87 + index * 12), line, font("ui", 10), AMBER if self.error or reason else MUTED)
-        c.text((10, TOP + 119), "Identity check only. No node or hub link.", font("ui", 10), GOLD)
+            c.text((10, TOP + 92 + index * 12), line, font("ui", 9), AMBER if self.error or reason else MUTED)
+        c.text((10, TOP + 117), "Factory firmware: hub unavailable.", font("ui", 9), GOLD)

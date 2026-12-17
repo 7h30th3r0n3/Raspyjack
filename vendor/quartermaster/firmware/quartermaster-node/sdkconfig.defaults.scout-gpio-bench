@@ -1,0 +1,7 @@
+# Explicit slow polling prototype. Never selected by published images or manifests.
+CONFIG_QM_SCOUT_GPIO=y
+CONFIG_QM_SCOUT_GPIO_POLL_BENCH=y
+CONFIG_ESP_CONSOLE_NONE=y
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y
+CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y
+CONFIG_APP_PROJECT_VER="1.3.2-scout-gpio-bench.1"

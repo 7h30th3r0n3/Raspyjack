@@ -7,9 +7,17 @@ import subprocess
 import wave
 
 
-# Cap the amount queued, independent of the kernel's allocation size.
+# Preview changes keep a small backlog. Ordinary alerts have enough PCM queued to
+# survive a short scheduling stall while scans and storage are busy.
 AHEAD_BYTES = 4096
-LEAD_SECONDS = 0.010
+ALERT_AHEAD_SECONDS = 0.250
+# The CardputerZero amplifier can lose the opening of a newly opened stream.
+# Give it one bounded startup guard; later tones on the same stream have no gap.
+LEAD_SECONDS = 0.100
+
+
+def startup_silence(rate):
+    return bytes(int(rate * LEAD_SECONDS) * 2)
 
 
 def queued_bytes(fd):
@@ -40,17 +48,27 @@ class Stream:
         import fcntl
         self.route, self.opened = route, opened
         self.rate = rate
+        self.alert_ahead = max(AHEAD_BYTES, int(rate * ALERT_AHEAD_SECONDS) * 2)
+        self.ahead_bytes = self.alert_ahead
         self.fading = False
         self.draining = False
         self.closed = False
         self.broken = False
-        # Linux cannot always refill a partially consumed pipe page. Keep a second page available
-        # while limiting the actual backlog to about 93 ms so preview changes stay responsive.
+        # Linux cannot always refill a partially consumed pipe page. Keep a spare page
+        # available beyond the largest backlog, while previews still queue only 93 ms.
         # Configure both ends before spawning. A failed setup must not leave a second player behind.
         read_fd, self.fd = os.pipe()
         try:
             try:
-                fcntl.fcntl(self.fd, fcntl.F_SETPIPE_SZ, 2 * os.sysconf("SC_PAGESIZE"))
+                page = os.sysconf("SC_PAGESIZE")
+                wanted = ((self.alert_ahead + page - 1) // page + 1) * page
+                try:
+                    capacity = fcntl.fcntl(self.fd, fcntl.F_SETPIPE_SZ, wanted)
+                except OSError:
+                    capacity = fcntl.fcntl(self.fd, fcntl.F_GETPIPE_SZ)
+                if capacity < 2 * page:
+                    raise OSError("Audio pipe has no refill headroom")
+                self.alert_ahead = min(self.alert_ahead, capacity - page)
                 queued_bytes(self.fd)
                 os.set_blocking(self.fd, False)
                 self.errors = select.poll()
@@ -64,12 +82,13 @@ class Stream:
             raise
         self.remaining = memoryview(b"")
 
-    def begin(self, pcm, first=False):
+    def begin(self, pcm, first=False, preview=False):
         # Give the audio server a short silent lead-in only when opening a new stream.
         if first:
-            pcm = bytes(int(self.rate * LEAD_SECONDS) * 2) + pcm
+            pcm = startup_silence(self.rate) + pcm
         self.remaining = memoryview(pcm)
         self.fading = False
+        self.ahead_bytes = min(AHEAD_BYTES, self.alert_ahead) if preview else self.alert_ahead
 
     def feed(self, replace=False):
         """Return True once this clip has been written. Fade the unplayed part on a preview change."""
@@ -83,7 +102,7 @@ class Stream:
             self.fading = True
         if self.remaining:
             try:
-                room = AHEAD_BYTES - queued_bytes(self.fd)
+                room = self.ahead_bytes - queued_bytes(self.fd)
                 if room <= 0:
                     # A living child can close its input while a full pipe still reports unread data.
                     if self.errors.poll(0):

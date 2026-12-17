@@ -19,6 +19,7 @@ from quartermaster.ui.keys import Key
 from quartermaster.ui.listen_screens import ListenScreen
 from quartermaster.ui.node_screen import NodeMenu
 from quartermaster.ui.radio_screens import RadioMenu
+from quartermaster.ui.screens.radio_assignments import RadioAssignments
 from quartermaster.ui.stats_screen import StatsPages
 
 
@@ -876,7 +877,7 @@ class SquareUI:
             foot = "↕ setting · OK %s" % ("open" if screen.items[screen.index][2] is None else "change")
         elif isinstance(screen, screens.Hardware):
             self.hardware(c, app, screen)
-            foot = "↕ device · K3 actions" if self.handheld else "↔ device · K3 actions"
+            foot = "↕ device · OK choose" if self.handheld else "↔ device · OK choose"
         elif isinstance(screen, screens.Keys):
             self.keys(c, app, screen)
         elif isinstance(screen, screens.Logs):
@@ -913,7 +914,8 @@ class SquareUI:
         elif isinstance(screen, sky_screens.Captures):
             self.captures(c, app, screen)
             foot = "K2 back · K3 actions"
-        elif isinstance(screen, (HGStatus, BiscuitNode, JcmkNode, ListenScreen, NodeMenu, RadioMenu, StatsPages, screens.Nodes,
+        elif isinstance(screen, (HGStatus, BiscuitNode, JcmkNode, ListenScreen, NodeMenu, RadioMenu, RadioAssignments,
+                                 StatsPages, screens.Nodes,
                                  screens.HomeWifi, screens.IgnoreList, screens.MySounds, recon_screens.Categories,
                                  recon_screens.AlertTypes, recon_screens.MyAlerts, recon_screens.SkipList,
                                  screens.NodeDetail, screens.FlashTargets, screens.Flashing, screens.Pairing)):
@@ -921,6 +923,8 @@ class SquareUI:
         elif isinstance(screen, screens.About):
             y = self.paragraph(c, "Quartermaster " + __version__, self.top + 3, GOLD)
             y = self.paragraph(c, "R36MAX" if self.handheld else "Raspberry Pi DIY", y + 2)
+            if "~" in __version__:
+                y = self.paragraph(c, "Local test preview", y + 2, MUTED, face=self.small)
             if self.handheld:
                 y = self.paragraph(c, "dag nazty", y + 2, MUTED, face=self.small)
             y = self.paragraph(c, "Valleytech Solutions", y + 2, MUTED, face=self.small)

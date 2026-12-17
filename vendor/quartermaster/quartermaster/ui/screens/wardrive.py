@@ -190,41 +190,66 @@ class Wardrive(Screen):
                 size = 30 if len(text) <= 5 else 24 if len(text) <= 6 else 19
                 c.put((cx + 6, y + 41), text, font("display", size), color, "ls")
         y += 46
-        for band in () if waiting else ("2.4", "5", "6"):
-            x += c.pill(x, y, "%s GHz %d" % (band, s["bands"].get(band, 0)), font("monob", 8), BG, BAND_COLOR[band],
+        node_text, small = "Nodes %d" % s.get("active_nodes", 0), font("ui", 8)
+        node_left = W - 4 - c.text_width(node_text, small)
+        c.text_right(W - 4, y + 1, node_text, small, CYAN if s.get("active_nodes") else MUTED)
+        row_right = node_left - 8
+        band_texts = [(band, "%s GHz %d" % (band, s["bands"].get(band, 0)))
+                      for band in (() if waiting else ("2.4", "5", "6"))]
+        # Keep all three counts intact even after a long drive. Optional badges
+        # use the room left over; the active node counter always has its place.
+        for size in (8, 7, 6):
+            band_font = font("monob", size)
+            if x + sum(int(c.text_width(text, band_font)) + 12 for _, text in band_texts) <= row_right:
+                break
+        for band, text in band_texts:
+            x += c.pill(x, y, text, band_font, BG, BAND_COLOR[band],
                         height=11) + 4
+
+        def badge(text, color):
+            nonlocal x
+            f = font("monob", 8)
+            if x + int(c.text_width(text, f)) + 12 <= row_right:
+                x += c.pill(x, y, text, f, BG, color, height=11) + 4
+
         watch = s.get("watch")
         from quartermaster.ui.recon_screens import BANNER_H, BANNER_TOP, banner_y, drive_alert, quiet_text
         quiet = quiet_text(drive.watch)
+        badges = []
         if quiet:
-            x += c.pill(x, y, "Q " + quiet, font("monob", 8), BG, MUTED, height=11) + 4
+            badges.append(("Q " + quiet, MUTED))
         elif watch and watch["alerts"]:
-            x += c.pill(x, y, "!%d" % watch["alerts"], font("monob", 8), BG, RED if watch["urgent"] else AMBER,
-                        height=11) + 4
+            badges.append(("!%d" % watch["alerts"], RED if watch["urgent"] else AMBER))
         deep = s.get("deep")
         if deep and deep.get("monitor"):
             flock = (deep.get("counts") or {}).get("flock", 0)
             many = len(deep.get("listeners") or ())
-            x += c.pill(x, y, "DEEP" + ("x%d" % many if many > 1 else "") + (" F%d" % flock if flock else ""),
-                        font("monob", 8), BG, GOLD, height=11) + 4
+            badges.append(("DEEP" + ("x%d" % many if many > 1 else "") + (" F%d" % flock if flock else ""), GOLD))
         self.notices(app, s)
-        small = font("ui", 8)
         extra = []
         if s.get("aircraft") is not None:
             extra.append(("%d aircraft" % s["aircraft"],
                           (s.get("adsb") or {}).get("state") in (adsb.RUNNING, adsb.SYSTEM)))
         if s.get("mesh") is not None:
             extra.append(("%d mesh" % s["mesh"], (s.get("lora") or {}).get("state") == mesh.LISTENING))
-        nodes = sum(1 for a in s["adapters"] if a.get("method") == "node")
+        nodes = sum(1 for a in s["adapters"] if a.get("method") in ("node", "scout"))
         radios = [plural(count, word) for count, word in ((len(s["adapters"]) - nodes, "radio"), (nodes, "node"))
                   if count]
         radios = " + ".join(radios) or "0 radios"
         needed = sum(int(c.text_width(text, small)) + 8 for text, _ in extra)
-        if W - 12 - int(c.text_width(radios, small)) - needed + 8 < x + 2:
+        badges_width = sum(int(c.text_width(text, font("monob", 8))) + 12 for text, _ in badges)
+        if x + badges_width + int(c.text_width(radios, small)) + needed + 2 > row_right:
+            # Keep aircraft, mesh, alert and Deep scan status visible when the
+            # band totals are large; they share a second compact row.
+            y += 14
+            x, row_right = 4, W - 4
+        for text, color in badges:
+            badge(text, color)
+        if row_right - int(c.text_width(radios, small)) - needed < x + 2:
             radios = plural(len(s["adapters"]), "radio")
-        if W - 4 - int(c.text_width(radios, small)) >= x + 2:
-            c.text_right(W - 4, y + 1, radios, small, MUTED)
-        right = W - 12 - int(c.text_width(radios, small))
+        if row_right - int(c.text_width(radios, small)) >= x + 2:
+            c.text_right(row_right, y + 1, radios, small, MUTED)
+        right = row_right - 8 - int(c.text_width(radios, small))
         for text, fine in extra:
             if right - c.text_width(text, small) < x + 2:
                 break

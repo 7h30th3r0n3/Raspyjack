@@ -133,7 +133,7 @@ The Firmware workflow builds the standard images with Espressif's ESP-IDF v5.5.6
 - Wi-Fi runs as a station that never connects, with power saving off. Each sweep is an active scan of the ordinary channels, then a passive scan of the DFS channels and of 12 to 14 and 169 to 177.
 - Bluetooth LE is an active scan with a random address, started only when the plan asks for it.
 - The node remembers what it has reported and only reports a device again when it is stronger or weaker than before, after 30 s, or when a name turns up.
-- On the standard images, every line goes to the native USB port and to UART0 at 921600 baud. The separate Scout profile uses native USB only. Scanning never waits for a slow port.
+- On the standard images, every line goes to the native USB port and to UART0 at 921600 baud. The Scout USB profile uses native USB only. The separate experimental Scout GPIO FLOW profile uses bounded host-polled replies on the reviewed CardputerZero top connector at 38400 baud, with finite queues and backpressure. See the [FLOW guide](../docs/Scout-GPIO-Flow.md) and [transport reference](../docs/Scout-GPIO-Protocol.md) for setup, timing limits and physical acceptance. Neither Scout profile supports flashing through the top connector.
 - The node stops scanning when it has heard nothing from Quartermaster for 30 s. An air node instead stops when it has heard nothing from its hub for 60 s.
 - An air node scans a few channels at a time and hands its lines to the hub in between, on the hub's channel. The hub answers each handover with its state and any commands waiting for that node; lines the hub did not confirm are sent again.
 

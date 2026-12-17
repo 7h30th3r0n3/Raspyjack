@@ -7,6 +7,7 @@ USB product string.
 """
 
 from functools import lru_cache
+import hashlib
 import os
 from pathlib import Path
 import platform
@@ -200,7 +201,7 @@ def _usb_parent(device):
 
 def parse_iw_phy(text):
     """Bands and modes from `iw phy <phy> info`."""
-    bands, modes, section = set(), set(), None
+    bands, modes, freqs, section = set(), set(), [], None
     for line in text.splitlines():
         stripped = line.strip()
         if re.match(r"Band \d+:", stripped):
@@ -218,6 +219,8 @@ def parse_iw_phy(text):
             match = re.match(r"\* (\d+)(?:\.\d+)? MHz \[\d+\](.*)", stripped)
             if match and "disabled" not in match.group(2):
                 freq = int(match.group(1))
+                if 2412 <= freq <= 2484 or 4900 <= freq <= 7125:
+                    freqs.append(freq)
                 if freq < 3000:
                     bands.add("2.4")
                 elif freq < 5925:
@@ -225,7 +228,30 @@ def parse_iw_phy(text):
                 elif freq <= 7125:
                     bands.add("6")
     order = [b for b in ("2.4", "5", "6") if b in bands]
-    return {"bands": order, "monitor": "monitor" in modes}
+    return {"bands": order, "monitor": "monitor" in modes, "freqs": sorted(set(freqs))}
+
+
+def radio_identity(kind, device, usb=None, permanent_mac=""):
+    """Identity independent of wlan/hci numbering. Without a serial or permanent MAC it follows the port."""
+    serial = _read(usb / "serial") if usb is not None else ""
+    if re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", permanent_mac or "") and \
+            permanent_mac.replace(":", "").strip("0") and not int(permanent_mac[:2], 16) & 1:
+        value = "mac:" + permanent_mac.lower()
+    elif serial:
+        value = "usb:%s:%s:%s" % (_read(usb / "idVendor"), _read(usb / "idProduct"), serial)
+    else:
+        value = "path:" + str(Path(device).resolve())
+    return kind + ":" + hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def _mark_radio_identity_collisions(radios):
+    """A reused serial/address must not apply one saved choice to two different physical devices."""
+    ports = {}
+    for radio in radios:
+        ports.setdefault(radio["radio_id"], set()).add(radio.pop("_identity_port"))
+    for radio in radios:
+        if len(ports[radio["radio_id"]]) > 1:
+            radio["identity_ambiguous"] = True
 
 
 def band_label(bands):
@@ -256,7 +282,7 @@ def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
         if usb is not None:
             usb_id = "%s:%s" % (_read(usb / "idVendor").lower(), _read(usb / "idProduct").lower())
             product = " ".join(x for x in (_read(usb / "manufacturer"), _read(usb / "product")) if x)
-        info = {"bands": [], "monitor": False}
+        info = {"bands": [], "monitor": False, "freqs": []}
         # The Hardware watch asks every few seconds, so what iw said is kept a minute: the bands still follow a Wi-Fi
         # country set meanwhile, and stay while iw cannot answer. A radio plugged in again gets a new phy name, so it
         # is asked again.
@@ -281,9 +307,13 @@ def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
             "interface": name, "phy": phy, "driver": driver, "external": usb is not None, "usb_id": usb_id,
             "product": product, "chipset": DRIVER_CHIPSETS.get(driver, ""), "label": label,
             "bands": list(info["bands"]), "band_label": band_label(info["bands"]), "monitor": info["monitor"],
+            "freqs": list(info.get("freqs") or ()),
+            "radio_id": radio_identity("wifi", base / "device", usb, _read(base / "phy80211" / "macaddress")),
+            "_identity_port": str((base / "device").resolve()),
             "mac": _read(base / "address").upper(), "type": _read(base / "type"),
             "autosuspend": _read(usb / "power" / "control") if usb is not None else "",
         })
+    _mark_radio_identity_collisions(adapters)
     # External adapters first: they are why the user plugged them in.
     adapters.sort(key=lambda a: (not a["external"], -len(a["bands"]), a["interface"]))
     return adapters
@@ -696,8 +726,12 @@ def bluetooth_adapters(sys_bt=Path("/sys/class/bluetooth")):
     for name in names:
         usb = _usb_parent(Path(sys_bt) / name / "device")
         out.append({"name": name, "external": usb is not None,
+                    "radio_id": radio_identity("bt", Path(sys_bt) / name / "device", usb,
+                                               _read(Path(sys_bt) / name / "address")),
+                    "_identity_port": str((Path(sys_bt) / name / "device").resolve()),
                     "label": (" ".join(x for x in (_read(usb / "manufacturer"), _read(usb / "product")) if x)
                               if usb is not None else "Built-in Bluetooth")})
+    _mark_radio_identity_collisions(out)
     return out
 
 

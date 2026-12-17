@@ -380,6 +380,11 @@ class AdapterScanner:
 
     def scan(self):
         started = self.clock()
+        if self.adapter.get("scan_error"):
+            raise ScanUnavailable(self.adapter["scan_error"])
+        freqs = self.adapter.get("scan_freqs")
+        if freqs is not None and not freqs:
+            raise ScanUnavailable("No enabled channels for the selected bands")
         text = None
         helper = self.adapter.get("helper")
         if helper is not None:
@@ -389,7 +394,10 @@ class AdapterScanner:
         if text is None and self.direct is not False:
             # A direct trigger returns when the sweep ends, with fresh results. It needs
             # CAP_NET_ADMIN; without it NetworkManager triggers the sweep instead.
-            result = self._run(["iw", "dev", self.interface, "scan"])
+            command = ["iw", "dev", self.interface, "scan"]
+            if freqs is not None:
+                command += ["freq"] + [str(freq) for freq in freqs]
+            result = self._run(command)
             if result.returncode == 0:
                 self.direct, self.method, text = True, "iw", result.stdout
             elif "not permitted" in (result.stderr or "").lower() or "(-1)" in (result.stderr or ""):
@@ -397,6 +405,8 @@ class AdapterScanner:
             elif "busy" not in (result.stderr or "").lower() and self.direct is None:
                 self.direct = False
         if text is None:
+            if freqs is not None:
+                raise ScanUnavailable("Band-limited scan unavailable. Check the radio helper or choose Auto.")
             text = self._managed_sweep(started)
             self.method = "nm+iw"
         read = self.clock()
@@ -417,6 +427,8 @@ class AdapterScanner:
         networks = []
         for net in parse_iw_scan(recent(text, limit)):
             stamp = net.pop("stamp")
+            if "scan_bands" in self.adapter and net["band"] not in self.adapter["scan_bands"]:
+                continue
             if net["rssi"] is None or (net["last_seen_ms"] is not None and net["last_seen_ms"] > limit):
                 continue
             if stamp is not None:
@@ -433,11 +445,15 @@ class AdapterScanner:
     def _helper_sweep(self, helper):
         """A sweep the radio helper starts, when Direct scans is on. None sends the adapter back to the usual way."""
         from quartermaster.radio.helper_client import HelperError
+        freqs = self.adapter.get("scan_freqs")
         try:
-            text = helper.request("scan", iface=self.interface)["text"]
+            args = {"iface": self.interface}
+            if freqs is not None:
+                args["freqs"] = list(freqs)
+            text = helper.request("scan", **args)["text"]
         except HelperError as exc:
             self.last_error = str(exc)[:80]
-            if "busy" not in str(exc).lower():
+            if freqs is None and "busy" not in str(exc).lower():
                 self.adapter = dict(self.adapter, helper=None)
             return None
         self.method = "helper"
@@ -690,5 +706,6 @@ class WifiFleet:
     def status(self):
         return [{"interface": s.interface, "method": s.method, "sweeps": s.sweeps,
                  "sweep_seconds": s.last_sweep_seconds, "error": s.last_error,
-                 "label": s.adapter.get("label", ""), "bands": s.adapter.get("bands", [])}
+                 "label": s.adapter.get("label", ""), "bands": s.adapter.get("bands", []),
+                 "scan_choice": s.adapter.get("scan_choice", "auto")}
                 for s in self.scanners]

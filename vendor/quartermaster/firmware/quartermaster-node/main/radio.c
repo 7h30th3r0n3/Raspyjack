@@ -44,6 +44,9 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *d, int n)
     memcpy(r->mac, info->src_addr, 6);
     r->rssi = info->rx_ctrl ? info->rx_ctrl->rssi : 0;
     r->len = n;
+#if NODE_SCOUT_GPIO_FLOW
+    r->received_at = node_ms();
+#endif
     memcpy(r->data, d, n);
     xRingbufferSendComplete(rx, r);
 }

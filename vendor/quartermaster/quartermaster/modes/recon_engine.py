@@ -8,6 +8,7 @@ Lines log.
 
 from array import array
 from collections import deque
+from contextlib import contextmanager
 import json
 import os
 from pathlib import Path
@@ -21,9 +22,11 @@ from quartermaster.alerts import drive_watch, recon, tones
 from quartermaster.logbook import wigle
 from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.logbook.tracker import distance_m
-from quartermaster.modes.engine import DEFAULT_ROOT, MIN_FREE_BYTES
+from quartermaster.logbook.timed_position import TimedPositions, timed
+from quartermaster.modes.engine import BANDS, DEFAULT_ROOT, MIN_FREE_BYTES, _ScoutSession
 from quartermaster.radio import deepscan
-from quartermaster.radio.ble import BleScanner
+from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
+from quartermaster.system import radio_choices
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
 from quartermaster.system import faults, hardware, ownership
 
@@ -34,6 +37,8 @@ FOLLOW_MIN_SECONDS = 600
 FOLLOW_MIN_METERS = 800
 MAX_DEVICES = 3000
 ACTIVE_SECONDS = 60
+WRITE_BATCH = 32
+STOP_TIMEOUT = 5.0
 
 
 class SignalHistory:
@@ -82,7 +87,7 @@ class AlertSound:
 
 class Recon:
     def __init__(self, cfg, gps, root=DEFAULT_ROOT, adapters=None, ble=None, fleet=WifiFleet, sound=None,
-                 clock=time.time, nodes=None, deep=deepscan.DeepScan):
+                 clock=time.time, nodes=None, deep=deepscan.DeepScan, *, display_profile="cardputer", scout=None):
         self.cfg = dict(cfg)
         self.deep_class, self.deep = deep, None
         self.nodes = nodes
@@ -95,7 +100,14 @@ class Recon:
         self.fleet = None
         self.sound = sound or AlertSound()
         self.clock = clock
+        self.node_clock = getattr(nodes, "clock", None) or time.monotonic
+        self._scout_positions = TimedPositions()
         self.lock = threading.Lock()
+        self._log_lock = threading.Lock()
+        self._observations = threading.Condition()
+        self._active_observations = 0
+        self._accepting_observations = True
+        self._finishing_stop = False
         self.state = "idle"
         self.errors = {}
         self.devices = {}
@@ -112,6 +124,7 @@ class Recon:
         self._stop = threading.Event()
         self._threads = []
         self._hotplug = False
+        self._scout = _ScoutSession(self, scout, display_profile == "cardputer" and self.cfg.get("wifi", True))
 
     def enabled(self, category):
         return category in self.cfg.get("recon_categories", recon.CATEGORIES)
@@ -125,6 +138,8 @@ class Recon:
     def start(self):
         if self.state == "running":
             return
+        if self.state == "stopping":
+            raise RuntimeError("Recon is still finishing its recording")
         ownership.claim("recon")
         try:
             directory = self.root / "recon"
@@ -134,6 +149,8 @@ class Recon:
                 hardware.forget_radios()
                 self.adapters = hardware.wifi_adapters()
             self.errors.clear()
+            self._scout_positions.clear()
+            self._remember_position(self.gps.snapshot())
             self.devices.clear()
             self.alerts.clear()
             self._cache.clear()
@@ -145,6 +162,7 @@ class Recon:
             self.log_path = directory / ("recon_%s.jsonl" % stamp)
             self._log = None
             self._stop.clear()
+            self._accepting_observations = True
             self.started = time.monotonic()
             self.state = "running"
             self.fleet = self.fleet_class(self._deep_scan(self._usable()), self._wifi_sink, 0.0)
@@ -155,14 +173,20 @@ class Recon:
                 self.sound.prepare(self.cfg)
             self._threads = [threading.Thread(target=self._housekeeping, daemon=True, name="recon-housekeeping")]
             source = self.cfg.get("ble_source", "auto")
-            if self._own_ble and self.ble is not None and getattr(self.ble, "source", "auto") != source:
+            assignments = radio_choices.bluetooth_options(self.cfg)
+            if self._own_ble and self.ble is not None and (getattr(self.ble, "source", "auto") != source or
+                    getattr(self.ble, "assignments", {}) != assignments):
                 self.ble.close()
                 self.ble = None
             if self.ble is None:
-                self.ble = BleScanner() if source == "auto" else BleScanner(source=source)
+                args = {"source": source} if source != "auto" else {}
+                if assignments:
+                    args["assignments"] = assignments
+                self.ble = BleScanner(**args)
             self._threads.append(threading.Thread(target=self._ble_loop, daemon=True, name="recon-ble"))
             for thread in self._threads:
                 thread.start()
+            self._scout.start(BANDS.get(self.cfg.get("wifi_bands", "all")))
         except Exception:
             self.state = "idle"
             ownership.release("recon")
@@ -198,12 +222,16 @@ class Recon:
         self._observe("wifi", item)
 
     def _usable(self):
-        return [a for a in self.adapters if a.get("bands") or not a.get("phy")]
+        return radio_choices.wifi_adapters([a for a in self.adapters if a.get("bands") or not a.get("phy")], self.cfg)
 
     def _housekeeping(self):
-        while not self._stop.wait(4.0):
+        upkeep = time.monotonic()
+        while not self._stop.wait(.5):
             try:
-                self._follow_adapters()
+                self._remember_position(self.gps.snapshot())
+                if time.monotonic() - upkeep >= 4:
+                    self._follow_adapters()
+                    upkeep = time.monotonic()
             except Exception:
                 faults.note("Recon upkeep")
 
@@ -225,10 +253,12 @@ class Recon:
             self.errors.pop("wifi", None)
 
     def stop(self):
-        if self.state != "running":
-            return
-        self.state = "stopping"
-        self._stop.set()
+        with self._observations:
+            if self.state != "running":
+                return
+            self.state = "stopping"
+            self._stop.set()
+        self._scout.stop()
         if self.nodes is not None:
             self.nodes.detach(self)
         if self.fleet is not None:
@@ -238,19 +268,38 @@ class Recon:
                 self.deep.stop()
             except Exception:
                 faults.note("Stopping Deep scan in Recon")
+        deadline = time.monotonic() + STOP_TIMEOUT
         for thread in self._threads:
-            thread.join(timeout=5)
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
         if self.ble is not None:
             self.ble.close()
-        with self.lock:
+        # Sources finish callbacks already handed to us before this gate closes. If storage outlives the
+        # bounded join, the last admitted observer closes the file; stop must not close between its chunks.
+        with self._observations:
+            self._accepting_observations = False
+        self._finish_stop()
+        with self._observations:
+            self._observations.wait_for(lambda: self.state == "idle",
+                                        timeout=max(0.0, deadline - time.monotonic()))
+
+    def _finish_stop(self):
+        with self._observations:
+            if self.state != "stopping" or self._accepting_observations or self._active_observations or \
+                    self._finishing_stop:
+                return
+            self._finishing_stop = True
+        with self._log_lock:
             if self._log is not None:
                 try:
                     self._log.close()
                 except OSError:
                     pass
                 self._log = None
-        self.state = "idle"
         ownership.release("recon")
+        with self._observations:
+            self.state = "idle"
+            self._finishing_stop = False
+            self._observations.notify_all()
 
     def elapsed(self):
         return time.monotonic() - self.started if self.state == "running" else 0
@@ -260,33 +309,31 @@ class Recon:
         found = self.fleet.status() if self.fleet else []
         if self.deep is not None and self.fleet:
             found += self.deep.radio_status()
-        return found + (self.nodes.adapters() if self.nodes is not None and self.fleet else [])
+        return found + (self.nodes.adapters() if self.nodes is not None and self.fleet else []) + self._scout.radios()
 
     def _wifi_sink(self, networks, adapter):
         for net in networks:
             self._observe("wifi", net)
 
     def _node_ble(self, seen):
-        for item in seen:
-            self._observe("ble", item, partial=True)
+        self._ble_batch(seen, partial=True)
 
-    def _observe(self, transport, item, partial=False):
+    def _observe(self, transport, item, partial=False, deferred=None):
         """One device that cannot be read must not hide the others heard with it."""
         try:
-            self.observe(transport, item, partial=partial)
+            self.observe(transport, item, partial=partial, deferred=deferred)
         except Exception:
             faults.note("Recon, a %s device" % transport)
 
     def _ble_loop(self):
         last_rssi = {}
+        interval = self.cfg.get("ble_interval", BLE_INTERVAL)
         while not self._stop.is_set():
+            began = time.monotonic()
             try:
                 seen = self.ble.scan()
                 self.errors.pop("ble", None)
-                for item in seen:
-                    if item["address"] and last_rssi.get(item["address"]) != item["rssi"]:
-                        last_rssi[item["address"]] = item["rssi"]
-                        self._observe("ble", item)
+                self._ble_batch(seen, last_rssi)
             except ScanUnavailable as exc:
                 self.errors["ble"] = str(exc)
                 self._stop.wait(5)
@@ -296,9 +343,54 @@ class Recon:
                 self.errors["ble"] = "Bluetooth scan failed. Trying again."
                 self._stop.wait(5)
                 continue
-            if len(last_rssi) > 20000:
-                last_rssi.clear()
-            self._stop.wait(BLE_INTERVAL)
+            self._stop.wait(poll_delay(interval, began, time.monotonic()))
+
+    def _ble_batch(self, seen, previous=None, *, partial=False):
+        with self._observing() as admitted:
+            if not admitted:
+                return
+            records, processed = [], 0
+            try:
+                for item in seen:
+                    try:
+                        if previous is None or fresh_observation(item, previous):
+                            self._observe_device("ble", item, partial=partial, deferred=records)
+                    except Exception:
+                        faults.note("Recon, a ble device")
+                    processed += 1
+                    if processed >= WRITE_BATCH:
+                        self._flush_records(records)
+                        processed = 0
+            finally:
+                self._flush_records(records)
+
+    def _flush_records(self, records):
+        # A bounded group of alerts reaches audio before storage can block, without retaining a full scan's
+        # records in memory. Keep the file open until every admitted group is written during shutdown.
+        with self._log_lock:
+            for record in records:
+                try:
+                    self._write(record)
+                except Exception:
+                    self.counters["log_errors"] += 1
+                    self.errors["storage"] = "Recon log write failed"
+                    faults.note("Writing Recon observations")
+            records.clear()
+
+    @contextmanager
+    def _observing(self):
+        with self._observations:
+            admitted = self._accepting_observations
+            if admitted:
+                self._active_observations += 1
+        try:
+            yield admitted
+        finally:
+            if admitted:
+                with self._observations:
+                    self._active_observations -= 1
+                    self._observations.notify_all()
+                self._finish_stop()
 
     def classify(self, transport, item):
         if len(self._cache) > 8000:
@@ -322,7 +414,12 @@ class Recon:
             self._cache[key] = recon.classify_ble(item["address"], item.get("address_type", 1), ad)
         return self._cache[key]
 
-    def observe(self, transport, item, now=None, partial=False):
+    def observe(self, transport, item, now=None, partial=False, deferred=None):
+        with self._observing() as admitted:
+            if admitted:
+                return self._observe_device(transport, item, now=now, partial=partial, deferred=deferred)
+
+    def _observe_device(self, transport, item, now=None, partial=False, deferred=None):
         """partial: the item carries less than a full advertisement (a node's line), so what was found from a
         fuller one is kept."""
         now = self.clock() if now is None else now
@@ -334,7 +431,14 @@ class Recon:
             result = known["result"]
         category = result.get("category")
         shown = bool(category) and self.enabled(category) and result["confidence"] >= self.display_min()
-        gps = self.gps.snapshot()
+        # A delayed batch without observation ages cannot use its arrival position.
+        current_gps = self.gps.snapshot()
+        self._remember_position(current_gps)
+        observed_at = None
+        gps = {} if item.get("position_unknown") else current_gps
+        if timed(item):
+            observed_at, placed = self._scout_positions.place(item, self.node_clock())
+            gps = placed or {}
         rssi = item.get("rssi")
         key = (transport, address)
         record = alert = None
@@ -410,6 +514,9 @@ class Recon:
                           "alert": bool(alert), "following": device["follow"]}
                 if gps.get("valid"):
                     record["receiver"] = {"latitude": gps["latitude"], "longitude": gps["longitude"]}
+                    if observed_at is not None:
+                        record["observed_time"] = observed_at
+                        record["observation_uncertainty_ms"] = item["observation_uncertainty_ms"]
                 for field in ("channel", "frequency", "security", "address_type"):
                     if field in device:
                         record[field] = device[field]
@@ -417,17 +524,29 @@ class Recon:
                     record["remote_id"] = device["remote_id"]
                 if result.get("beacon"):
                     record["beacon"] = result["beacon"]
-                self._write(record)
-        if alert and self.cfg.get("recon_sound", True):
-            volume = self.cfg.get("drive_alert_volume", "medium")
-            # Every kind with a tone in Settings > Alert me about sounds that tone here too; a kind without one beeps.
-            if category in drive_watch.DEFAULT_TONES:
-                tone = drive_watch.tone_for(self.cfg, category)
-                if tone != "silent" and category not in self.cfg.get("drive_alert_mute", ()):
-                    self.sound.play(volume, tone, "recon-" + category)
-            else:
-                self.sound.play(volume)
+        try:
+            if alert and self.cfg.get("recon_sound", True):
+                volume = self.cfg.get("drive_alert_volume", "medium")
+                # Every kind with a tone in Settings > Alert me about sounds that tone here too; a kind without one beeps.
+                if category in drive_watch.DEFAULT_TONES:
+                    tone = drive_watch.tone_for(self.cfg, category)
+                    if tone != "silent" and category not in self.cfg.get("drive_alert_mute", ()):
+                        self.sound.play(volume, tone, "recon-" + category)
+                else:
+                    self.sound.play(volume)
+        finally:
+            if record is not None:
+                if deferred is not None:
+                    deferred.append(record)
+                else:
+                    with self._log_lock:
+                        self._write(record)
         return device
+
+    def _remember_position(self, fix):
+        epoch = gps_epoch(fix, self.clock())
+        usable = fix if wigle.usable(fix, epoch, self.cfg.get("gps_max_hdop") or None) else None
+        self._scout_positions.observe(usable, self.node_clock(), epoch)
 
     @staticmethod
     def _following(places):
@@ -486,13 +605,17 @@ class Recon:
         now = self.clock()
         active = [d for d in devices if now - d["last_seen"] < ACTIVE_SECONDS]
         flagged = [d for d in devices if d.get("category")]
-        return {"wifi": sum(1 for d in active if d["transport"] == "wifi"),
+        summary = {"wifi": sum(1 for d in active if d["transport"] == "wifi"),
                 "ble": sum(1 for d in active if d["transport"] == "ble"),
                 "flagged": sum(1 for d in active if d.get("category")), "flagged_total": len(flagged),
                 "strong": sum(1 for d in active if d.get("category") and d.get("confidence", 0) >= recon.STRONG),
                 "following": sum(1 for d in devices if d.get("follow")),
                 "wifi_total": self.totals["wifi"], "ble_total": self.totals["ble"],
                 "radios": len(self.radio_status())}
+        scout = self._scout.status()
+        if scout is not None:
+            summary["scout"] = scout
+        return summary
 
 
 def _plain(value):

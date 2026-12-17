@@ -23,6 +23,7 @@ import zlib
 
 from quartermaster.alerts import recon, tones
 from quartermaster.logbook import wigle
+from quartermaster.logbook.timed_position import timed
 from quartermaster.radio.vendor_prefixes import VENDOR_PREFIXES
 from quartermaster.system import faults
 from quartermaster.system.config import ignoring, is_mac
@@ -74,17 +75,33 @@ HEARD_BY = {"wifi": "Wi-Fi", "ble": "BLE", "dragon": "Dragon Detector", "lora": 
 BURST_WINDOW, BURST_TRACKERS, BURST_PAIRING = 5.0, 12, 24
 LOG_INTERVAL = 30.0
 QUEUE_LIMIT = 256
+WRITE_BATCH = 32
 MAX_DEVICES = 4096
 MAX_WATCH, WATCH_LENGTH = 8, 32
 APPLE = ("airtag", "ibeacon", "listener")
 TAGS = ("airtag", "samsung_tag", "google_tag", "tile")
 MIN_FREE_BYTES = 32 * 1024 * 1024
 CLASH_KEEP = 120.0
+TONE_SETTINGS = frozenset(("drive_alerts", "drive_alert_types", "drive_alert_sounds", "drive_alert_mute",
+                           "drive_alert_tones", "drive_alert_volume", "drive_watch"))
 
 
 def tone_for(cfg, kind):
     tone = (cfg.get("drive_alert_sounds") or {}).get(kind)
     return tone if tone in tones.ORDER or tones.known(tone) else DEFAULT_TONES.get(kind, "blip")
+
+
+def tone_requests(cfg):
+    """Selected audible wardrive tones, shared by idle warm-up and the live watcher."""
+    volume = cfg.get("drive_alert_volume", "medium")
+    if not cfg.get("drive_alerts", True) or not cfg.get("drive_alert_tones", True) or volume == "off":
+        return []
+    kinds = set(cfg.get("drive_alert_types", DEFAULT_TYPES))
+    if WatchList(cfg.get("drive_watch", ())):
+        kinds.add("mine")
+    muted = set(cfg.get("drive_alert_mute", ()))
+    selected = [(tone_for(cfg, kind), volume) for kind in sorted((kinds & set(TYPES)) - muted)]
+    return list(dict.fromkeys(pair for pair in selected if pair[0] != "silent"))
 
 
 def same_vendor(one, other):
@@ -279,6 +296,8 @@ class SsidConflicts:
                 ap = {"ssid": ssid, "open": open_, "first": now, "last": now, "hits": 0}
             ap["last"] = now
             ap["hits"] += 1
+            # A compound incident has no single observation timestamp to place.
+            ap["position_unknown"] = bool(net.get("position_unknown")) or timed(net)
             self.aps[bssid] = ap
             self.aps.move_to_end(bssid)
             group = self.names.setdefault(ssid, set())
@@ -299,10 +318,12 @@ class SsidConflicts:
 class DriveWatch:
     def __init__(self, cfg, gps, root, player=None, clock=time.time, monotonic=time.monotonic, threads=True):
         self.gps, self.root, self.clock, self.monotonic = gps, Path(root), clock, monotonic
+        self.positioner = None
         self._owns_player = player is None
         self.player = player if player is not None else tones.Player()
         self.threads = threads
         self.urgent, self.rest = deque(), deque()
+        self._queue_lock = threading.Lock()
         self.dropped = 0
         self.alerts = deque(maxlen=100)
         self.devices = OrderedDict()
@@ -321,15 +342,18 @@ class DriveWatch:
         self._clashes = OrderedDict()
         self._paused = {}
         self._log = None
+        self._log_batches = threading.local()
         self._synced = 0.0
         self._lock = threading.Lock()
         self._ready = threading.Event()
         self._stop = threading.Event()
+        self._discarded = threading.Event()
         self._busy = False
         self._thread = None
         self.configure(cfg)
 
     def configure(self, cfg):
+        self._tone_requests = tone_requests(cfg)
         types = set(cfg.get("drive_alert_types", DEFAULT_TYPES))
         if not cfg.get("drive_alerts", True):
             types = set()
@@ -349,10 +373,13 @@ class DriveWatch:
             "ignore": ignoring(cfg.get("ignore", ()))}
 
     def start(self, epoch):
+        if self._thread is not None and self._stop.is_set():
+            raise RuntimeError("Drive alerts are still finishing their recording")
         stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(self.utc(epoch)))
         self.log_path = self.root / "recon" / ("drive_%s.jsonl" % stamp)
         self.started = self.monotonic()
         self._stop.clear()
+        self._discarded.clear()
         if self.threads and self._thread is None:
             # Linux threads and their children inherit the creating thread's nice value. Start playback here,
             # before the detector becomes a background worker, so busy scans cannot demote the first sound.
@@ -370,14 +397,11 @@ class DriveWatch:
         self.prepare()
 
     def prepare(self):
-        """Make the tones of the kinds that alert ahead, so the first alert of each sounds at once."""
-        s = self.settings
+        """Prepare enabled tones ahead to reduce the first alert's playback delay."""
         prepare = getattr(self.player, "prepare", None)
-        if prepare is None or not s["tones"] or s["volume"] == "off":
+        if prepare is None or not self._tone_requests:
             return None
-        return prepare([(s["sounds"].get(kind, DEFAULT_TONES.get(kind, "blip")), s["volume"])
-                        for kind in sorted(s["types"] | ({"mine"} if s["watch"] else set()))
-                        if kind in TYPES and kind not in s["mute"]])
+        return prepare(self._tone_requests)
 
     def utc(self, fallback=None):
         """The time from the GPS once it has told it, as the CardputerZero has no battery clock; until then
@@ -394,46 +418,103 @@ class DriveWatch:
     def stop(self):
         self._stop.set()
         self._ready.set()
-        thread, self._thread = self._thread, None
+        thread = self._thread
         if thread is not None:
             thread.join(timeout=5)
-            if thread.is_alive():
-                self._thread = thread
-        if self._thread is None:
+            # A worker still blocked in storage owns its file until its accepted records finish.
+            return
+        self._finish_stop()
+
+    def _finish_stop(self):
+        try:
             self.drain()
-        # The app's shared player must keep battery and storage warnings alive after a drive ends.
-        if self._owns_player:
-            self.player.stop()
+        finally:
+            try:
+                # The app's shared player must keep warnings alive after a drive ends.
+                if self._owns_player:
+                    self.player.stop()
+            finally:
+                self._close_recording()
+
+    def _close_recording(self):
         with self._lock:
-            if self._log is not None:
-                try:
-                    self._log.close()
-                except OSError:
-                    pass
-                self._log = None
+            self._close_log()
+
+    def _close_log(self):
+        """Close the log while holding _lock."""
+        if self._log is not None:
+            try:
+                self._log.close()
+            except OSError:
+                pass
+            self._log = None
+
+    def discard(self):
+        """Fence delayed writes, then remove only this recording's contribution.
+
+        Explicit discard may wait for an in-flight disk write. Save-mode stop
+        retains its bounded worker join and does not use this path.
+        """
+        self._discarded.set()
+        with self._lock:
+            self._close_log()
+            try:
+                if self.log_path is not None and self.log_start:
+                    return wigle.cut(self.log_path, self.log_start)
+                if self.log_path is not None and self.log_start == 0:
+                    self.log_path.unlink(missing_ok=True)
+                    wigle.sync_folder(self.log_path.parent)
+            except OSError:
+                faults.note("Removing discarded drive alerts")
+                return False
+        return True
 
     def _run(self):
         try:
             os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
         except (AttributeError, OSError):
             pass
-        while not self._stop.is_set():
-            self._ready.wait()
-            self._ready.clear()
-            self.drain()
+        try:
+            while not self._stop.is_set():
+                self._ready.wait()
+                self._ready.clear()
+                self.drain()
+        finally:
+            try:
+                self._finish_stop()
+            finally:
+                if self._thread is threading.current_thread():
+                    self._thread = None
 
     def drain(self):
-        """Grade everything waiting. The worker thread calls this; a test may call it instead."""
-        while True:
+        """Grade a bounded group before its disk writes, so queued alerts can sound during a slow sync."""
+        owns_batch = getattr(self._log_batches, "records", None) is None
+        if owns_batch:
+            self._log_batches.records = deque()
+        processed = 0
+        self._busy = True
+        try:
+            while True:
+                try:
+                    with self._queue_lock:
+                        item = self.urgent.popleft() if self.urgent else self.rest.popleft()
+                except IndexError:
+                    return
+                try:
+                    self._process(item)
+                except Exception:
+                    faults.note("Drive alerts")
+                processed += 1
+                if processed >= WRITE_BATCH:
+                    self._flush_records()
+                    processed = 0
+        finally:
             try:
-                item = self.urgent.popleft() if self.urgent else self.rest.popleft()
-            except IndexError:
-                return
-            self._busy = True
-            try:
-                self._process(item)
-            except Exception:
-                faults.note("Drive alerts")
+                if owns_batch:
+                    try:
+                        self._flush_records()
+                    finally:
+                        del self._log_batches.records
             finally:
                 self._busy = False
 
@@ -444,11 +525,18 @@ class DriveWatch:
         return not (self.urgent or self.rest or self._busy)
 
     def _put(self, item, hint):
-        line = self.urgent if hint in self.settings["hot"] else self.rest
-        if len(line) >= QUEUE_LIMIT:
-            self.dropped += 1
-            return
-        line.append(item)
+        self._put_many(((item, hint),))
+
+    def _put_many(self, entries, omitted=0):
+        # Publish a scan batch together. This lock never covers grading, audio, or storage.
+        with self._queue_lock:
+            self.dropped += omitted
+            for item, hint in entries:
+                line = self.urgent if hint in self.settings["hot"] else self.rest
+                if len(line) >= QUEUE_LIMIT:
+                    self.dropped += 1
+                    continue
+                line.append(item)
         self._ready.set()
 
     def offer_wifi(self, networks):
@@ -468,16 +556,40 @@ class DriveWatch:
     def offer_ble(self, item):
         """From a scan thread: one Bluetooth sighting. Never raises and never waits."""
         try:
-            hint = ble_hint(item)
-            watch = self.settings["watch"]
-            if hint == "apple" and "apple" not in self.settings["hot"] and not self.settings["burst"]:
-                hint = None
-            if hint is None and watch and watch.match(item.get("address"), item.get("name")):
-                hint = "mine"
-            if hint is not None:
-                self._put(("ble", item), hint)
+            entry = self._ble_entry(item)
+            if entry is not None:
+                self._put(*entry)
         except Exception:
             faults.note("Drive alerts, Bluetooth")
+
+    def offer_ble_batch(self, items):
+        """Publish a scan's Bluetooth sightings together before waking the detector."""
+        entries = {True: [], False: []}
+        omitted = 0
+        try:
+            for item in items:
+                try:
+                    entry = self._ble_entry(item)
+                    if entry is not None:
+                        line = entries[entry[1] in self.settings["hot"]]
+                        if len(line) < QUEUE_LIMIT:
+                            line.append(entry)
+                        else:
+                            omitted += 1
+                except Exception:
+                    faults.note("Drive alerts, Bluetooth")
+        except Exception:
+            faults.note("Drive alerts, Bluetooth")
+        self._put_many(entries[True] + entries[False], omitted)
+
+    def _ble_entry(self, item):
+        hint = ble_hint(item)
+        watch = self.settings["watch"]
+        if hint == "apple" and "apple" not in self.settings["hot"] and not self.settings["burst"]:
+            hint = None
+        if hint is None and watch and watch.match(item.get("address"), item.get("name")):
+            hint = "mine"
+        return (("ble", item), hint) if hint is not None else None
 
     def offer_external(self, alert):
         """An alert another detector raised, such as a Dragon Detector on USB."""
@@ -622,7 +734,10 @@ class DriveWatch:
                 evidence += "; " + clash[1]
         rssi = next((n.get("rssi") for n in networks if str(n.get("bssid", "")).upper() == open_bssid), None)
         tag = zlib.crc32(ssid.encode("utf-8", "replace")) ^ zlib.crc32(open_bssid.encode())
-        self._incident("eviltwin", tag, evidence, ssid, rssi, "wifi", address=open_bssid)
+        unknown = any(self._conflicts.aps.get(bssid, {}).get("position_unknown")
+                      for bssid in (open_bssid, other))
+        self._incident("eviltwin", tag, evidence, ssid, rssi, "wifi", address=open_bssid,
+                       position_unknown=unknown)
 
     def _external(self, alert):
         category = alert.get("category")
@@ -647,7 +762,7 @@ class DriveWatch:
                   "evidence": evidence, "label": LABELS["lorawan"], "vendor": hit["operator"][:31]}
         self._consider("lora", 0, hit["address"], hit["operator"], hit.get("rssi"), result, hit)
 
-    def _incident(self, incident, tag, evidence, name, rssi, transport, address=""):
+    def _incident(self, incident, tag, evidence, name, rssi, transport, address="", *, position_unknown=False):
         """A pattern rather than one device: a deauth flood, an evil twin, or a burst of fake adverts."""
         now = self.monotonic()
         category = INCIDENTS[incident]
@@ -667,12 +782,28 @@ class DriveWatch:
                   "evidence": evidence, "vendor": "", "alert": alert,
                   "source": "dragon" if transport == "dragon" else "scan",
                   "count": 1, "incident": incident}
+        if position_unknown:
+            record["position_unknown"] = True
         self._place(record)
-        self._write(record)
-        if alert:
-            self._raise(category, record, rssi)
+        try:
+            if alert:
+                self._raise(category, record, rssi)
+        finally:
+            self._write(record)
 
-    def _place(self, record):
+    def _place(self, record, item=None):
+        if record.get("position_unknown") or item is not None and item.get("position_unknown"):
+            record["position_unknown"] = True
+            return
+        if item is not None and timed(item):
+            when, fix = self.positioner(item) if self.positioner is not None else (None, None)
+            if fix is None:
+                record["position_unknown"] = True
+                return
+            record["receiver"] = {"latitude": fix["latitude"], "longitude": fix["longitude"]}
+            record["observed_time"] = when
+            record["observation_uncertainty_ms"] = item["observation_uncertainty_ms"]
+            return
         fix = self.gps.snapshot()
         if fix.get("valid"):
             record["receiver"] = {"latitude": fix["latitude"], "longitude": fix["longitude"]}
@@ -764,10 +895,12 @@ class DriveWatch:
                 record["ignored"] = True
             if skipped:
                 record["skipped"] = True
-            self._place(record)
-            self._write(record)
-            if alert:
-                device["alert"] = self._raise(category, record, rssi)
+            self._place(record, item)
+            try:
+                if alert:
+                    device["alert"] = self._raise(category, record, rssi)
+            finally:
+                self._write(record)
         for twin in handed_to or ():
             if twin.get("handed") is device and twin.get("replay"):
                 again = twin.pop("replay")
@@ -926,6 +1059,8 @@ class DriveWatch:
                  "owner": record.get("owner"), "source": record.get("source", "scan"),
                  "receiver": record.get("receiver"), "incident": record.get("incident"),
                  "remote_id": record.get("remote_id")}
+        if record.get("position_unknown"):
+            shown["position_unknown"] = True
         self._show(shown, tone=True)
         return shown
 
@@ -990,9 +1125,8 @@ class DriveWatch:
         return banner
 
     def _sound(self, category, now):
-        """The tone of a new device: every one sounds, as SquachWatch does. Only the same device again waits, for
-        Settings > Alert again (moving devices), and a fixed camera alerts once per drive. A tone of the same kind
-        that is already playing is followed by this one."""
+        """Request a new device's tone without delaying detection. The player serializes complete tones and
+        bounds bursts; a full queue can combine requests. Repeat-device suppression belongs to the detector."""
         s = self.settings
         tone = s["sounds"].get(category, DEFAULT_TONES.get(category, "blip"))
         if not s["tones"] or category in s["mute"] or tone == "silent" or not tones.known(tone):
@@ -1004,7 +1138,28 @@ class DriveWatch:
         return True
 
     def _write(self, record):
+        # Only the draining thread batches records. Direct observations keep their synchronous writes.
+        records = getattr(self._log_batches, "records", None)
+        if records is None:
+            return self._write_record(record)
+        if len(records) >= WRITE_BATCH:
+            self._flush_records()
+        records.append(record)
+
+    def _flush_records(self):
+        records = getattr(self._log_batches, "records", None)
+        while records:
+            record = records.popleft()
+            try:
+                self._write_record(record)
+            except Exception:
+                self.errors += 1
+                faults.note("Writing drive alerts")
+
+    def _write_record(self, record):
         with self._lock:
+            if self._discarded.is_set():
+                return
             try:
                 if self._log is None:
                     if self.log_path is None:

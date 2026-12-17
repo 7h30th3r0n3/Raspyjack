@@ -26,12 +26,15 @@ LOUDNESS = {"high": 1.0, "kinda": 0.70, "medium": 0.45, "low": 0.20, "off": 0.0}
 PEAK = 0.95             # the loudest a tone may peak, kept just under full scale so it never clips
 VOLUMES = {name: round(PEAK * share ** (1 / 0.6), 4) for name, share in LOUDNESS.items()}
 PLAIN_VOLUMES = {"high": 0.7, "kinda": 0.55, "medium": 0.4, "low": 0.2, "off": 0.0}
-# The built-in speaker was checked with this PCM scale at a 60% system slider and unity stream
-# gain. Keep the same samples, never boost the stream, and attenuate above that slider position.
-CARDPUTER_BASE = dict(VOLUMES, high=0.44, kinda=0.34)
-ALERT_PCM_SCALE = 1.16
-ALERT_REFERENCE = 0.60 ** 3
-CARDPUTER_VOLUMES = {name: level * ALERT_PCM_SCALE for name, level in CARDPUTER_BASE.items()}
+# Ordinary alerts use one volume curve on both backends, with headroom below full scale.
+# The system slider and mute remain in charge of the speaker. Do not boost a stream to
+# compensate for a quiet slider, or bake a second slider attenuation into fallback WAVs.
+CARDPUTER_PEAK = 0.85
+CARDPUTER_VOLUMES = {name: round(CARDPUTER_PEAK * share ** (1 / 0.6), 4)
+                    for name, share in LOUDNESS.items()}
+CARDPUTER_PLAIN_VOLUMES = CARDPUTER_VOLUMES
+PCM_CACHE_BYTES = 4 * 1024 * 1024
+PREPARE_MAX = 64
 # A boosted player that ends this soon after it started could not play: aplay plays from then on.
 EARLY_SECONDS = 2.0
 PIPEWIRE_AGAIN_SECONDS = 120.0     # after pw-play failed, aplay plays the tones this long, then pw-play again
@@ -48,11 +51,8 @@ PLAY_TIMEOUT, END_TIMEOUT = 10.0, 0.1
 PREVIEW_SETTLE = 0.14  # Keep playing through quick back-and-forth choices.
 # Upper bound on compensation for device warnings and other audio users of speaker_gain.
 MAX_GAIN, GAIN_SECONDS, GAIN_TIMEOUT = 10.0, 10.0, 2.0
-# Target after software speaker attenuation, before the alert-specific gain limit.
+# Target after software speaker attenuation for dedicated device warnings and other users.
 SPEAKER_CLEAN = 0.5
-# aplay cannot set per-stream gain. Bake in the full-slider target so a failed pw-play cannot
-# suddenly switch to a louder alert. At lower system volume the fallback will also be quieter.
-CARDPUTER_PLAIN_VOLUMES = {name: level * ALERT_REFERENCE for name, level in CARDPUTER_VOLUMES.items()}
 
 
 def _seg(f0, f1, ms, kind="sine", level=1.0, curve="lin"):
@@ -333,17 +333,13 @@ def render(tone, volume="high", *, cardputer=False, plain=False):
     """The tone as signed 16-bit samples at RATE. Use the plain levels for aplay."""
     import numpy as np
     alert = cardputer and tone not in DEVICE_TONES
-    levels = CARDPUTER_BASE if alert else PLAIN_VOLUMES if plain else VOLUMES
+    levels = CARDPUTER_VOLUMES if alert else PLAIN_VOLUMES if plain else VOLUMES
     peak = 32767 * levels.get(volume, levels["high"])
 
     def encode(samples):
-        pcm = np.clip(samples * peak, -32767, 32767).astype("<i2")
         if alert:
-            # Calibrate the signed samples before the backend sees them, including custom sounds.
-            pcm = (pcm * ALERT_PCM_SCALE).astype("<i2")
-            if plain:
-                pcm = (pcm * ALERT_REFERENCE).astype("<i2")
-        return pcm
+            return (np.clip(samples, -1.0, 1.0) * peak).astype("<i2")
+        return np.clip(samples * peak, -32767, 32767).astype("<i2")
 
     if isinstance(tone, str) and tone.startswith(MY):
         path = my_path(tone)
@@ -406,7 +402,7 @@ def render(tone, volume="high", *, cardputer=False, plain=False):
             elif kind == "square":
                 wave_ = np.where(np.sin(angle) >= 0, 1.0, -1.0)
             elif kind == "wail":
-                if alert and volume in ("high", "kinda"):
+                if alert:
                     # Keep the sweep and a little horn character, without the sustained square-wave buzz.
                     wave_ = (np.sin(angle) + 0.1 * np.sin(3 * angle)) / 0.9
                 else:
@@ -488,7 +484,7 @@ def speaker_gain(run=subprocess.run):
     """Return pw-play and the requested stream gain, or None for aplay.
 
     wpctl shows the cubic-root volume (60 % corresponds to a linear gain of 0.216).
-    Player limits ordinary alert compensation separately. The system slider and mute are read only."""
+    Ordinary alerts use unity stream gain instead. The system slider and mute are read only."""
     command, wpctl = shutil.which("pw-play"), shutil.which("wpctl")
     if not command or not wpctl:
         return None
@@ -504,18 +500,32 @@ def speaker_gain(run=subprocess.run):
 
 
 class ToneQueue:
-    """One waiting request per kind, and the most important waiting kind plays first. A kind that played under four
-    seconds ago is not asked again, and a request left waiting ten seconds lapses, except for a new device (each):
-    every new device is one more play of its kind's tone, up to EACH_MAX waiting, and waits as long as it must."""
+    """Bounded tone requests with fair service between ordinary alert kinds.
+
+    New devices may queue EACH_MAX tones per kind. More requests are counted as coalesced and refused, so the
+    caller does not report them as accepted. The oldest waiting request sets that kind's deadline; neither a new
+    arrival nor playing one repeat extends it. Device notices, warnings and previews retain strict priority.
+    """
 
     def __init__(self):
         self.pending, self.last = {}, {}
+        self.coalesced, self.expired = 0, 0
+        self._served, self._turn = {}, 0
+
+    @property
+    def pending_count(self):
+        return sum(item[3] for item in self.pending.values())
 
     def request(self, kind, sound, priority, now, force=False, each=False):
+        self.best(now)
         held = self.pending.get(kind)
         if each:
-            count = min(EACH_MAX, (held[3] if held and held[4] else 0) + 1)
-            self.pending[kind] = (max(priority, held[0]) if held else priority, now, sound, count, True)
+            count = (held[3] if held and held[4] else 0) + 1
+            if count > EACH_MAX:
+                self.coalesced += 1
+                return False
+            at = held[1] if held and held[4] else now
+            self.pending[kind] = (max(priority, held[0]) if held else priority, at, sound, count, True)
             return True
         if not force and now - self.last.get(kind, -REPEAT_SECONDS) < REPEAT_SECONDS:
             return False
@@ -527,17 +537,30 @@ class ToneQueue:
     def best(self, now):
         for kind in [k for k, item in self.pending.items()
                      if now - item[1] > (EACH_EXPIRE_SECONDS if item[4] else EXPIRE_SECONDS)]:
+            self.expired += self.pending[kind][3]
             del self.pending[kind]
         return max((item[0] for item in self.pending.values()), default=None)
+
+    def next_kind(self):
+        if not self.pending:
+            return None
+        notices = [kind for kind, item in self.pending.items() if item[0] >= NOTICE_PRIORITY]
+        if notices:
+            return max(notices, key=lambda kind: self.pending[kind][0])
+        # A new kind gets a turn before another repeat. Among kinds already heard, serve the least recent first.
+        # Priority breaks ties, including a burst that arrives before any of its kinds have sounded.
+        return min(self.pending, key=lambda kind: (self._served.get(kind, -1), -self.pending[kind][0]))
 
     def take(self, now):
         if self.best(now) is None:
             return None
-        kind = max(self.pending, key=lambda k: self.pending[k][0])
-        priority, _, sound, count, each = self.pending.pop(kind)
+        kind = self.next_kind()
+        priority, at, sound, count, each = self.pending.pop(kind)
         if count > 1:
-            self.pending[kind] = (priority, now, sound, count - 1, each)
+            self.pending[kind] = (priority, at, sound, count - 1, each)
         self.last[kind] = now
+        self._served[kind] = self._turn
+        self._turn += 1
         return kind, priority, sound
 
 
@@ -568,6 +591,10 @@ class Player:
         self._retiring = None
         self._use_stream = cardputer and streaming
         self._stream = None
+        self._pcm_cache, self._pcm_bytes = {}, 0
+        self._pcm_lock = threading.Lock()
+        self._prepare_lock = threading.Lock()
+        self._prepare_thread, self._prepare_pending = None, {}
 
     def available(self):
         return bool(self.command) and not self.failed
@@ -576,6 +603,12 @@ class Player:
     def unheard(self):
         """Every try of the last tones failed: aplay is there, but the sound device is missing or busy."""
         return self.failures >= len(RETRY_SECONDS)
+
+    def audio_status(self):
+        """A numeric snapshot for diagnostics; no sound or device identifiers are included."""
+        with self._lock:
+            return {"pending": self.queue.pending_count, "coalesced": self.queue.coalesced,
+                    "expired": self.queue.expired, "played": self.played, "failures": self.failures}
 
     def start(self):
         """Start an idle worker from the caller's thread, before a detector lowers its own priority."""
@@ -597,7 +630,7 @@ class Player:
         return True
 
     def play(self, tone, volume="high", kind=None, priority=50, preview=False, each=False):
-        """Ask for a tone. each: a new device, whose tone always plays, after the one playing if need be."""
+        """Queue a tone without waiting. each adds a new-device tone up to the bounded per-kind limit."""
         if not known(tone) or tone == "silent" or volume == "off" or not self.available():
             return False
         with self._lock:
@@ -619,8 +652,9 @@ class Player:
         return accepted
 
     def prepare(self, wanted):
-        """Make the tones of (tone, volume) pairs ahead, on a quiet thread of their own, so the first alert of each
-        plays at once: a Crow caw takes over a second to make on a CardputerZero. Returns the thread, or None."""
+        """Warm the selected WAVs and PCM on a background thread before alerts need them.
+
+        Rendering can take over a second on CardputerZero. Returns the warm-up thread, or None."""
         wanted = [(tone, volume) for tone, volume in dict.fromkeys(wanted)
                   if tone != "silent" and volume != "off" and known(tone)]
         if not wanted or not self.available():
@@ -631,20 +665,46 @@ class Player:
                 os.setpriority(os.PRIO_PROCESS, threading.get_native_id(), 10)
             except (AttributeError, OSError):
                 pass
-            for tone, volume in wanted:
-                if self._stopping:
-                    return
-                try:
-                    self.path(tone, volume, plain=not self.route())
-                except Exception:
-                    from quartermaster.system import faults
-                    faults.note("Alert tone")
-        try:
-            thread = threading.Thread(target=make, daemon=True, name="tones-ahead")
-            thread.start()
-        except (RuntimeError, OSError):
-            return None  # Optional warm-up. The player can still render a tone on demand.
-        return thread
+            try:
+                while True:
+                    with self._prepare_lock:
+                        if self._stopping or not self._prepare_pending:
+                            self._prepare_pending.clear()
+                            self._prepare_thread = None
+                            return
+                        tone, volume = next(iter(self._prepare_pending))
+                        del self._prepare_pending[tone, volume]
+                    try:
+                        for plain in ((False, True) if self.cardputer else (True,)):
+                            path = self.path(tone, volume, plain=plain)
+                            if self.cardputer and tone not in DEVICE_TONES:
+                                self.samples(path)
+                                self.playback_path(path)
+                    except Exception:
+                        from quartermaster.system import faults
+                        faults.note("Alert tone")
+            finally:
+                with self._prepare_lock:
+                    if self._prepare_thread is threading.current_thread():
+                        self._prepare_thread = None
+
+        with self._prepare_lock:
+            for pair in wanted:
+                self._prepare_pending.pop(pair, None)
+                self._prepare_pending[pair] = None
+            while len(self._prepare_pending) > PREPARE_MAX:
+                self._prepare_pending.pop(next(iter(self._prepare_pending)))
+            if self._prepare_thread is not None:
+                return self._prepare_thread
+            try:
+                thread = threading.Thread(target=make, daemon=True, name="tones-ahead")
+                self._prepare_thread = thread
+                thread.start()
+            except (RuntimeError, OSError):
+                self._prepare_thread = None
+                self._prepare_pending.clear()
+                return None  # Optional warm-up. The player can still render a tone on demand.
+            return thread
 
     def stop(self):
         with self._lock:
@@ -653,6 +713,8 @@ class Player:
             self.queue.pending.clear()
             self._end_child()
             thread = self._thread
+        with self._prepare_lock:
+            self._prepare_pending.clear()
         self._wake.set()
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=2)
@@ -734,13 +796,18 @@ class Player:
             return
         kind, priority, sound, at, each = request
         if now - at > (EACH_EXPIRE_SECONDS if each else EXPIRE_SECONDS):
+            self.queue.expired += 1
             return
         held = self.queue.pending.get(kind)
         if held is None:
             self.queue.pending[kind] = (priority, at, sound, 1, each)
         elif each and held[2] == sound and held[4]:
+            if held[3] >= EACH_MAX:
+                self.queue.coalesced += 1
             self.queue.pending[kind] = (max(priority, held[0]), min(at, held[1]), sound,
                                         min(EACH_MAX, held[3] + 1), True)
+        else:
+            self.queue.coalesced += 1
 
     def step(self):
         """Start the next tone when the speaker is free. Returns the kind started, if any."""
@@ -783,7 +850,7 @@ class Player:
                 switch = preview is not None and now - preview[1] >= PREVIEW_SETTLE
                 if not self._stream.feed(replace=switch):
                     return None
-                if best is None or self.failed or now < self.retry_at or now - self._stream.opened >= GAIN_SECONDS:
+                if best is None or self.failed or now < self.retry_at:
                     self._stream.finish()
                     return None
                 reuse = self._stream
@@ -798,7 +865,7 @@ class Player:
             now = self.clock()
             if self._stopping or self.failed or now < self.retry_at or self.queue.best(now) is None:
                 return None
-            best = max(self.queue.pending, key=lambda key: self.queue.pending[key][0])
+            best = self.queue.next_kind()
             _, at, sound, _, each = self.queue.pending[best]
             if reuse is not None:
                 if reuse is not self._stream:
@@ -811,18 +878,17 @@ class Player:
             generation = self._generation
         route = None
         try:
-            route = reuse.route if reuse is not None else self.route()
+            route = reuse.route if reuse is not None else self.route(alert=tone not in DEVICE_TONES)
             path = self.path(tone, volume, plain=not route)
             streaming = self._use_stream and tone not in DEVICE_TONES
-            pcm = tone_stream.samples(path, RATE) if streaming else None
+            pcm = self.samples(path) if streaming else None
+            file_path = self.playback_path(path) if self.cardputer and tone not in DEVICE_TONES else path
             gain = None
             if route:
-                # The shared speaker probe targets SPEAKER_CLEAN. Ordinary alerts have a separate
-                # reference and follow the system slider below it. Device warnings keep their gain.
-                gain = route[1] if tone in DEVICE_TONES else min(1.0, route[1] * ALERT_REFERENCE / SPEAKER_CLEAN)
-                argv = [route[0], "--media-role=Notification", "--volume=%.3f" % gain, str(path)]
+                gain = route[1] if tone in DEVICE_TONES else 1.0
+                argv = [route[0], "--media-role=Notification", "--volume=%.3f" % gain, str(file_path)]
             else:
-                argv = [self.command, "-q", str(path)]
+                argv = [self.command, "-q", str(file_path)]
             with self._lock:
                 # Preparing a custom sound or checking PipeWire can take time. Quiet and Stop still apply.
                 if self._stopping or generation != self._generation:
@@ -835,6 +901,7 @@ class Player:
                     self._request = None
                     return None
                 if self.clock() - at > (EACH_EXPIRE_SECONDS if each else EXPIRE_SECONDS):
+                    self.queue.expired += 1
                     self._request = None
                     return None
                 if streaming:
@@ -845,7 +912,7 @@ class Player:
                         except (OSError, ValueError, ImportError, AttributeError, subprocess.SubprocessError):
                             self._use_stream = False
                     if self._stream is not None:
-                        self._stream.begin(pcm, first=reuse is None)
+                        self._stream.begin(pcm, first=reuse is None, preview=kind == "preview")
                         self._stream.feed()
                 if self._stream is not None:
                     child = self._stream.child
@@ -876,9 +943,11 @@ class Player:
             return None
         return kind
 
-    def route(self):
-        """pw-play and its stream volume, read again every GAIN_SECONDS at most, or None to play with aplay.
-        Runs on the tone thread only, so the speaker check never holds up a scan or the screen."""
+    def route(self, *, alert=False):
+        """Return the backend and stream gain, or None for aplay.
+
+        Ordinary alerts use unity gain without a speaker query. Dedicated warning gain is
+        refreshed at most every GAIN_SECONDS, away from scanning and screen threads."""
         if not self._pipewire and self._pipewire_off is not None and \
                 self.clock() - self._pipewire_off >= PIPEWIRE_AGAIN_SECONDS:
             self._pipewire, self._route_at = True, None
@@ -886,16 +955,55 @@ class Player:
             # Only the CardputerZero's speaker volume is in software. Elsewhere the slider may be the sound card's
             # own, and a louder stream would clip: aplay plays at the slider there, as it always did.
             return None
+        if alert and self.gain is None:
+            # Ordinary alerts never need a volume probe. In particular, a slow wpctl must
+            # not hold up the first alert or a burst that starts after the previous one.
+            command = shutil.which("pw-play")
+            return (command, 1.0) if command else None
         now = self.clock()
         if self._route_at is None or now - self._route_at >= GAIN_SECONDS:
             self._route, self._route_at = (self.gain or speaker_gain)(), now
         return self._route
 
+    def samples(self, path):
+        """Keep prepared PCM in bounded memory so a burst does not reread the SD card."""
+        with self._pcm_lock:
+            if path in self._pcm_cache:
+                return self._pcm_cache[path]
+        pcm = tone_stream.samples(path, RATE)
+        with self._pcm_lock:
+            if path not in self._pcm_cache and len(pcm) <= PCM_CACHE_BYTES:
+                while self._pcm_cache and self._pcm_bytes + len(pcm) > PCM_CACHE_BYTES:
+                    oldest = next(iter(self._pcm_cache))
+                    self._pcm_bytes -= len(self._pcm_cache.pop(oldest))
+                self._pcm_cache[path] = pcm
+                self._pcm_bytes += len(pcm)
+        return pcm
+
+    def playback_path(self, path):
+        """A fresh file player needs the same startup guard as a fresh raw stream."""
+        guarded = path.parent / ("start-%d" % round(tone_stream.LEAD_SECONDS * 1000)) / path.name
+        if not guarded.exists():
+            pcm = self.samples(path)
+            data = io.BytesIO()
+            with wave.open(data, "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(RATE)
+                out.writeframes(tone_stream.startup_silence(RATE) + pcm)
+            guarded.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            tmp = guarded.with_name("." + guarded.name + ".%d" % threading.get_ident())
+            tmp.write_bytes(data.getvalue())
+            os.replace(tmp, guarded)
+        return guarded
+
     def path(self, tone, volume, plain=False):
         directory = self.directory or Path(os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()) / (
             "quartermaster-tones-%d-v5" % os.getuid())       # a new name whenever a tone changes
         if self.cardputer:
-            directory = directory / "cardputer-v5"
+            directory = directory / "cardputer-v6"
+            if tone not in DEVICE_TONES:
+                plain = False  # Both backends play the same ordinary-alert samples.
         # Off the CardputerZero aplay always plays, so its tones are the plain ones under their own names.
         stem = tone
         mine = my_path(tone)

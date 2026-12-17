@@ -76,11 +76,21 @@ class Diagnostics(Details):
         return [("E", "Export"), ("F/X", "Scroll"), ("Esc", "Back")]
 
     def rows(self, app):
-        found = diagnostics.collect(app.cfg, app.hw.adapters, app.drive, app.clock_health)
+        found = diagnostics.collect(app.cfg, app.hw.adapters, app.drive, app.clock_health,
+                                    player=getattr(app, "player", None))
         rows = [("Version", found["version"]), ("Peak RAM", "%.1f MiB" % found["peak_process_mib"]),
                 ("Errors", str(sum(found["error_counts"].values()))),
                 ("", self.result or "Export a report after stopping the scan. Download it through Phone setup.", MUTED),
                 ("", "No keys, SSIDs, MAC addresses, USB serial numbers, coordinates or raw error text.", MUTED)]
+        if "audio" in found:
+            audio = found["audio"]
+            rows += [("", "Alert audio", GOLD),
+                     ("Tones waiting", str(audio.get("pending", 0))),
+                     ("Tones started", str(audio.get("played", 0))),
+                     ("Queue full", str(audio.get("coalesced", 0))),
+                     ("Expired", str(audio.get("expired", 0))),
+                     ("Recent failures", str(audio.get("failures", 0))),
+                     ("", "Queue full counts extra tone requests. Their detections remain logged.", MUTED)]
         if "drive" in found:
             rows += drive_rows(found["drive"])
         return rows
@@ -93,7 +103,8 @@ class Diagnostics(Details):
         if app.wardriving or app.recon_running or app.fox_running or app._drive_waits:
             app.toast("Stop the scan before exporting diagnostics", AMBER)
             return True
-        found = diagnostics.collect(app.cfg, app.hw.adapters, app.drive, app.clock_health)
+        found = diagnostics.collect(app.cfg, app.hw.adapters, app.drive, app.clock_health,
+                                    player=getattr(app, "player", None))
         self.busy, self.result = True, "Saving report…"
 
         def save():

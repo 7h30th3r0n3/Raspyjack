@@ -8,6 +8,9 @@
 #include "proto.h"
 #include "wire.h"
 #include "profile.h"
+#if NODE_SCOUT_GPIO_FLOW
+#include "scout_backlog.h"
+#endif
 
 /* Share the image descriptor's version with USB greetings and wireless pairing. */
 #define NODE_FW (esp_app_get_description()->version)
@@ -54,6 +57,11 @@ void uplink_status(void);
 void uplink_flush(uint32_t ms);
 void uplink_raw(const char *line, size_t n);
 bool uplink_raw_fits(size_t need);
+#if NODE_SCOUT_GPIO_FLOW
+bool uplink_wifi_interval(const proto_wifi_t *w, uint32_t start, uint32_t end, TickType_t wait);
+bool uplink_raw_epoch(uint32_t *epoch);
+bool uplink_raw_accept(scout_visit_fn visit, void *source, uint32_t epoch);
+#endif
 void uplink_cluster(const wire_cluster_t *c);
 void uplink_node(const wire_node_t *n);
 void uplink_join(const wire_joiner_t *j);
@@ -74,6 +82,9 @@ typedef struct {
     uint8_t mac[6];
     int8_t rssi;
     uint16_t len;
+#if NODE_SCOUT_GPIO_FLOW
+    uint32_t received_at;
+#endif
     uint8_t data[];
 } radio_rx_t;
 

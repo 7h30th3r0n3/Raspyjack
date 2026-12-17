@@ -75,26 +75,49 @@ class Rails:
                     if value == "0":
                         path.write_text("1")
                         self._original[path] = value
-                        self._users[path] = {user}
+                        self._users.setdefault(path, set()).add(user)
                         switched = True
                 except OSError:
                     continue
         return switched
 
+    def retain_on(self, user, paths=None):
+        """Retain supplies that are already on, without switching anything on.
+
+        This shares the existing owners' lifetime. Supplies enabled outside
+        this Rails instance stay untouched when the passive claim is released.
+        The caller must use the same Rails instance as the other supply users.
+        """
+        if user is None:
+            return False
+        wanted = list(dict.fromkeys(self.paths if paths is None else [Path(path) for path in paths]))
+        if not wanted:
+            return False
+        with self._lock:
+            try:
+                values = [path.read_text().strip() for path in wanted]
+                if any(not value.isdecimal() or int(value) <= 0 for value in values):
+                    return False
+            except (OSError, TypeError, ValueError):
+                return False
+            for path in wanted:
+                self._users.setdefault(path, set()).add(user)
+        return True
+
     def restore(self, user="gps"):
         """Put back what was switched on, except a supply someone else still needs."""
         with self._lock:
-            for path in list(self._original):
+            for path in list(dict.fromkeys((*self._original, *self._users))):
                 users = self._users.get(path, set())
                 users.discard(user)
                 if users and user is not None:
                     continue
                 try:
-                    if not (self._original[path] == "0" and self.keep(path)):
+                    if path in self._original and not (self._original[path] == "0" and self.keep(path)):
                         path.write_text(self._original[path])
                 except OSError:
                     pass
-                del self._original[path]
+                self._original.pop(path, None)
                 self._users.pop(path, None)
 
     def restore_all(self):

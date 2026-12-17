@@ -1,4 +1,8 @@
 quartermaster/assets/node/*.bin binary
 quartermaster/assets/node/scout/*.bin binary
-# Keep the pinned module byte-identical to its published Debian package.
+quartermaster/assets/node/scout/gpio/*.bin binary
+firmware/quartermaster-node/reference/*.elf.xz binary
+# Keep pinned upstream files byte-identical to their released source.
 quartermaster/ui/sky_screens.py whitespace=-blank-at-eof
+firmware/quartermaster-node/reference/README.md whitespace=-blank-at-eof
+tools/check_scout_gpio_equivalence.py whitespace=-blank-at-eof

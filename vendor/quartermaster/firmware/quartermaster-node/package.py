@@ -4,6 +4,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import struct
 
@@ -75,21 +76,37 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--builds', default=HERE, help='the folder with a build-<target> folder for each chip')
     ap.add_argument('--targets', nargs='+', default=['esp32c5', 'esp32c3', 'esp32c6', 'esp32s3'])
-    ap.add_argument('--scout-build', help='package a separate Scout USB build; never replaces standard images')
+    scout_args = ap.add_mutually_exclusive_group()
+    scout_args.add_argument('--scout-build', help='package a separate Scout USB build; never replaces standard images')
+    scout_args.add_argument('--scout-gpio-build', help='package the explicit experimental Scout GPIO flow build')
     ap.add_argument('--out')
     args = ap.parse_args()
 
     standard = os.path.abspath(os.path.join(HERE, '..', '..', 'quartermaster', 'assets', 'node'))
-    args.out = args.out or (os.path.join(standard, 'scout') if args.scout_build else standard)
-    if args.scout_build and os.path.normcase(os.path.abspath(args.out)) == os.path.normcase(standard):
-        raise SystemExit('Scout images must go in their own folder')
-    builds = [args.scout_build] if args.scout_build else [os.path.join(args.builds, 'build-%s' % t)
-                                                        for t in args.targets]
+    profile = 'scout-gpio' if args.scout_gpio_build else 'scout' if args.scout_build else 'standard'
+    destinations = {'standard': standard, 'scout': os.path.join(standard, 'scout'),
+                    'scout-gpio': os.path.join(standard, 'scout', 'gpio')}
+    args.out = args.out or destinations[profile]
+    output = os.path.normcase(os.path.abspath(args.out))
+    if any(output == os.path.normcase(path) and profile != kind for kind, path in destinations.items()):
+        raise SystemExit('Scout and standard images must stay in their own folders')
+    scout_build = args.scout_gpio_build or args.scout_build
+    builds = [scout_build] if scout_build else [os.path.join(args.builds, 'build-%s' % t) for t in args.targets]
     for build in builds:
         with open(os.path.join(build, 'sdkconfig')) as f:
-            scout = 'CONFIG_QM_SCOUT_USB=y' in f.read().splitlines()
-        if scout != bool(args.scout_build):
+            settings = set(f.read().splitlines())
+            scout = 'CONFIG_QM_SCOUT_USB=y' in settings
+        gpio = 'CONFIG_QM_SCOUT_GPIO=y' in settings
+        if gpio and not args.scout_gpio_build:
+            raise SystemExit('Experimental Scout GPIO builds cannot be packaged')
+        if scout != bool(args.scout_build) or gpio != bool(args.scout_gpio_build):
             raise SystemExit('Scout and standard build profiles cannot be mixed')
+        if gpio:
+            required = {'CONFIG_QM_SCOUT_GPIO_POLL_BENCH=y', 'CONFIG_QM_SCOUT_GPIO_FLOW=y',
+                        'CONFIG_IDF_TARGET_ESP32C5=y', 'CONFIG_ESP_CONSOLE_NONE=y',
+                        'CONFIG_ESP_CONSOLE_SECONDARY_NONE=y', 'CONFIG_BOOTLOADER_LOG_LEVEL_NONE=y'}
+            if not required <= settings or not re.fullmatch(r'\d+\.\d+\.\d+-scout-gpio-exp\.\d+', version(build)):
+                raise SystemExit('Scout GPIO requires the explicit C5 flow build with quiet consoles')
 
     os.makedirs(args.out, exist_ok=True)
     chips, kept, versions = {}, set(), set()
@@ -101,10 +118,12 @@ def main():
     if len(versions) != 1:
         raise SystemExit('the builds are of different versions: %s' % ', '.join(sorted(versions)))
     index = {'version': versions.pop(), 'chips': chips}
-    if args.scout_build:
+    if scout_build:
         if set(chips) != {'esp32c5'}:
             raise SystemExit('Scout requires an ESP32-C5 build')
-        index.update(profile='scout', board='scout-c5', transport='native-usb')
+        index.update(profile=profile, board='scout-c5', transport='native-usb')
+        if args.scout_gpio_build:
+            index.update(gpio_transport='scout-gpio-poll-v2', gpio_baudrate=38400)
     with open(os.path.join(args.out, '%s.json' % NAME), 'w') as f:
         json.dump(index, f, indent=2, sort_keys=True)
         f.write('\n')

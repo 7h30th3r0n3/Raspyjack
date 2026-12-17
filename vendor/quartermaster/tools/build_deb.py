@@ -33,7 +33,8 @@ COPYRIGHT = ("Quartermaster\nCopyright (c) 2026 Valleytech Custom Solutions (You
              "(GPL-2.0-or-later).\n\n")
 UNITS = ("quartermaster-radio.socket", "quartermaster-radio.service")
 CARDPUTER_ONLY = frozenset(("nodes/scout_status.py", "nodes/scout_usb.py", "nodes/scout_gpio.py",
-                            "ui/scout_usb.py", "ui/scout_gpio.py"))
+                            "nodes/scout_poll.py", "nodes/scout_port.py", "nodes/scout_managed.py", "nodes/scout_profile.py",
+                            "ui/scout_usb.py", "ui/scout_gpio.py", "ui/scout_link.py"))
 # The AppStore installs with plain dpkg when Depends are met, so anything left in Recommends would never arrive.
 # rtl-sdr brings rtl_adsb for aircraft, the stick's udev rules and the TV driver blacklist, and starts no service.
 # usb-modeswitch turns adapters that first show a driver disc into Wi-Fi adapters. The firmware packages are the ones
@@ -128,8 +129,15 @@ def build(out, target="cardputer"):
         app_dir = pi_layout(stage) if pi else cardputer_layout(stage, manifest)
         shutil.copytree(HERE / "quartermaster", app_dir / "quartermaster",
                         ignore=app_ignore(pi))
-        if not pi and not compileall.compile_dir(str(app_dir / "quartermaster"), quiet=1,
-                                                 ddir="/%s/apps/%s/quartermaster" % (PREFIX, pkg),
+        if not pi:
+            # Setup is an explicit administrator action; installation never changes boot files.
+            support = app_dir / "tools"
+            support.mkdir()
+            for name in ("scout_gpio_setup.py", "scout_gpio_trial.py"):
+                copy_linux_text(HERE / "tools" / name, support / name)
+            shutil.copytree(HERE / "tools/scout_gpio_trial", support / "scout_gpio_trial")
+        if not pi and not compileall.compile_dir(str(app_dir), quiet=1,
+                                                 ddir="/%s/apps/%s" % (PREFIX, pkg),
                                                  invalidation_mode=py_compile.PycInvalidationMode.CHECKED_HASH):
             raise SystemExit("The app did not compile")
         helper = stage / "usr/lib" / pkg / "radiod.py"

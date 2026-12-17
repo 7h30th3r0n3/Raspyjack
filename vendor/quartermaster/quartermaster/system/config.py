@@ -57,6 +57,8 @@ SECTIONS = [
          "here."),
         ("usb_warn_ma", "USB load warning", [(1000, "1,000 mA"), (1500, "1,500 mA")],
          "Warn above this estimated USB load. Port capacity and Power guard protections stay the same."),
+        ("radio_assignments", "Radio assignments", None,
+         "Wardrive and Recon: choose a radio, then its bands or Bluetooth role. Auto keeps the existing behavior."),
     ]),
     ("DEEP SCAN", [
         ("deep_scan", "USB monitor mode", [(False, "Off"), (True, "On")],
@@ -185,7 +187,10 @@ NODE_SETTINGS = [
     ("biscuit_name", "Name on the Biscuit", [("pager", "Pager"), ("quartermaster", "Pager QUARTERMASTER")],
      "What a Biscuit node reports as. Pager is the tested name. The other adds QUARTERMASTER after it."),
 ]
-SETTINGS = [item for _, items in SECTIONS for item in items] + NODE_SETTINGS
+SCOUT_SCAN_SETTING = (
+    "scout_scan_band", "Scout scan bands", [("5", "5 GHz"), ("2.4", "2.4 GHz"), ("all", "Both")],
+    "Scout preference only. Requires a verified scanning link; USB radios and GPS keep their settings.")
+SETTINGS = [item for _, items in SECTIONS for item in items] + NODE_SETTINGS + [SCOUT_SCAN_SETTING]
 DEFAULTS = {key: choices[0][0] for key, _, choices, _ in SETTINGS if choices}
 DEFAULTS.update(min_rssi=-100, rssi_step=4, relog_meters=25, relog_seconds=30, ble_interval=1.0,
                 drive_alert_volume="medium", lora_listen="all", lora_source="auto", lora_tx=False, lora_tx_dbm=17, sdr_ppm=0,
@@ -285,6 +290,9 @@ def node_entries(items):
         if isinstance(item.get("led"), str) and _LED.fullmatch(item["led"]):
             entry["led"] = item["led"]
         wireless = item.get("wireless") is True
+        if not wireless and item.get("board") == "scout-c5":
+            # Remember the saved hardware label, never a live connection or capabilities.
+            entry["board"] = "scout-c5"
         if len(nodes) >= MAX_TOTAL or sum(1 for other in nodes if other.get("wireless", False) == wireless) >= \
                 (MAX_WIRELESS if wireless else MAX_NODES):
             continue
@@ -322,7 +330,8 @@ def _backup(path):
 
 def load(path=PATH):
     """The settings. For a damaged file, those of the backup or the defaults, and "config_restored" says which."""
-    cfg = dict(DEFAULTS, country_set=False, adsb_set=False, drive_alert_sounds=default_sounds(), jcmk_core="")
+    cfg = dict(DEFAULTS, country_set=False, adsb_set=False, drive_alert_sounds=default_sounds(), jcmk_core="",
+               radio_assignments={})
     cfg.update(default_lists())
     path = Path(path)
     data = _read(path)
@@ -331,6 +340,8 @@ def load(path=PATH):
         cfg["config_restored"] = "backup" if data else "defaults"
     if not data:
         return cfg
+    from quartermaster.system.radio_choices import entries
+    cfg["radio_assignments"] = entries(data.get("radio_assignments"))
     for key, _, choices, _ in SETTINGS:
         if choices and key in data and any(data[key] == v and type(data[key]) is type(v) for v, _ in choices):
             cfg[key] = data[key]
@@ -443,7 +454,7 @@ def save(cfg, path=PATH):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     keys = list(DEFAULTS) + list(LISTS) + ["drive_alert_sounds", "cluster_key", "country_set", "adsb_set",
-                                           "wardrift_reporter", "wardrift_sequence", "jcmk_core"]
+                                           "wardrift_reporter", "wardrift_sequence", "jcmk_core", "radio_assignments"]
     old = _read(path)
     if old:
         _write(_backup(path), json.dumps(old, indent=1) + "\n")

@@ -56,6 +56,11 @@ Open **Settings > Alert me about**:
 
 On CardputerZero, changing tones quickly lets the current preview play until you settle on a selection. It then fades into the new choice. Rapid repeat presses are ignored while the same preview starts. Press **P** again after it starts to replay it. Ordinary queued sounds can share one player. Battery and recording failure alarms can still interrupt them.
 
+A new CardputerZero player starts with 100 ms of silence to protect the opening of the tone while the audio output
+starts. That guard is paid once for a continuous burst, with no extra silence inserted between its queued tones.
+The app prepares the selected wardrive sounds at startup and refreshes them after idle sound-setting changes.
+Starting immediately after a cold launch can still outrun that background preparation.
+
 Fresh settings use **Crow caw** for Flock cameras, **Siren** for Axon body cams, **Ping** for Meta glasses, **Oo la la** for adult devices and **Blip** for the other kinds. An upgrade keeps every saved tone, including Chirp. The one exception: if adult devices still have **Wolf whistle**, their old tone, 1.4.19 gives them **Oo la la**. To change just the Flock tone, highlight **Flock cameras** in **Alert me about** and select **Crow caw**.
 
 There are 22 tones to choose from, and **Silent**:
@@ -99,7 +104,7 @@ In **Alert me about**, your sounds come after the built-in tones, just before **
 
 - **Settings > Alert tones** turns off Drive Alerts audio. Alerts still show on screen.
 - **Settings > Tone volume** applies to previews, Drive Alerts and Recon. Choose Loud, Kinda loud, Medium (the default), Quiet or Silent. Silent keeps the on-screen alerts. The system speaker volume and mute still apply.
-- On CardputerZero, start with the launcher speaker at **60%**. Quartermaster uses this as a reference for ordinary tones. Reducing the launcher volume makes them quieter. Raising it above 60% can trigger automatic attenuation. The fallback player follows the system volume directly and can sound quieter. Battery, storage and GPS warnings keep their own levels.
+- On CardputerZero, the launcher speaker volume and the selected Tone volume work together. **Loud** uses the highest ordinary alert level; raise the launcher volume when more output is needed. Ordinary tones no longer stop getting louder above a 60% launcher setting. The fallback player uses the same tone levels. System mute stays muted. Battery, storage and GPS warnings keep their own levels.
 - If no speaker is found, a note says "No speaker found: alerts show on screen only".
 
 ### The banner
@@ -124,8 +129,9 @@ After **N**, the device's address is kept in **Settings > No alerts for** (up to
 
 - A device alerts once while it is around. Flock and other fixed cameras alert once per drive. Moving devices, such as body cameras, may alert again after they have been gone for 15 minutes (**Settings > Alert again (moving devices)**).
 - Weak hints are saved but do not alert (**Settings > Alert from**). Weak signals below **Settings > Only when signal is above** are saved but do not alert.
-- Every new device sounds its tone at once, from the start of the wardrive, however many there are: three body cameras give three sirens. Only the same device waits, as above. The tones of the kinds you picked are made ready when the wardrive starts.
-- One tone plays at a time. A device heard while a tone plays sounds right after it, the most important kind first. Up to 3 tones of one kind wait their turn.
+- A new device requests its tone as soon as the detector recognizes it. The tones of the kinds you picked are prepared when the wardrive starts. Playback runs separately from detection and logging.
+- Bluetooth identifying data can arrive after the first signal reading. New names, manufacturer data and service data are processed even when that signal reading stays unchanged. Repeated identical cached observations retain the normal repeat-device rules; a repeated broadcast does not by itself request another tone.
+- One complete tone plays at a time. Several detections together wait for the current tone to finish; the speaker cannot play every distinct full tone at the same instant. Waiting ordinary categories take turns, with priority breaking ties. Up to 3 tones of one kind wait their turn. Further requests do not add more playback while that queue is full. A waiting batch expires 30 seconds after its first request instead of playing a stale alarm. Alerts remain in the list and log even when no extra tone is queued. **Settings > Diagnostics** shows tones waiting, started, refused because the queue was full, and expired. Battery and storage warnings can interrupt an ordinary tone.
 - A flood of new devices of one kind mutes that kind for 5 minutes. Flock cameras, body cameras, Meta glasses and My alerts are never muted.
 
 ### My alerts
@@ -159,7 +165,7 @@ Each match is graded as a **Weak indicator**, **Medium evidence** or **Strong si
 
 For **Axon body cams** and **Flock cameras**, read the evidence in the details screen. A vendor match can come from a related device, such as a Flock battery. A name alone is a weak hint. The alert does not establish the camera model, whether it is recording, or who is nearby.
 
-On other screens, a Recon alert shows as a card at the bottom (or top), like Drive Alerts. **Del** hides it. A device that stays nearby alerts once, and again only after it has been gone for 15 minutes, or when it starts to follow you. Recon uses the tone and the mute each kind has in **Alert me about**. A kind with no tone there uses the Recon beep. **Settings > Alert sound** turns Recon audio on or off. Recon makes its tones ready when it starts, so the first alert sounds at once.
+On other screens, a Recon alert shows as a card at the bottom (or top), like Drive Alerts. **Del** hides it. A device that stays nearby alerts once, and again only after it has been gone for 15 minutes, or when it starts to follow you. Recon uses the tone and the mute each kind has in **Alert me about**. A kind with no tone there uses the Recon beep. **Settings > Alert sound** turns Recon audio on or off. Recon prepares its tones when it starts to reduce the first alert's playback delay.
 
 Recon hears Wi-Fi and Bluetooth only (plus nodes and Deep scan), so its watch list leaves out deauth floods, evil twins, LoRaWAN networks and My alerts.
 

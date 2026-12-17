@@ -48,11 +48,11 @@ SCOUT_BOOT_HELP = ("Keep Scout off the top connector.", "Unplug USB for 5 s, the
                    "Use the Scout's native USB socket.")
 
 
-@functools.lru_cache(maxsize=2)
+@functools.lru_cache(maxsize=3)
 def bundled_firmware(profile="standard"):
     """The version of the node firmware that came with Quartermaster."""
     try:
-        with open(flasher.SCOUT_MANIFEST if profile == "scout" else flasher.MANIFEST, encoding="utf-8") as f:
+        with open(flasher.manifest_for(profile), encoding="utf-8") as f:
             return str(json.load(f)["version"])
     except (OSError, ValueError, KeyError, TypeError):
         return ""
@@ -119,14 +119,18 @@ def scout_firmware_newer(found, current):
     This is local to the Scout profile; store releases and standard node firmware keep their existing rules.
     Unknown versions cannot establish that an update is newer.
     """
+    # GPIO and USB builds are distinct firmware families, not successive revisions.
+    gpio = any(isinstance(value, str) and "-scout-gpio" in value for value in (found, current))
+
     def key(value):
         if not isinstance(value, str):
             return None
-        preview = re.fullmatch(r"([vV]?\d+\.\d+\.\d+)-scout\.(\d+)", value.strip())
+        suffix = r"-scout-gpio-exp\.(\d+)" if gpio else r"-scout\.(\d+)"
+        preview = re.fullmatch(r"([vV]?\d+\.\d+\.\d+)" + suffix, value.strip())
         if preview:
             epoch, upstream, _ = updates_check.version_key(preview.group(1))
             return epoch, upstream, 0, (int(preview.group(2)),)
-        release = updates_check.version_key(value)
+        release = None if gpio else updates_check.version_key(value)
         if release is not None:
             epoch, upstream, revision = release
             return epoch, upstream, 1, revision
@@ -136,8 +140,17 @@ def scout_firmware_newer(found, current):
     return found_key is not None and current_key is not None and found_key > current_key
 
 
+def node_profile(node):
+    """Use a Scout's existing firmware family for updates, including older GPIO previews."""
+    if node.get("board") != "scout-c5":
+        return "standard"
+    if "-scout-gpio" in (node.get("firmware") or "") or "gpio-flow2" in node.get("capabilities", ()):
+        return "scout-gpio"
+    return "scout"
+
+
 def node_firmware(node):
-    return bundled_firmware("scout" if node.get("board") == "scout-c5" else "standard")
+    return bundled_firmware(node_profile(node))
 
 
 def node_word(node):
@@ -186,6 +199,9 @@ def hub_note(app):
     hub = app.nodes.hub()
     if hub is None:
         return None
+    from quartermaster.ui.scout_gpio import recovery_required
+    if recovery_required(app, hub):
+        return "Scout hub link interrupted. Recovery required.", AMBER
     if not hub["connected"]:
         return "The hub is unplugged. Wireless nodes wait for it.", AMBER
     if hub["error"]:
@@ -221,8 +237,15 @@ class Nodes(Screen, ListMixin):
         self.clamp(len(self.rows(app)), self.VISIBLE)
 
     def choose_scout(self, app):
-        self.index = next((i for i, (kind, _) in enumerate(self.rows(app)) if kind == "scout-gpio"), self.index)
-        self.clamp(len(self.rows(app)), self.VISIBLE)
+        from quartermaster.ui.scout_gpio import scout_nodes
+        rows = self.rows(app)
+        ids = {node["id"] for node in scout_nodes(app, [node for _, node in rows if node])}
+        expected = getattr(getattr(app, "_scout_profile", None), "expected_factory_id", None)
+        wanted = expected if expected in ids else None
+        self.index = next((i for i, (kind, node) in enumerate(rows)
+                           if kind == "scout-gpio" or node and node["id"] in ids and
+                           (wanted is None or node["id"] == wanted)), self.index)
+        self.clamp(len(rows), self.VISIBLE)
 
     @staticmethod
     def scout_hint(app):
@@ -253,7 +276,7 @@ class Nodes(Screen, ListMixin):
                 from quartermaster.ui.scout_gpio import last_check_word
                 word, color = last_check_word(app)
                 c.text((11, y + 2), "Scout Cap", font("ui", 10), TEXT, width=130)
-                c.text((150, y + 3), "Factory GPIO", font("mono", 8), MUTED, width=80)
+                c.text((150, y + 3), "Top connector", font("mono", 8), MUTED, width=80)
                 c.text_right(W - 14, y + 2, word, font("ui", 9), color)
                 continue
             if kind == "new":
@@ -268,17 +291,38 @@ class Nodes(Screen, ListMixin):
                 c.text((W - 18, y), "›", font("bold", 11), FAINT)
                 continue
             word, color = node_word(node)
+            reconnect = False
+            if getattr(app, "cardputer", False) is True:
+                from quartermaster.ui.scout_gpio import reconnect_available, recovery_required
+                reconnect = reconnect_available(app, node)
+                if recovery_required(app, node):
+                    word, color = "Interrupted", AMBER
+                elif reconnect:
+                    word, color = "Disconnected", FAINT
             kind_text = "wireless" if node["wireless"] and not node["port"] else "hub" if node["hub"] else \
                 board_name(node) if node["board"] else ""
+            if reconnect:
+                kind_text = "Top connector"
             c.text((11, y + 2), node["name"], font("ui", 10), TEXT, width=130)
-            c.text((150, y + 3), kind_text, font("mono", 8), MUTED, width=95)
+            c.text((150, y + 3), kind_text, font("mono", 8), MUTED, width=80 if reconnect else 95)
             c.text_right(W - 14, y + 2, word, font("ui", 9), color)
         self.scrollbar(c, len(rows), self.VISIBLE, y1=TOP + self.VISIBLE * 17 - 2)
         if rows[self.index][0] == "scout-gpio":
-            note, color = "Factory status only. Open for the last check and GPS.", MUTED
+            from quartermaster.ui.scout_gpio import band_label, recovery_required, scan_word
+            word, color = scan_word(app)
+            note = "%s selected · Scan %s · Open for GPS and link" % (band_label(app), word.lower())
+            if recovery_required(app):
+                note, color = "Connection interrupted. Recovery required.", AMBER
         else:
             note, color = (app.nodes.error, AMBER) if app.nodes.error else hub_note(app) or \
                 ("Up to %d nodes. Each one scans its share of the channels." % config.MAX_TOTAL, FAINT)
+            selected = rows[self.index][1]
+            if selected and getattr(app, "cardputer", False) is True:
+                from quartermaster.ui.scout_gpio import reconnect_available, recovery_required
+                if recovery_required(app, selected):
+                    note, color = "Connection interrupted. Recovery required.", AMBER
+                elif reconnect_available(app, selected):
+                    note, color = "Disconnected. Open for Connect C5 and saved settings.", MUTED
         c.text((10, CONTENT_BOTTOM - 13), note, font("ui", 8), color, width=W - 20)
 
     def handle(self, key, app):
@@ -297,17 +341,14 @@ class Nodes(Screen, ListMixin):
             kind, node = rows[self.index]
             if kind == "scout-gpio":
                 if not key.repeat:
-                    from quartermaster.ui.scout_gpio import ScoutGPIO
-                    app.push(ScoutGPIO())
+                    from quartermaster.ui.scout_gpio import open_gpio
+                    open_gpio(app)
                 return True
             if kind == "known":
                 app.push(NodeDetail(node["id"]))
                 return True
             if kind == "pair":
-                if app.nodes.pair():
-                    app.push(Pairing())
-                else:
-                    app.toast("The hub is not ready yet", AMBER)
+                Pairing.open(app)
                 return True
             if node.get("error") in (IDENTITY_REVIEW, IDENTITY_SAVE_FAILED, IDENTITY_SAVING):
                 app.review_node_identity(node["id"])
@@ -373,13 +414,17 @@ class NodeDetail(Screen, ListMixin):
             "ble": "Bluetooth halves the node's time for Wi-Fi.",
             "light": "Which light the board has. Identify needs it.",
             "identify": "Blinks its light for 5 seconds, to tell it from the others.",
-            "hub": "Stays plugged in and talks to the wireless nodes. It does not scan.",
+            "hub": "Scanner scans devices. Hub links nodes and does not scan.",
+            "pair": "Add a wireless node through this hub.",
+            "transport": "Queue pressure and record timing on the top-connector link.",
+            "connect": "Choose Connect C5 on its page. Settings stay saved.",
+            "scout-check": "Check factory firmware. This does not start scanning.",
             "update": "Writes the firmware that came with Quartermaster. Settings stay.",
             "remove": "Quartermaster stops using it. Add it back from My nodes.",
             "forget": "The hub forgets it. Hold BOOT on it for 2 seconds to add it again."}
     STRANDED = "Hold BOOT on it for 2 seconds, then add it from My nodes."
     AGAIN = "It shows up again while pairing is open."
-    SHORT = {"hub": "Wireless hub", "update": "Update"}
+    SHORT = {"hub": "Role", "pair": "Add wireless node", "update": "Update"}
 
     def __init__(self, node_id):
         self.node_id = node_id
@@ -390,19 +435,29 @@ class NodeDetail(Screen, ListMixin):
         return node if node["configured"] else None
 
     @staticmethod
-    def actions(node):
+    def actions(node, app=None):
         if node.get("error") == SCOUT_PLATFORM:
             return [("forget" if node["wireless"] else "remove", "Remove", "")]
         air = node["wireless"] and not node["port"]
         actions = [("name", "Name", node["name"])]
+        if app is not None and getattr(app, "cardputer", False) is True:
+            from quartermaster.ui.scout_gpio import reconnect_available, recovery_required, saved_gpio_available
+            if saved_gpio_available(app, node):
+                actions.insert(0, ("connect", "Connection status", "Recovery") if recovery_required(app, node) else
+                                  ("connect", "Connect C5", "Top connector") if reconnect_available(app, node)
+                                  else ("scout-check", "Top connector", "Check"))
+        if not node["wireless"] and (node["hub"] or "espnow" in node["capabilities"]):
+            actions.append(("hub", "Role", "Hub" if node["hub"] else "Scanner"))
+        if node["hub"] and node["hub_ready"]:
+            actions.append(("pair", "Add a wireless node", ""))
+        if node.get("transport", "").startswith("scout-gpio-"):
+            actions.append(("transport", "GPIO link", "Status"))
         if not node["hub"] and not foreign(node):
             actions.append(("ble", "Bluetooth", "On" if node["ble"] else "Off"))
             actions.append(("band", "Wi-Fi bands", BAND_NAMES.get(node.get("wifi_band"), "All supported")))
         if not foreign(node) and node.get("board") != "scout-c5":
             actions.append(("light", "Light", light_name(node)))
             actions.append(("identify", "Identify", "Blink its light"))
-        if not node["wireless"] and (node["hub"] or "espnow" in node["capabilities"]):
-            actions.append(("hub", "Hub for wireless nodes", "On" if node["hub"] else "Off"))
         if old_firmware(node) and not air:
             actions.append(("update", "Update firmware", "%s to %s" % (node["firmware"], node_firmware(node))))
         return actions + [("forget" if node["wireless"] else "remove", "Remove", "")]
@@ -414,14 +469,22 @@ class NodeDetail(Screen, ListMixin):
         node = self.node(app)
         if node is None:
             return
-        actions = self.actions(node)
+        actions = self.actions(node, app)
         self.clamp(len(actions), self.VISIBLE)
         word, color = node_word(node)
+        from quartermaster.ui.scout_gpio import recovery_required
+        interrupted = recovery_required(app, node)
+        if interrupted:
+            word, color = "Interrupted", AMBER
+        elif any(key == "connect" for key, _, _ in actions):
+            word, color = "Disconnected", FAINT
         y0 = TOP - 2
         c.rect((4, y0, W - 4, y0 + 38), fill=SURFACE, radius=5)
         c.text((10, y0 + 2), node["name"], font("bold", 11), TEXT, width=200)
         c.text_right(W - 10, y0 + 3, word, font("ui", 9), color)
         facts, left, tint, right = self.summary(node)
+        if interrupted:
+            left, tint = "Recovery required", AMBER
         c.text((10, y0 + 16), facts, font("mono", 8), MUTED, width=W - 20)
         c.text_right(W - 10, y0 + 27, right, font("mono", 8), MUTED)
         room = W - 26 - (int(c.text_width(right, font("mono", 8))) if right else 0)
@@ -437,6 +500,8 @@ class NodeDetail(Screen, ListMixin):
         self.scrollbar(c, len(actions), self.VISIBLE, y0=y0 + 42, y1=y0 + 41 + self.VISIBLE * 15)
         stranded = node["error"] == NOT_ON_HUB and actions[self.index][0] == "forget"
         words = self.HELP[actions[self.index][0]]
+        if interrupted and actions[self.index][0] == "connect":
+            words = "Recovery is required before reconnecting."
         if foreign(node) and actions[self.index][0] == "forget":
             words = "The hub forgets it. " + self.AGAIN
         lost = self.AGAIN + " Add it from My nodes." if foreign(node) else self.STRANDED
@@ -481,7 +546,7 @@ class NodeDetail(Screen, ListMixin):
         node = self.node(app)
         if node is None:
             return "K2 back"
-        actions = self.actions(node)
+        actions = self.actions(node, app)
         self.clamp(len(actions), len(actions))
         word, color = node_word(node)
         y = ui.top + 2
@@ -509,7 +574,7 @@ class NodeDetail(Screen, ListMixin):
         node = self.node(app)
         if node is None:
             return super().handle(key, app)
-        actions = self.actions(node)
+        actions = self.actions(node, app)
         self.clamp(len(actions), self.VISIBLE)
         if self.move(key, len(actions), self.VISIBLE):
             return True
@@ -518,7 +583,11 @@ class NodeDetail(Screen, ListMixin):
         if key.repeat:
             return True
         action, node_id = actions[self.index][0], self.node_id
-        if action == "ble":
+        if action in ("connect", "scout-check"):
+            if key == "ENTER":
+                from quartermaster.ui.scout_gpio import open_gpio
+                open_gpio(app)
+        elif action == "ble":
             app.nodes.set_ble(node_id, not node["ble"])
         elif action == "band":
             if key != "ENTER":
@@ -530,15 +599,18 @@ class NodeDetail(Screen, ListMixin):
                     app.toast(str(exc), AMBER)
             app.push(Picker("Node Wi-Fi bands", band_choices(node), node.get("wifi_band", "auto"), chosen))
         elif action == "hub":
-            stranded = 0 if node["hub"] else app.nodes.stranded(node_id)
-            waiting = app.nodes.wireless() if node["hub"] else 0
-            if stranded:
-                app.confirm("Move the hub here?", "Your %s must be added again. Hold BOOT on each one for 2 seconds."
-                            % plural(stranded, "wireless node"), "Move", lambda: self.make_hub(app, node_id))
-            elif waiting:
-                app.confirm("Stop the hub?", self.stops(waiting), "Stop", lambda: self.make_hub(app, node_id, False))
-            else:
-                self.make_hub(app, node_id, not node["hub"])
+            if key == "ENTER":
+                app.push(Picker("Node role", [("scanner", "Scanner", "Wi-Fi / Bluetooth scans"),
+                                             ("hub", "Hub", "Relays nodes; no local scan")],
+                                "hub" if node["hub"] else "scanner",
+                                lambda value: self.choose_role(app, node_id, value)))
+        elif action == "pair":
+            if key == "ENTER":
+                Pairing.open(app, node_id)
+        elif action == "transport":
+            if key == "ENTER":
+                from quartermaster.ui.scout_link import ScoutLinkStatus
+                app.push(ScoutLinkStatus(node_id))
         elif key != "ENTER":
             return True
         elif action == "name":
@@ -595,13 +667,57 @@ class NodeDetail(Screen, ListMixin):
             chosen()
 
     @staticmethod
-    def make_hub(app, node_id, on=True):
+    def role_context(app, node_id):
+        """The hub and membership affected by a role-change confirmation."""
+        entries = app.nodes.entries()
+        hub = app.nodes.hub()
+        return (hub["id"] if hub is not None else None,
+                tuple(sorted(entry["id"] for entry in entries if entry.get("wireless"))),
+                next((bool(entry.get("last_hub")) for entry in entries if entry["id"] == node_id), False))
+
+    @staticmethod
+    def choose_role(app, node_id, value):
+        """Use the current role when a picker closes; it may have changed while open."""
+        if value not in ("scanner", "hub"):
+            return
+        on = value == "hub"
+        with app.nodes.lock:
+            node = app.nodes.node(node_id)
+            if not node["configured"] or not any(action[0] == "hub" for action in NodeDetail.actions(node)):
+                app.toast("This node's role is unavailable", AMBER)
+                return
+            if bool(node["hub"]) == on:
+                return
+            context = NodeDetail.role_context(app, node_id)
+            stranded = app.nodes.stranded(node_id) if on else 0
+            waiting = app.nodes.wireless() if not on else 0
+        apply = lambda: NodeDetail.make_hub(app, node_id, on, expected=context)
+        if stranded:
+            app.confirm("Move the hub here?", "Your %s must be added again. Hold BOOT on each one for 2 seconds."
+                        % plural(stranded, "wireless node"), "Move", apply)
+        elif waiting:
+            app.confirm("Stop the hub?", NodeDetail.stops(waiting), "Stop", apply)
+        else:
+            apply()
+
+    @staticmethod
+    def make_hub(app, node_id, on=True, *, expected=None):
         try:
-            app.nodes.set_hub(node_id, on)
+            with app.nodes.lock:
+                node = app.nodes.node(node_id)
+                if not node["configured"] or not any(action[0] == "hub" for action in NodeDetail.actions(node)):
+                    app.toast("This node's role is unavailable", AMBER)
+                    return
+                if bool(node["hub"]) == bool(on):
+                    return
+                if expected is not None and NodeDetail.role_context(app, node_id) != expected:
+                    app.toast("Wireless setup changed. Choose the role again.", AMBER)
+                    return
+                app.nodes.set_hub(node_id, on)
         except ValueError as exc:
             app.toast(str(exc), AMBER)
             return
-        app.toast("It is the hub now. It does not scan." if on else "It scans again")
+        app.toast("Hub role selected" if on else "Scanner role selected")
 
 
 class Pairing(Screen, ListMixin):
@@ -611,19 +727,43 @@ class Pairing(Screen, ListMixin):
     short_title = "ADD WIRELESS"
     VISIBLE = 4
 
-    def __init__(self):
+    def __init__(self, hub_id=None):
         self.index = self.top = 0
         self.pending, self.added = set(), []
+        self.hub_id, self.bound = hub_id, hub_id is not None
+        self.hub_changed = False
+
+    @classmethod
+    def open(cls, app, hub_id=None):
+        with app.nodes.lock:
+            hub = app.nodes.hub()
+            if hub is None or (hub_id is not None and hub["id"] != hub_id) or not hub["ready"] or \
+                    not app.nodes.pair():
+                app.toast("The hub is not ready yet", AMBER)
+                return
+            selected = hub["id"]
+        app.push(cls(selected))
+
+    def hub(self, app):
+        hub = app.nodes.hub()
+        if not self.bound:
+            self.hub_id, self.bound = hub["id"] if hub is not None else None, True
+        self.hub_changed = hub is None or hub["id"] != self.hub_id
+        return None if self.hub_changed else hub
 
     def follow(self, app):
         """A node being added shows as added once it is in the settings."""
         names = app.nodes.names()
+        if self.hub(app) is None:
+            return names
         for node_id in sorted(self.pending & set(names)):
             self.pending.discard(node_id)
             self.added.append(node_id)
         return names
 
     def rows(self, app, names=None):
+        if self.hub(app) is None:
+            return []
         names = app.nodes.names() if names is None else names
         return [("join", join) for join in app.nodes.joining() if join["id"] not in self.added] + \
             [("added", {"id": node_id, "name": names[node_id]}) for node_id in self.added if node_id in names]
@@ -632,18 +772,20 @@ class Pairing(Screen, ListMixin):
         rows = self.rows(app)
         if rows and rows[min(self.index, len(rows) - 1)][0] == "join":
             return [("OK", "Add"), ("F/X", "Move"), ("Esc", "Done")]
-        hub = app.nodes.hub()
+        hub = self.hub(app)
         if hub is not None and hub["ready"] and not hub["pairing"]:
             return [("OK", "Pair again"), ("Esc", "Done")]
         return [("Esc", "Done")]
 
     def render(self, c, app):
         names = self.follow(app)
-        hub = app.nodes.hub()
+        hub = self.hub(app)
         left = hub["pairing"] if hub is not None and hub["ready"] else 0
         y0 = TOP - 2
         c.rect((4, y0, W - 4, y0 + 40), fill=SURFACE, radius=5)
-        if hub is None or not hub["connected"]:
+        if self.hub_changed:
+            first, second, color = "Hub selection changed.", "Go back and open pairing again.", AMBER
+        elif hub is None or not hub["connected"]:
             first, second, color = "The hub is unplugged.", "Plug it in to add wireless nodes.", AMBER
         elif not hub["ready"]:
             first, second, color = "Waiting for the hub to answer.", hub["error"] or "This takes a few seconds.", AMBER
@@ -685,34 +827,42 @@ class Pairing(Screen, ListMixin):
             return super().handle(key, app)
         if key.repeat:
             return True
-        hub = app.nodes.hub()
-        if rows and rows[self.index][0] == "join":
-            join = rows[self.index][1]
-            if join["adding"]:
+        with app.nodes.lock:
+            hub = self.hub(app)
+            if hub is None:
+                app.toast("Hub selection changed. Open pairing again.", AMBER)
                 return True
-            name = saved_name(join)
-            try:
-                sent = app.nodes.admit(join["id"], name)
-            except ValueError as exc:
-                app.toast(str(exc), AMBER)
-                return True
-            if sent:
-                self.pending.add(join["id"])
-            else:
-                app.toast("The hub is not ready yet", AMBER)
-        elif hub is not None and hub["ready"] and not hub["pairing"]:
-            app.nodes.pair(PAIR_SECONDS)
+            if rows and rows[self.index][0] == "join":
+                join = rows[self.index][1]
+                if join["adding"]:
+                    return True
+                name = saved_name(join)
+                try:
+                    sent = app.nodes.admit(join["id"], name)
+                except ValueError as exc:
+                    app.toast(str(exc), AMBER)
+                    return True
+                if sent:
+                    self.pending.add(join["id"])
+                else:
+                    app.toast("The hub is not ready yet", AMBER)
+            elif hub["ready"] and not hub["pairing"]:
+                app.nodes.pair(PAIR_SECONDS)
         return True
 
     def closed(self, app):
-        app.nodes.pair(0)
+        with app.nodes.lock:
+            if self.hub(app) is not None:
+                app.nodes.pair(0)
 
     def square(self, ui, c, app):
         """On a square HAT: what to do now with the time left, then the nodes that asked and the ones added."""
         names = self.follow(app)
-        hub = app.nodes.hub()
+        hub = self.hub(app)
         left = hub["pairing"] if hub is not None and hub["ready"] else 0
-        if hub is None or not hub["connected"]:
+        if self.hub_changed:
+            first, color = "Hub selection changed. Go back and open pairing again.", AMBER
+        elif hub is None or not hub["connected"]:
             first, color = "The hub is unplugged. Plug it in to add wireless nodes.", AMBER
         elif not hub["ready"]:
             first, color = "Waiting for the hub to answer.", AMBER
@@ -764,7 +914,7 @@ def flash_targets(app):
                         "title": node["name"] if node["configured"] else default_name(node),
                         "detail": "%s to %s" % (node["firmware"], node_firmware(node)) if old_firmware(node)
                         else "Up to date", "mode": "update", "configured": node["configured"],
-                        "profile": "scout" if node.get("board") == "scout-c5" else "standard",
+                        "profile": node_profile(node),
                         "expected_chip": "esp32" + chip_of(node.get("board"))})
     gps = app.cfg.get("gps_source", "auto")
     gps = os.path.realpath(gps) if gps.startswith("/") else None
@@ -880,7 +1030,9 @@ class Flashing(Screen):
         real = os.path.realpath(job.path) if job.path else ""
 
         def expected_profile(node):
-            return job.target.get("profile") != "scout" or node.get("board") == "scout-c5"
+            profile = job.target.get("profile")
+            return profile not in flasher.SCOUT_PROFILES or node.get("board") == "scout-c5" and \
+                node_profile(node) == profile
 
         def flashed(node):
             return expected_profile(node) and (node["id"] == job.target["node"] or
@@ -907,10 +1059,10 @@ class Flashing(Screen):
         return ("late" if time.monotonic() - self.done_at > self.COMEBACK else "wait"), None
 
     def boot_steps(self):
-        return SCOUT_BOOT_HELP if self.job.target.get("profile") == "scout" else BOOT_HELP
+        return SCOUT_BOOT_HELP if self.job.target.get("profile") in flasher.SCOUT_PROFILES else BOOT_HELP
 
     def error_text(self):
-        if self.job.target.get("profile") == "scout" and self.job.error == flasher.NO_ANSWER:
+        if self.job.target.get("profile") in flasher.SCOUT_PROFILES and self.job.error == flasher.NO_ANSWER:
             return "Scout did not answer over native USB."
         return self.job.error
 
@@ -949,7 +1101,7 @@ class Flashing(Screen):
                 return [("Done. It is back as a node: %s." % default_name(node), GREEN),
                         ("Press OK to add it to My nodes.", TEXT)]
             if kind == "late" or (kind == "wait" and job.restart_needed):
-                restart = "Unplug Scout USB for 5 s, then reconnect." if job.target.get("profile") == "scout" else \
+                restart = "Unplug Scout USB for 5 s, then reconnect." if job.target.get("profile") in flasher.SCOUT_PROFILES else \
                     "Press RESET with BOOT released, or reconnect the board."
                 return [("Firmware verified. Node has not started.", AMBER),
                         (restart, MUTED)]

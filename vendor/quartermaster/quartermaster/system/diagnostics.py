@@ -11,9 +11,10 @@ FILE = "quartermaster-diagnostics.json"
 SETTINGS = frozenset(("deep_scan", "deep_scan_all", "deep_scan_plan", "direct_scan", "radio_tuning",
                       "wifi_adapters", "wifi_bands", "ble_adapter", "ble", "log_rows", "gps_max_hdop",
                       "power_guard", "usb_warn_ma"))
+AUDIO_COUNTS = ("pending", "coalesced", "expired", "played", "failures")
 
 
-def collect(cfg, adapters, drive=None, clock=None):
+def collect(cfg, adapters, drive=None, clock=None, player=None):
     """Use already cached hardware information; no shell commands or radio probes."""
     settings = {}
     for key, _, choices, _ in config.SETTINGS:
@@ -24,6 +25,11 @@ def collect(cfg, adapters, drive=None, clock=None):
              "radios": [performance.radio_info(a) for a in list(adapters)[:performance.MAX_RADIOS]],
              "peak_process_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2),
              "error_counts": faults.counts()}
+    audio_status = getattr(player, "audio_status", None)
+    if callable(audio_status):
+        audio = audio_status()
+        found["audio"] = {key: audio[key] for key in AUDIO_COUNTS
+                          if type(audio.get(key)) is int and audio[key] >= 0}
     if drive is not None:
         found["drive"] = getattr(drive, "performance_status", drive.performance.snapshot)()
         found["recording"] = drive.state == "running"

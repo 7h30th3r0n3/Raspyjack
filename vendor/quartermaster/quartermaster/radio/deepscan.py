@@ -83,6 +83,8 @@ def assign(adapters, nodes=(), helper=None, choice="auto"):
         state = live.get(name, {})
         if not a.get("external"):
             reasons[name] = REASONS["builtin"]
+        elif a.get("scan_choice"):
+            reasons[name] = "Assigned bands use normal scans"
         elif not a.get("monitor") or a.get("driver") not in DRIVERS or state.get("monitor") is False:
             reasons[name] = REASONS["no_monitor"]
         elif state.get("connected") or state.get("default_route"):
@@ -140,7 +142,7 @@ def keeps_six(adapters, roles):
 
 
 def _can_listen(adapter, state, any_driver=False):
-    return bool(adapter.get("external") and adapter.get("monitor") and
+    return bool(not adapter.get("scan_choice") and adapter.get("external") and adapter.get("monitor") and
                 (any_driver or adapter.get("driver") in DRIVERS) and
                 state.get("monitor") is not False)
 
@@ -176,6 +178,8 @@ def assign_all(adapters, helper=None, cap=LISTEN_CAP, held=(), listening=(), sta
         name, state = a["interface"], live.get(a["interface"], {})
         if not a.get("external"):
             reasons[name] = REASONS["builtin"]
+        elif a.get("scan_choice"):
+            reasons[name] = "Assigned bands use normal scans"
         elif not _can_listen(a, state, any_driver=usb):
             reasons[name] = REASONS["no_monitor"]
         elif state.get("connected") or state.get("default_route"):
@@ -945,9 +949,10 @@ class DeepScan:
 
     def scanners(self, adapters):
         """The adapters as the Wi-Fi fleet should get them: with the helper for direct scans when that is on."""
-        if self.client is None or not self.cfg.get("direct_scan"):
+        if self.client is None:
             return adapters
-        return [dict(a, helper=self.client) if a.get("external") else a for a in adapters]
+        return [dict(a, helper=self.client) if a.get("external") and
+                (self.cfg.get("direct_scan") or a.get("scan_freqs") is not None) else a for a in adapters]
 
     def follow(self, adapters, present=None, nodes=None, held=()):
         """Adapters plugged in or pulled out during the drive: the monitors stay out of the managed scans, a new

@@ -5,7 +5,7 @@ import re
 
 from quartermaster.aircraft import adsb, hackrf
 from quartermaster.lora import mesh, sx1262
-from quartermaster.system import hardware, powerguard
+from quartermaster.system import hardware, powerguard, radio_choices
 from quartermaster.ui.gfx import (AMBER, BAND_COLOR, BG, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, LINE,
                                   MUTED, SURFACE, TEXT, W, font)
 from quartermaster.ui.screens.base import TOP, Screen, plural
@@ -22,8 +22,8 @@ class Hardware(Screen):
 
     def hints(self, app):
         if sky_ready(app)[0]:
-            return [("A", "Aircraft"), ("F/X", "Scroll"), ("Esc", "Back")]
-        return [("F/X", "Scroll"), ("Esc", "Back")]
+            return [("OK", "Choose"), ("A", "Aircraft"), ("F/X", "Scroll"), ("Esc", "Back")]
+        return [("OK", "Choose"), ("F/X", "Scroll"), ("Esc", "Back")]
 
     def cards(self, app):
         scanning, status = {}, app.drive.status() if app.wardriving else None
@@ -55,7 +55,7 @@ class Hardware(Screen):
                 continue
             card = {"tag": "USB" if adapter["external"] else "INT", "color": GOLD if adapter["external"] else MUTED,
                     "title": "%s  %s" % (adapter["interface"], adapter["label"]), "bands": adapter["bands"],
-                    "right": adapter["band_label"]}
+                    "right": adapter["band_label"], "radio": adapter}
             if adapter["interface"] in parked:
                 card.update(detail="Paused to save USB power", detail_color=AMBER, right="")
             elif adapter["interface"] in joining:
@@ -68,6 +68,12 @@ class Hardware(Screen):
                 card.update(detail="No usable bands reported", detail_color=AMBER, right="")
             if deep is not None and not card.get("detail"):
                 card.update(self.deep_words(adapter, deep, monitor))
+            assigned = radio_choices.choice(app.cfg, adapter)
+            if assigned != "auto":
+                card["bands"] = live.get("bands", ()) if live else ()
+                if not card.get("detail"):
+                    card.update(detail=radio_choices.label(assigned) + (" · normal scans" if assigned != "off" else ""),
+                                right="")
             cards.append(card)
         shown = {a["interface"] for a in app.hw.adapters}
         if deep is not None and monitor is not None and monitor.get("interface") not in shown:
@@ -79,6 +85,10 @@ class Hardware(Screen):
         if card is not None:
             cards.append(card)
         cards.extend(self.power_cards(app, guard))
+        from quartermaster.ui.scout_gpio import hardware_card
+        scout = hardware_card(app)
+        if scout is not None:
+            cards.append(scout)
         known = app.nodes.known()
         blocks = getattr(app.hw, "gh0st_bt_blocks", None)
         if not app.hw.adapters and not any(node["connected"] for node in known):
@@ -106,9 +116,12 @@ class Hardware(Screen):
         cards.append({"tag": "GPS", "color": GREEN if fix.get("valid") else AMBER, "title": title, "detail": detail,
                       "right": "HDOP %.1f" % fix["hdop"] if fix.get("valid") and isinstance(
                           fix.get("hdop"), (int, float)) else ""})
+        bt_choices = radio_choices.bluetooth_options(app.cfg)
+        bt_eligible = radio_choices.bluetooth_names(app.hw.bluetooth, app.cfg.get("ble_source", "auto"), bt_choices)
         for radio in app.hw.bluetooth or [None]:
             if blocks is not None:
-                cards.append(self.gh0st_bluetooth_card(radio, app.cfg, blocks))
+                cfg = dict(app.cfg, ble_source="auto") if bt_choices else app.cfg
+                cards.append(self.gh0st_bluetooth_card(radio, cfg, blocks))
             elif radio is None:
                 cards.append({"tag": "BT", "color": AMBER, "title": "No Bluetooth adapter found",
                               "detail": "Bluetooth devices cannot be logged."})
@@ -116,6 +129,16 @@ class Hardware(Screen):
                 cards.append({"tag": "BT", "color": CYAN, "title": "%s  %s" % (radio["name"], radio["label"]),
                               "detail": "Bluetooth scanning is enabled" if app.cfg.get("ble", True)
                               else "Bluetooth scan is off in Settings"})
+            if radio is not None:
+                cards[-1]["radio"] = radio
+                assigned = radio_choices.choice(app.cfg, radio)
+                if bt_choices and app.cfg.get("ble", True) and radio["name"] not in (blocks or {}):
+                    if assigned == "off":
+                        cards[-1].update(detail="Disabled for wardrive and Recon", color=MUTED)
+                    elif radio["name"] not in bt_eligible:
+                        cards[-1].update(detail="Not selected in Radio assignments", color=MUTED)
+                    elif assigned == "selected":
+                        cards[-1]["detail"] = "Selected for wardrive and Recon"
         return cards
 
     @staticmethod
@@ -381,10 +404,11 @@ class Hardware(Screen):
 
     def render(self, c, app):
         cards = self.cards(app)
-        self.top = max(0, min(self.top, len(cards) - self.VISIBLE))
+        self.top = max(0, min(self.top, len(cards) - 1))
         for i, card in enumerate(cards[self.top:self.top + self.VISIBLE]):
             y = TOP - 2 + i * 27
-            c.rect((4, y, W - 9, y + 25), fill=SURFACE, outline=card.get("edge"), radius=5)
+            c.rect((4, y, W - 9, y + 25), fill=SURFACE,
+                   outline=GOLD if i == 0 and card.get("radio") else card.get("edge"), radius=5)
             c.tag(8, y + 2, card["tag"], card["color"], 25)
             title = card["title"]
             if c.text_width(title, font("bold", 10)) > W - 52:
@@ -403,12 +427,21 @@ class Hardware(Screen):
             span = CONTENT_BOTTOM - 2 - TOP
             height = max(8, span * self.VISIBLE // len(cards))
             c.rect((W - 4, TOP, W - 3, CONTENT_BOTTOM - 2), fill=LINE)
-            y = TOP + (span - height) * self.top // (len(cards) - self.VISIBLE)
+            y = TOP + (span - height) * self.top // max(1, len(cards) - 1)
             c.rect((W - 5, y, W - 2, y + height), fill=MUTED, radius=1)
 
     def handle(self, key, app):
         if key.name in ("UP", "DOWN"):
-            self.top = max(0, self.top + (1 if key == "DOWN" else -1))
+            self.top = max(0, min(len(self.cards(app)) - 1, self.top + (1 if key == "DOWN" else -1)))
+            return True
+        if key.name in ("ENTER", "SPACE") and not key.repeat:
+            cards = self.cards(app)
+            card = cards[min(self.top, len(cards) - 1)] if cards else {}
+            from quartermaster.ui.screens.radio_assignments import RadioAssignments, choose_radio
+            if card.get("radio"):
+                choose_radio(app, card["radio"])
+            else:
+                app.push(RadioAssignments())
             return True
         if key == "A" and not key.repeat:
             ready, why = sky_ready(app)

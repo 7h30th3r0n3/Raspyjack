@@ -1,33 +1,47 @@
 # Quartermaster source and rebuild instructions
 
-RaspyJack builds Debian package version `1.5.6` for CardputerZero and DIY Raspberry Pi. The bundled upstream files are unmodified, with the same Git blobs and file modes as the source below. An installed official 1.5.6 release and this bundle are the same version, so neither replaces the other. Older releases, including 1.5.5 and 1.5.6 previews, are offered the update.
+RaspyJack builds Debian package version 1.5.7 for CardputerZero and DIY Raspberry Pi from the exact released source below. All 516 imported upstream files retain their Git blobs and file modes. Integration-owned provenance, credits, notices and Git attributes are listed separately in this directory.
+
+An installed official 1.5.7 release and this bundle have the same version, so neither replaces the other. Older packages, including 1.5.6 and 1.5.7 release candidates, receive an update offer. Declining opens the installed version; newer packages are never downgraded.
 
 | Source | Commit |
 | --- | --- |
-| Quartermaster 1.5.6 | [e2d4b85](https://github.com/valleytechsolutions/Quartermaster/tree/e2d4b850f68b8102b60b3bd97a717c03fd130c89) |
+| Quartermaster 1.5.7 | [0bde4b2](https://github.com/valleytechsolutions/Quartermaster/tree/0bde4b292c0a97ebe2ac9ead6d8d2b1068f81592) |
 
-The bundle holds the application, the node firmware source, the packaging files, the Debian package builder, the DIY guide and its screenshots, the package manifest and the license. Earlier bundles left out the standalone Fox hunt mode. This one includes it, with everything else in the release. [Official CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.6) · [Official DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.6)
+The bundle includes the application, node firmware/source, package builder, packaging files, guides and sample screenshots. Existing wardrive, Recon, standalone Fox hunt, radios, uploads and saved settings remain available. [CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.7) · [DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.7) · [Upstream changelog](https://github.com/valleytechsolutions/Quartermaster/blob/0bde4b292c0a97ebe2ac9ead6d8d2b1068f81592/CHANGELOG.md)
 
-To build either package on Debian, run the following from the RaspyJack repository. Each command prints the path to its output.
+## Build the packages
 
-```sh
-bash scripts/install_quartermaster.sh --target pi --build-only /tmp/quartermaster-build
-bash scripts/install_quartermaster.sh --target cardputer --build-only /tmp/quartermaster-build
-```
+On Debian, run either command from the RaspyJack repository. Each prints its output path and builds without installing:
 
-The new expansion-board profiles are experimental. PALPack, BabelFin and CardConverter V2 apply only to CardputerZero. Display rotation applies only to the two Waveshare profiles; HG status additionally requires Raspberry Pi Zero 2 W. Physical power, UART, GPS, RTC and display acceptance remains pending. [PALPack](docs/guide/palpack.md) · [HG HAT and rotation](docs/hg-hat.md)
+    bash scripts/install_quartermaster.sh --target pi --build-only /tmp/quartermaster-build
+    bash scripts/install_quartermaster.sh --target cardputer --build-only /tmp/quartermaster-build
 
-Version 1.5.5 added calibrated CardputerZero alerts, clock recovery, clearer Bluetooth status and optional full-channel USB monitoring. Deep scan remains off by default and saved preferences are retained. All USB monitoring is experimental until physically field-tested; channel availability depends on the adapter, driver and country, and passive monitoring can produce different network counts.
+The vendor snapshot contains the package sources and Scout compiled-profile/equivalence checks. Use the [full pinned upstream checkout](https://github.com/valleytechsolutions/Quartermaster/tree/0bde4b292c0a97ebe2ac9ead6d8d2b1068f81592) for the complete Python test suite, browser flasher generator and other developer tools referenced by upstream guides; those are not all vendored here.
 
-Version 1.5.6 adds AIR/MESH upload controls and receipts, recording recovery, per-node band settings, corrected node identities and experimental HackRF ADS-B reception. RTL-SDR remains the default. Scout Cap is CardputerZero-only: factory GPIO identification and host GPS status require a separately prepared host. The documented one-boot trial is opt-in; package installation does not change boot configuration. Factory GPIO scanning, hub traffic and GPIO flashing are not implemented. The detached Scout USB node image remains experimental. [Scout Cap](docs/Scout-Cap.md) · [GPIO identification trial](docs/Scout-GPIO-Trial.md)
+## Platform scope and acceptance
+
+The launcher hands the screen and controls to the installed app and returns them to RaspyJack on exit. CardputerZero, the Waveshare 1.44inch HAT and Waveshare 1.3inch HAT retain separate platform handling. Hardware handoff still needs physical acceptance.
+
+Scout Cap is CardputerZero-only. The separate GPIO image uses the seated top connector for C5 data while GPS retains its own UART. First installation or a firmware-family change requires explicit Scout selection and detached USB flashing; ordinary updates retain the detected family. Package installation does not run the opt-in persistent boot setup. The setup helper checks the supported kernel/overlays, preserves the original configuration and offers exact-owned rollback. Factory PINGEQUA firmware remains an identification path, not a Quartermaster scanner. [Scout Cap](docs/Scout-Cap.md) · [GPIO installation and limits](docs/Scout-GPIO-Flow.md) · [Protocol reference](docs/Scout-GPIO-Protocol.md)
+
+The GPIO image passed a five-minute idle check and a short standalone recording with one USB adapter removal/reinsertion on one system. The mixed WiGLE rows do not establish Scout-specific row attribution. Persistent normal boot, RaspyJack handoff, Recon, wireless-hub traffic and broader loads remain physically unverified. A dedicated hub does not scan locally; GPIO relay observations without bounded upstream timing remain unplaced.
+
+PALPack, BabelFin and CardConverter V2 apply only to CardputerZero. Rotation applies only to the two Waveshare profiles; HG status additionally requires Raspberry Pi Zero 2 W. These expansion profiles and both DIY images retain their physical acceptance limits. [PALPack](docs/guide/palpack.md) · [HG HAT and rotation](docs/hg-hat.md)
+
+Optional full-channel USB monitoring retains its saved/default choices and does not promise higher network counts. Supported channels depend on the adapter, driver and country. RTL-SDR remains the default aircraft source; HackRF ADS-B remains explicit and experimental. Ordinary CardputerZero alert buffering and volume changes still need speaker acceptance under hardware load.
+
+## Firmware builds and provenance
+
+Standard ESP32-C3/C5/C6/S3 node images are 1.3.1, built with ESP-IDF 5.5.6. Scout USB is 1.3.1-scout.1; GPIO FLOW is 1.3.2-scout-gpio-exp.3 at 38400 baud. The two Scout recipes use ESP-IDF 5.5.5; the reviewed GPIO recipe additionally pins CMake 4.0.3. [Node build guide](firmware/README.md) · [Standard manifest](quartermaster/assets/node/quartermaster-node.json) · [Scout USB manifest](quartermaster/assets/node/scout/quartermaster-node.json) · [Scout GPIO manifest](quartermaster/assets/node/scout/gpio/quartermaster-node.json)
+
+The GPIO checker establishes build equivalence against the retained hardware-tested image. It distinguishes matching executable/data content from a byte-identical rebuild and reports differences in the permitted diagnostic identity explicitly. It does not replace the bundled runtime BIN or its download checksum. The compressed diagnostic ELF is a build-only fixture outside runtime package assets. [Build-reference policy](firmware/quartermaster-node/reference/README.md)
 
 ## Licenses and credits
 
-Quartermaster uses GPL-3.0-only. The upstream package builder records its copyright and includes the project's GPL text and node firmware notices in each Debian package. The font licenses ship beside their fonts. The upstream project's original credits are included here. [GPL text](LICENSE) · [Upstream credits](UPSTREAM-CREDITS.md) · [Font notices](quartermaster/assets/fonts) · [Firmware notices](quartermaster/assets/node-firmware-notices.txt)
+Quartermaster uses GPL-3.0-only. The package builder includes the GPL text, project copyright, node firmware notices and font licenses. Source attribution is retained, including PINGEQUA hardware/factory-firmware work and its upstream authors; attribution does not imply endorsement. [GPL text](LICENSE) · [Upstream credits](UPSTREAM-CREDITS.md) · [Font notices](quartermaster/assets/fonts) · [Firmware notices](quartermaster/assets/node-firmware-notices.txt)
 
-Quartermaster Node 1.3.1 images for the ESP32-C3, C5, C6 and S3 ship with their source and build instructions. The node manifest holds the expected sizes, full-image SHA-256 values and application-slice hashes. The upstream notices identify the node license and its ESP-IDF components. Standard images use ESP-IDF 5.5.6; the separate Scout 1.3.1-scout.1 image uses ESP-IDF 5.5.5 and remains pending physical acceptance. [Node source and build guide](firmware/README.md) · [Image manifest](quartermaster/assets/node/quartermaster-node.json)
-
-The `notices/` directory retains MIT notices for work credited in the source, and the historical Quartermaster MIT notice. The following links identify the copies.
+The existing notices directory retains the historical Quartermaster MIT notice and MIT notices for credited projects:
 
 - [ESP32 Dual Band Wardriver](https://github.com/justcallmekoko/ESP32DualBandWardriver/blob/b9745dbc15211f99320ae34e63cb174222cf19fa/LICENSE)
 - [Dragon Detector](https://github.com/valleytechsolutions/Dragon-Detector/blob/b80165509e2d4b89e09aa2738bf224e118e80819/LICENSE)

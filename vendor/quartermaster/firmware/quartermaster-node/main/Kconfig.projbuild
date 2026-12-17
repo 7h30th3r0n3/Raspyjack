@@ -6,4 +6,33 @@ menu "Quartermaster board profile"
         help
             Native USB transport with no application UART, status LED, or BOOT-button GPIO setup.
             GPS stays on the host's existing path. This does not change ROM boot behavior or prove PCB isolation.
+
+    config QM_SCOUT_GPIO
+        bool "Scout Cap: experimental GPIO profile (transport disarmed)"
+        depends on IDF_TARGET_ESP32C5 && !QM_SCOUT_USB
+        default n
+        help
+            Reserves a separate profile for a future bounded CardputerZero link.
+            GPIO transport is disarmed: no application UART or GPIO setup occurs.
+            Native USB remains available. No LED, button or automatic air fallback.
+            This profile is not a working GPIO scanner and cannot be packaged.
+
+    config QM_SCOUT_GPIO_POLL_BENCH
+        bool "Enable slow host-polled GPIO bench transport"
+        depends on QM_SCOUT_GPIO
+        default n
+        help
+            Explicit prototype for controlled single-node tests only. Each verified
+            host request can cause one 24-byte reply. The 6-byte payload limits
+            throughput; this is not a production wardrive or cluster transport.
+            TX starts disconnected and returns to input when the session ends.
+
+    config QM_SCOUT_GPIO_FLOW
+        bool "Experimental Scout data flow and timestamped backpressure"
+        depends on QM_SCOUT_GPIO_POLL_BENCH
+        default n
+        help
+            Separate experimental scanner or hub profile with bounded record
+            backlogs. Not included in published images. Physical throughput,
+            GPS/display coexistence and receiver acceptance remain required.
 endmenu

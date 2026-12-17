@@ -1,0 +1,258 @@
+# Scout Cap GPIO FLOW on CardputerZero
+
+GPIO FLOW connects the Scout Cap's ESP32-C5 to Quartermaster through the CardputerZero's top connector,
+while the cap's GPS uses its separate UART. It requires a Scout-specific Quartermaster image and a prepared
+host. The factory PINGEQUA firmware check and the detached USB node image are separate paths; see the
+[Scout Cap guide](Scout-Cap.md) for those choices, hardware links and attribution.
+
+Quartermaster 1.5.7 includes the opt-in host setup and a separate GPIO image in the on-device USB flasher.
+The physically tested development combination was host application `1.5.7~rc1`, Scout firmware
+`1.3.2-scout-gpio-exp.3`, capability `gpio-flow2`, and **38400 baud, 8N1** on the C5 link. The factory
+identification path remains at 115200 baud. Do not change the GPS baud rate to match either C5 transport.
+
+This is experimental CardputerZero support. It is excluded from Waveshare DIY and other host profiles.
+The following results apply to the tested combination; they are not a guarantee for different firmware,
+host kernels, hubs, power supplies or adapter loads.
+
+## What has been checked on hardware
+
+| Check | Observed result | Scope |
+| --- | --- | --- |
+| Cold start and idle GPIO connection | Five-minute identity/status check completed with 2,346 valid replies, no invalid frames or timeouts, and no C5 restart during the check | One cap and one prepared CardputerZero |
+| Application connection | Scout remained connected, with GPS locked and usable display and controls | Prepared host, Scout USB unplugged |
+| Short recording with USB adapter removal and reinsertion | A 6 minute 6 second wardrive saved successfully; the node count stayed at one, GPS remained locked, and no new application errors were logged | One MediaTek `0e8d:7961` USB Wi-Fi adapter was physically removed and reconnected |
+| Saved output from that recording | 283 valid coordinate-bearing rows, no malformed rows and no recorded GPS loss | Combined receiver output; the WiGLE CSV does not prove which rows came from Scout |
+| Host cleanup | Idle test released its serial owner and restored the supply it had acquired | This does not authorize cutting a rail owned by GPS or another device |
+
+The successful run followed a verified cold start. An earlier attempt before that cold start was confirmed
+received no OPEN reply; its cause was not established. Earlier 115200-baud experimental images also showed
+intermittent link faults. Those failures are not evidence that arbitrary baud rates or older images work.
+
+Wireless hub traffic, Recon, long repeated workloads, switching GPS sources while connected and loading every
+USB port still need physical acceptance. The tested setup used a one-time host boot configuration and an
+explicitly enabled development application. The persistent setup below has software checks but has not yet
+completed the equivalent physical cold-boot test. An ordinary application update leaves it disabled unless
+the user explicitly enables it.
+
+## First installation on CardputerZero
+
+Use the CardputerZero package from the [1.5.7 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.7).
+The supported host is Compute Module 0 Rev 1.0 with kernel `6.18.39+rpt-rpi-v8`, the reviewed CardputerZero v5
+display overlay, Raspberry Pi firmware UART overlay and baseline boot configuration. Different kernels,
+modified boot directives or replacement overlays need a separate compatibility review. Keep the checks enabled.
+
+The CardputerZero can flash the cap itself. A PC is not required for the USB flash; the shell commands below
+can run in a terminal on the CardputerZero or through an SSH connection to it. They are Linux commands,
+not Windows PowerShell commands.
+
+1. Install the current Quartermaster CardputerZero package. Stop and save any recording, leave Recon and
+   close Quartermaster. Power the host fully off before detaching Scout. Leave the cap detached for setup
+   and USB flashing, then boot the CardputerZero normally with Quartermaster closed.
+2. If a previous one-boot trial is staged, use its owning helper's
+   [cleanup procedure](Scout-GPIO-Trial.md#end-the-trial-and-remove-its-files) and boot normally first.
+   Persistent setup refuses an existing `tryboot.txt`, `autoboot.txt`, active trial UART or unowned Scout files.
+   Do not delete these files by hand to bypass that refusal.
+3. Run the read-only preflight on the CardputerZero:
+
+   ```sh
+   sudo python3 /usr/share/APPLaunch/apps/quartermaster/tools/scout_gpio_setup.py --check
+   ```
+
+   A successful fresh check reports `configured_for_next_boot: false` and no `FAIL` message. It checks the
+   host, setup assets and exclusive access; it does not identify the cap or prove that GPS works. If it refuses
+   the system, keep the message and stop. Running the helper without an option also performs only this check.
+4. Enable the reviewed GPIO route explicitly:
+
+   ```sh
+   sudo python3 /usr/share/APPLaunch/apps/quartermaster/tools/scout_gpio_setup.py --enable
+   ```
+
+   Success reports `configured_for_next_boot: true` and `reboot_required: true`. This preserves the original
+   boot configuration, adds the reservation and UART directives for future boots, and creates the marker used
+   by the ordinary Quartermaster app. It does not reboot, open a UART, switch power, or apply an overlay live.
+5. Keep Scout detached. Connect its own USB-C socket by a **USB data cable** to a CardputerZero USB host port.
+   Open Quartermaster and select **Node > Flash a node**, the Scout's native USB port, then
+   **Scout Cap GPIO (experimental)**. Confirm that the cap is detached. A board without Quartermaster offers
+   **Install**; for a known node switching firmware families, choose **First install**, then the GPIO image.
+   Read the erase warning: either first-install path erases the cap's firmware and settings. It does not erase
+   the host's saved wardrives.
+   Preserve a verified full-flash backup beforehand if the cap's existing settings must be recoverable;
+   the app's first-install flow is not a full-flash backup tool.
+6. Wait for writing and verification to complete. The flasher checks the ESP32-C5 chip, native USB route and
+   selected image profile. ROM chip detection alone cannot distinguish a blank Scout from a generic C5:
+   the explicit board choice is still required. The existing **Scout Cap USB** option is the separate USB
+   image, not the seated GPIO image. A verified USB restart does not yet prove the GPIO connection.
+7. Close Quartermaster, unplug Scout USB, shut the host down, and move its physical power switch fully OFF.
+   Seat the cap, then switch the CardputerZero ON. This manual normal boot applies the saved host setup.
+   Keep the Scout USB socket unplugged. Do not seat or remove the top connector while powered.
+8. Confirm the launcher, display and controls work. Open Quartermaster and wait for a fresh GPS fix in
+   **Hardware**. The C5 connector retains an already-on top supply through the shared rail manager; it does
+   not turn on an unpowered cap or reconfigure the GPS port. Keep the working GPS source and baud rate.
+9. Open **Node > My nodes > Scout Cap > Connect C5**. Complete the normal add-node flow, then choose
+   **Role > Scanner** and the desired supported **Wi-Fi bands**. Connection is explicit; opening My nodes
+   does not start it. Check the live connection, make a short recording, use **Stop + save**, and inspect the
+   saved output/GPS state before relying on a new hardware arrangement.
+
+If writing verifies but the detached board does not restart, unplug its USB for five seconds and reconnect.
+Keep it detached throughout. A blank/recovery cap may require its pinhole BOOT button while plugging in USB;
+follow [PINGEQUA's recovery instructions](https://flash.pingequa.com/devices/scout-cap), using the selected
+Quartermaster image for Quartermaster operation. Restoring PINGEQUA firmware restores the factory protocol,
+not FLOW. There is no supported GPIO-only flashing or recovery route.
+
+The prepared route reserves host BCM7 and BCM22 for the C5 UART. Do not use an accessory, SPI CE1 client or
+another overlay that claims those pins at the same time. This is a host pin reservation, not a setting for
+an external USB adapter. Keep GPS on its independent, already-working connection.
+
+## Updates and disabling the host setup
+
+For a Scout GPIO firmware update, stop/save, close the app, power the host fully off and detach the cap before
+connecting its own USB socket to the CardputerZero USB host. **Update** preserves the identified firmware
+family and its settings: a GPIO node stays GPIO, and a USB-profile node stays USB. Switching families is an
+explicit **First install**, with erasure. Check the selected profile/version before confirming. The host setup
+does not need to be re-enabled for an ordinary matching firmware update, but the running host and image must
+still match the reviewed profile. An arbitrary newer image is not automatically accepted.
+
+To disable Scout GPIO setup, stop/save and close Quartermaster and any other serial or recording program:
+
+```sh
+sudo python3 /usr/share/APPLaunch/apps/quartermaster/tools/scout_gpio_setup.py --disable
+```
+
+This restores the byte-exact original `config.txt` and removes only the matching owned reservation and marker.
+The backup and receipt remain under `/var/lib/quartermaster/scout-gpio-setup`. It does not erase the Scout
+firmware, saved node settings or wardrive files. If `reboot_required` is true, reboot manually after checking
+the result:
+
+```sh
+sudo reboot
+```
+
+Removal does not unload an active UART live; the ordinary reboot finishes the change. `--check` can verify the
+disabled configuration afterward. If an owned file, permissions, kernel or vendor overlay changed, the helper
+refuses automatic restoration rather than overwriting unrelated edits. Keep its backup/receipt and the exact
+failure message for review. Do not remove the receipt or replace a changed boot file blindly.
+
+Unlike the one-boot trial, persistent setup does not undo itself on the next boot. If the launcher fails,
+switch the host fully off, remove the Scout and try the host alone. If SSH is available, use the same guarded
+disable command. If neither launcher nor SSH returns, stop and recover the saved configuration through a
+reviewed offline boot-volume procedure; do not repeatedly flash the cap to repair a host boot problem.
+
+## One Scout entry, separate live state
+
+Once identified and saved, the Scout keeps its existing entry in **My nodes**. A disconnected Scout offers
+**Connect C5** from that row, with its role and preferences retained. Distinct board identities are not merged,
+and a generic ESP32-C5 is not renamed or treated as a Scout merely because it uses the same chip.
+
+These screens are rendered examples with sample identities and counters, not photographs from a wardrive:
+
+<p>
+  <img src="screens/scout-connect.png" width="320" alt="Scout top-connector page with an explicit Connect C5 action and separate GPS state">
+  <img src="screens/scout-managed-nodes.png" width="320" alt="My nodes includes the identified Scout without a duplicate connector entry">
+  <img src="screens/scout-scanner.png" width="320" alt="Scout node details show Scanner role and saved band preference">
+  <img src="screens/scout-link.png" width="320" alt="Scout GPIO link shows cached queue counters and observation timing status">
+</p>
+
+- **Disconnected** means the saved node has no live connection. It does not prove that the cap is absent.
+- **Last verified** on the factory page is a cached identity check, not an active data connection.
+- **Live** on **GPIO link** means a recent status sample from the managed connection is available.
+- **Interrupted / Recovery required** means the connection stopped after an ambiguous transfer. No automatic
+  retry is attempted. Saved settings remain intact; old counters are labeled as the last verified status.
+- A saved **5 GHz** preference controls a scanner's assignment. It does not mean that the C5 is connected,
+  scanning now, or contributing a geotagged record.
+
+Use **My nodes > Scout Cap > GPIO link** for cached diagnostics. Opening that page does not issue extra serial
+requests. Queue retries count capacity refusals that a producer may retry; they are not a lost-record count.
+Pending replies and the invalid/abandoned counters describe device state. Device counters last until the cap
+restarts; unplaced/rejected counts cover the current host connection. **Last boot** reports the MCU's reset
+reason when supplied by the firmware. It does not establish the cause of every later disconnect.
+
+## Scanner and Hub roles
+
+**Scanner** uses the C5 to collect observations in its supported bands. **Hub** dedicates its radio to relaying
+paired wireless nodes and does not also scan locally. This role separation is intentional. A hub's detail
+page offers **Add a wireless node**; selecting Hub is not proof that a remote node is paired or forwarding.
+
+Existing USB adapters retain their coverage when Scout or its peers connect. The C5 supports 2.4 and 5 GHz,
+not 6 GHz. A **5 GHz only** assignment leaves 2.4 GHz coverage to other radios. The country setting and global
+band choice still constrain assignments. A relay-only hub is excluded from **Nodes N** in live wardrive totals;
+that count represents participating scanners, including confirmed remote scanners.
+
+The general node limit is not a GPIO throughput guarantee. This link has finite queues and a small host receive
+buffer. Dense observations, Bluetooth and control traffic share that capacity. Wireless hub operation and a
+sustainable number of remote scanners have not been accepted on this physical route.
+
+## GPS placement and retained observations
+
+FLOW retains the original source and a bounded observation interval when one can be established. Local Wi-Fi
+scans carry measured start/end bounds around their scan midpoint. The host accounts for queueing, fragment
+delivery and acknowledgement time, then consults its GPS history. Records need a sufficiently narrow interval
+covered by valid fixes before they can produce a geotagged row. They never use the arrival position as a
+substitute for an unknown capture time.
+
+BLE callbacks and legacy wireless relay records lack a complete observation-time bound on this route. Their
+counts and detections can remain visible while the record is **unplaced**, without a geotagged upload row.
+GPS-tagged relay recording therefore remains a blocker for full GPIO hub wardriving. This rule does not alter
+ordinary USB-node placement. The successful mixed-adapter test's BLE rows cannot be attributed to Scout.
+
+Recording generations fence late callbacks so data from an earlier recording cannot enter a later one.
+The same managed ingestion interface exists for Wardrive and Recon; only the short Wardrive check described
+above has physical evidence here. A scan SDK timeout makes subsequent local Wi-Fi timing unknown until a
+node restart, rather than claiming an uncertain observation time is precise.
+
+## If the link is interrupted
+
+Stop and save the active recording before changing connections. Record the application/Scout versions, role,
+GPS state, last verified link counters and the bounded transport error. Do not post API keys, wireless names,
+device addresses or location-bearing captures when reporting a transport fault.
+
+A partial, corrupt or late transfer closes the host link and blocks reconnection in that application session.
+It sends no blind retry, reset or drain command. The device lease expires after 30 seconds without a valid
+request; expiry alone does not establish that an interrupted application session is safe to reuse. The firmware
+also disables its UART adapter until restart after a local transmit failure. Closing and reopening the app is
+therefore not a guaranteed device recovery procedure.
+
+Use the prepared host's recovery/rollback procedure. A full host power-off must use the physical power switch;
+a software shutdown alone is not a cap power-cycle. Keep Scout USB disconnected while seated. Use
+[the persistent setup's disable procedure](#updates-and-disabling-the-host-setup) to restore its saved boot
+configuration. The original factory trial has its own
+[one-boot rollback](Scout-GPIO-Trial.md#end-the-trial-and-remove-its-files). Do not remove kernel drivers or
+change the display/GPS pin routing live.
+
+## Developer implementation and builds
+
+The [GPIO transport reference](Scout-GPIO-Protocol.md) documents frame sizes, sequence and lease behavior,
+native-record timing, source ownership and offline tests for other firmware developers. It is an experimental
+protocol contract, not a promise of compatibility with the factory firmware or another project's ESP-NOW frames.
+
+Use **ESP-IDF 5.5.5** and **CMake 4.0.3**, matching the reviewed GPIO image. The script checks both versions
+before building and does not install tools. If the activated IDF environment provides another CMake version,
+put CMake 4.0.3 in a separate tool environment and select only its binary directory:
+
+```sh
+python -m venv build/scout-cmake
+build/scout-cmake/bin/python -m pip install --no-deps --only-binary=:all: cmake==4.0.3
+export PATH="$(build/scout-cmake/bin/python -c 'import cmake; print(cmake.CMAKE_BIN_DIR)'):$PATH"
+```
+
+From that activated IDF environment, build without flashing or changing release assets:
+
+```sh
+cd firmware/quartermaster-node
+sh build-scout-gpio-flow.sh
+```
+
+The script uses `build-scout-gpio-flow-c5`, creates a merged binary and runs the compiled-profile checks.
+For the reviewed image's archive order, the GPIO recipe disables the component manager and supplies the
+original SDK's empty compatibility component. It temporarily adds missing build inputs and removes its own
+unchanged additions on exit. Existing SDK files must match the reviewed inputs; unexpected or changed files
+are preserved and make the build fail. These inputs affect this GPIO build only.
+
+The GPIO CI check retains the exact hardware-tested binary and verifies rebuilt executable/data content
+against its [build-only ELF reference](../firmware/quartermaster-node/reference/README.md). It validates image
+integrity, effective SDK settings and program-load bytes. Host-dependent diagnostic ELF identity can differ
+only through the four reviewed, non-loaded debug sections; the result reports `exact_match: false` explicitly.
+That identity is visible in diagnostic output. An accepted runtime-equivalent rebuild does not replace the
+bundled binary or change its download checksum.
+It does not flash hardware, add an image to a public manifest, or enable the host profile. The disarmed GPIO
+build, identity bench, Scout USB build and standard C3/C5/C6/S3 builds remain separate. Preserve the repository
+licenses and PINGEQUA/upstream credits when adapting code or documentation.

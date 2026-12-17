@@ -16,12 +16,13 @@ from quartermaster.alerts.drive_watch import DriveWatch
 from quartermaster.logbook import wigle
 from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.logbook.positions import FixIndex
+from quartermaster.logbook.timed_position import TimedPositions, timed
 from quartermaster.logbook.tracker import BLE, BT, WIFI, Tracker
 from quartermaster.lora import mesh, sx1262
 from quartermaster.radio import deepscan
-from quartermaster.radio.ble import BleScanner
+from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
-from quartermaster.system import faults, hardware, ownership, performance, powerguard
+from quartermaster.system import faults, hardware, ownership, performance, powerguard, radio_choices
 from quartermaster.system.config import ignoring, is_mac
 
 MIN_FREE_BYTES = 32 * 1024 * 1024
@@ -161,11 +162,91 @@ def _record(device):
             "channel": device.channel, "frequency": device.frequency, "mfgr": device.extra}
 
 
+class _ScoutSession:
+    """Fence an optional factory source at each engine's recording boundary.
+
+    The source owns its transport lease and asynchronous close. This small
+    wrapper owns only the sink generation; it never adds Scout to node plans.
+    """
+
+    def __init__(self, owner, source, enabled):
+        self.owner = owner
+        self.source = source if enabled else None
+        self._gate = threading.RLock()
+        self._lifecycle = threading.Lock()
+        self._generation = None
+        self._claimed = self._attached = False
+
+    def available(self):
+        try:
+            return self.source is not None and bool(self.source.available())
+        except Exception:
+            faults.note("Checking Scout scanner readiness")
+            return False
+
+    def start(self, bands):
+        if not self.available():
+            return
+        with self._lifecycle:
+            with self._gate:
+                if self.owner.state != "running" or self.owner._stop.is_set():
+                    return
+                generation = self._generation = object()
+                self._claimed = True
+
+            def receive(networks, adapter):
+                with self._gate:
+                    if self._generation is generation and self.owner.state == "running" and \
+                            not self.owner._stop.is_set():
+                        self.owner._wifi_sink(networks, adapter)
+
+            try:
+                attached = bool(self.source.attach(self.owner, receive, bands=bands))
+            except Exception:
+                faults.note("Starting Scout scanner")
+                attached = False
+            with self._gate:
+                self._attached = attached and self._generation is generation and not self.owner._stop.is_set()
+                if not self._attached:
+                    self._generation = None
+            if not self._attached:
+                self._detach()
+
+    def _detach(self):
+        if self._claimed:
+            self._claimed = self._attached = False
+            try:
+                self.source.detach(self.owner)
+            except Exception:
+                faults.note("Stopping Scout scanner")
+
+    def stop(self):
+        # Wait for a callback already writing, then reject every later one.
+        # No engine/log lock is held while the source releases its transport.
+        with self._gate:
+            self._generation = None
+        with self._lifecycle:
+            self._detach()
+
+    def status(self):
+        if self.source is not None:
+            try:
+                found = self.source.status()
+                return dict(found) if isinstance(found, dict) else None
+            except Exception:
+                faults.note("Reading Scout scanner status")
+        return None
+
+    def radios(self):
+        found = self.status() if self._attached else None
+        return [found] if found is not None else []
+
+
 class Wardrive:
     def __init__(self, cfg, gps, root=DEFAULT_ROOT, adapters=None, ble=None, fleet=WifiFleet, clock=time.time,
                  nodes=None, receiver=adsb.Receiver, sdr=None, cap=None, listener=mesh.Listener, alerts=DriveWatch,
                  player=None, deep=deepscan.DeepScan, guard=powerguard.PowerGuard, *, display_profile="cardputer",
-                 lora_only=False):
+                 lora_only=False, scout=None):
         self.cfg = dict(cfg)
         # A LoRa wardrive logs mesh nodes alone: no Wi-Fi, Bluetooth, node or aircraft radio is started for it.
         self.lora_only = bool(lora_only)
@@ -219,6 +300,7 @@ class Wardrive:
         self.rows = 0
         self._finishing = 0
         self._fixes = deque(maxlen=FIX_HISTORY)
+        self._scout_positions = TimedPositions()
         self._fixes_lock = threading.Lock()
         self._parts = queue.Queue()
         self._finisher = None
@@ -233,6 +315,8 @@ class Wardrive:
         self._stop = threading.Event()
         self._threads = []
         self._lock = threading.RLock()
+        self._scout = _ScoutSession(self, scout, display_profile == "cardputer" and not self.lora_only and
+                                   self.cfg.get("wifi", True))
         self._holding = False
         self._hotplug = False
         self.performance = performance.DrivePerformance()
@@ -292,9 +376,10 @@ class Wardrive:
         chosen = self._chosen_adapters()
         if not chosen and not self.cfg.get("ble", True) and not self._sky_wanted() and \
                 not self._mesh_wanted(checked=False) and \
-                not (self.nodes is not None and self.nodes.in_use()):
+                not (self.nodes is not None and self.nodes.in_use()) and not self._scout.available():
             raise RuntimeError("No Wi-Fi adapter found and Bluetooth is off")
         ownership.claim("wardrive")
+        self._scout_positions.clear()
         self.write_fault = ""
         self._stop.clear()
         self._started, self._stopped = None, None
@@ -320,7 +405,9 @@ class Wardrive:
         self._threads = [threading.Thread(target=self._housekeeping, daemon=True, name="wardrive-housekeeping")]
         if self.cfg.get("ble", True):
             source = self.cfg.get("ble_source", "auto")
-            if self._own_ble and self.ble is not None and getattr(self.ble, "source", "auto") != source:
+            assignments = radio_choices.bluetooth_options(self.cfg)
+            if self._own_ble and self.ble is not None and (getattr(self.ble, "source", "auto") != source or
+                    getattr(self.ble, "assignments", {}) != assignments):
                 self.ble.close()
                 self.ble = None
             if self.ble is None:
@@ -331,10 +418,13 @@ class Wardrive:
                     args = {}
                 if source != "auto":
                     args["source"] = source
+                if assignments:
+                    args["assignments"] = assignments
                 self.ble = BleScanner(**args)
             self._threads.append(threading.Thread(target=self._ble_loop, daemon=True, name="ble"))
         for thread in self._threads:
             thread.start()
+        self._scout.start(self._bands)
 
     def _sky_turn(self):
         try:
@@ -470,6 +560,8 @@ class Wardrive:
             return
         try:
             watch = self.alerts(self.cfg, self.gps, self.root, player=self.player, clock=self.clock)
+            if isinstance(watch, DriveWatch):
+                watch.positioner = self._scout_alert_position
             watch.start(gps_epoch(self.gps.snapshot(), self.clock()))
             self.watch = watch
             self._watches.append(watch)
@@ -814,7 +906,8 @@ class Wardrive:
 
     def _chosen_adapters(self):
         mode = self.cfg.get("wifi_adapters", "all")
-        adapters = [a for a in self.adapters if a.get("bands") or not a.get("phy")]
+        adapters = radio_choices.wifi_adapters(
+            [a for a in self.adapters if a.get("bands") or not a.get("phy")], self.cfg)
         if mode == "external":
             external = [a for a in adapters if a["external"]]
             return external or adapters
@@ -841,6 +934,7 @@ class Wardrive:
         except Exception:
             faults.note("Reading final monitor measurements")
         self._stop.set()
+        self._scout.stop()
         with self._staged:
             pass
         if self.guard is not None:
@@ -885,8 +979,8 @@ class Wardrive:
                 self._refused(exc)
             self._stopped = time.monotonic()
             self.state = "stopped"
-        ownership.release("wardrive")
         if save:
+            ownership.release("wardrive")
             with self._saving:
                 self._write_summary()
             self._write_aircraft()
@@ -898,7 +992,12 @@ class Wardrive:
                 faults.note("Finishing drive performance")
         else:
             self.performance.finish()
-            self._throw_away()
+            try:
+                self._throw_away()
+            finally:
+                # No new drive may reuse an alert path before its old writer
+                # is fenced and the discarded contribution has been removed.
+                ownership.release("wardrive")
         _writing.discard(os.path.realpath(str(self.logs)))
 
     def _write_performance(self, save_seconds, monitor_stats):
@@ -937,7 +1036,17 @@ class Wardrive:
                 except Exception:
                     left = True
                     faults.note("Removing a wardrive")
-        for watch in self._watches:
+        # Later alert sessions can append to the same second's path. Undo them
+        # newest first, before the first session restores/removes that file.
+        for watch in reversed(self._watches):
+            discard = getattr(watch, "discard", None)
+            if discard is not None:
+                try:
+                    left = discard() is False or left
+                except Exception:
+                    left = True
+                    faults.note("Removing drive alerts")
+                continue
             alerts, earlier = getattr(watch, "log_path", None), getattr(watch, "log_start", None)
             if alerts is not None and earlier:
                 left = wigle.cut(alerts, earlier) is False or left
@@ -1049,6 +1158,7 @@ class Wardrive:
         fix = self.gps.snapshot()
         now = gps_epoch(fix, self.clock())
         usable = fix if wigle.usable(fix, now, self.cfg.get("gps_max_hdop") or None) else None
+        self._scout_positions.observe(usable, looked, now)
         self.performance.gps(usable is not None)
         fixes = self._fixes
         with self._fixes_lock:
@@ -1090,6 +1200,11 @@ class Wardrive:
     def _placed(self, record, now, fix, history=None):
         """When and where a node heard what it reports "lag" seconds late: the fix nearest that moment, its accuracy
         widened by the way driven between the two, and by the radio range of a wireless node."""
+        if record.get("position_unknown"):
+            return now, None
+        if timed(record):
+            when, placed = self._scout_positions.place(record, self.node_clock())
+            return (when if when is not None else now), placed if fix is not None else None
         lag = record.get("lag")
         if lag is None:
             return now, fix
@@ -1105,6 +1220,12 @@ class Wardrive:
         if spread and accuracy != "":
             found = dict(found, accuracy=round(accuracy + spread, 1))
         return when, found
+
+    def _scout_alert_position(self, record):
+        _, _, fix = self._position()
+        if fix is None:
+            return None, None
+        return self._scout_positions.place(record, self.node_clock())
 
     def _wifi_sink(self, networks, adapter):
         began = time.monotonic()
@@ -1158,6 +1279,7 @@ class Wardrive:
         interval = self.cfg.get("ble_interval", 1.0)
         last_rssi, waited = {}, True
         while not self._stop.is_set():
+            began = time.monotonic()
             try:
                 seen = self.ble.scan()
                 self.ble_error = ""
@@ -1177,9 +1299,7 @@ class Wardrive:
                 self._listening(False)
                 self._stop.wait(5)
                 continue
-            if len(last_rssi) > 20000:
-                last_rssi.clear()
-            self._stop.wait(interval)
+            self._stop.wait(poll_delay(interval, began, time.monotonic()))
 
     def _listening(self, on):
         watch = self.watch
@@ -1193,30 +1313,56 @@ class Wardrive:
         self._ble_sink(seen, {})
 
     def _ble_sink(self, seen, last_rssi):
+        admitted = []
+        for item in seen:
+            try:
+                if self._ble_admit(item, last_rssi, notify=False):
+                    admitted.append(item)
+            except Exception:
+                faults.note("Logging a Bluetooth device")
+        # Admit the whole batch to alert processing before a slow log write can hold up later detections.
+        watch = self.watch
+        if watch is not None:
+            offer_batch = getattr(watch, "offer_ble_batch", None)
+            if offer_batch is not None:
+                try:
+                    offer_batch(admitted)
+                except Exception:
+                    faults.note("Drive alerts, Bluetooth")
+            else:
+                for item in admitted:
+                    try:
+                        watch.offer_ble(item)
+                    except Exception:
+                        faults.note("Drive alerts, Bluetooth")
         _, now, fix = self._position()
         arrived = self.node_clock()
         include_random = self.cfg.get("ble_random", True)
         min_rssi = self.cfg.get("min_rssi", -100)
         history = None
-        for item in seen:
+        for item in admitted:
             try:
                 if history is None and fix is not None and item.get("lag") is not None:
                     history = self._placement_index()
                 when, place = self._placed(item, now, fix, history)
                 early = self._before_fix(item, arrived)
-                self._ble_seen(item, last_rssi, when, place, include_random, min_rssi, early)
+                self._ble_seen(item, last_rssi, when, place, include_random, min_rssi, early, admitted=True)
             except Exception:
                 faults.note("Logging a Bluetooth device")
 
-    def _ble_seen(self, item, last_rssi, now, fix, include_random, min_rssi, early):
+    def _ble_admit(self, item, last_rssi, *, notify=True):
         mac = item["address"]
-        # BlueZ keeps a device listed for a while; only a changed RSSI is a new sighting.
-        if not is_mac(mac) or last_rssi.get(mac) == item["rssi"]:
-            return
-        last_rssi[mac] = item["rssi"]
+        if not is_mac(mac) or not fresh_observation(item, last_rssi):
+            return False
         watch = self.watch
-        if watch is not None:
+        if notify and watch is not None:
             watch.offer_ble(item)
+        return True
+
+    def _ble_seen(self, item, last_rssi, now, fix, include_random, min_rssi, early, *, admitted=False):
+        if not admitted and not self._ble_admit(item, last_rssi):
+            return
+        mac = item["address"]
         if early or item["rssi"] < min_rssi or (item.get("address_type", 1) != 0 and not include_random):
             return
         kind = BT if item.get("classic") else BLE
@@ -1248,17 +1394,34 @@ class Wardrive:
                        watch=self.watch.status() if self.watch is not None else None,
                        deep=self.deep.status() if self.deep is not None else None,
                        power=self._power_status(),
+                       active_nodes=self.active_nodes(),
                        adapters=self.radio_status(), ble_error=self.ble_error, ble_nodes=self._nodes_hear_ble(),
                        error=self.error, failed=self.failed, write_fault=self.write_fault, gps=fix,
                        gps_weak=bool(fix.get("valid") and limit and isinstance(hdop, (int, float)) and hdop > limit))
         if self.lora_only:
             summary["lora_only"] = True
+        scout = self._scout.status()
+        if scout is not None:
+            summary["scout"] = scout
         return summary
 
     def _nodes_hear_ble(self):
         """Whether a node sent Bluetooth sightings lately, so a stopped built-in scan is not the whole picture."""
         heard = self._node_ble_at
         return heard is not None and time.monotonic() - heard < NODE_BLE_SECONDS
+
+    def active_nodes(self):
+        """Confirmed scanner nodes, without counting saved entries or bridges."""
+        if self.state != "running" or self._stop.is_set() or self.lora_only:
+            return 0
+        count = 0
+        if self.nodes is not None and hasattr(self.nodes, "active_count"):
+            try:
+                count = self.nodes.active_count(self)
+            except Exception:
+                faults.note("Counting active scanner nodes")
+        scout = self._scout.radios()
+        return count + int(bool(scout and scout[0].get("state") == "scanning"))
 
     def _power_status(self):
         guard = self.guard
@@ -1276,7 +1439,7 @@ class Wardrive:
         found = self.fleet.status() if self.fleet else []
         if self.deep is not None and self.fleet:
             found += self.deep.radio_status()
-        return found + (self.nodes.adapters() if self.nodes is not None and self.fleet else [])
+        return found + (self.nodes.adapters() if self.nodes is not None and self.fleet else []) + self._scout.radios()
 
     def _set_aside(self, devices):
         """Summary lines of devices dropped from memory wait in a file until the wardrive ends."""

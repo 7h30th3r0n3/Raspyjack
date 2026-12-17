@@ -753,13 +753,69 @@ static void relay(wire_peer_t *p, const wire_data_t *d, uint32_t now)
             heard_via(from, inner, ilen, now);
             continue;
         }
+#if !NODE_SCOUT_GPIO_FLOW
         int n = wire_relay(line, sizeof(line), p->mac, l, len, d->now - stamp);
         if (n > 0) {
             uplink_raw(line, n);
             relayed++;
         }
+#endif
     }
 }
+
+#if NODE_SCOUT_GPIO_FLOW
+typedef struct {
+    wire_peer_t *peer;
+    const wire_data_t *data;
+    uint32_t received_at, now, epoch;
+    unsigned records;
+} relay_source_t;
+
+static bool relay_visit(void *source, scout_emit_fn emit, void *context)
+{
+    relay_source_t *s = source;
+    wire_peer_t *p = s->peer;
+    const wire_data_t *d = s->data;
+    s->records = 0;
+    size_t pos = 0, len, ilen;
+    uint32_t stamp;
+    const char *l, *inner;
+    uint8_t who[6];
+    while (wire_rec_next(d, &pos, &stamp, &l, &len)) {
+        if (wire_inner(l, len, who, &inner, &ilen)) {
+            wire_peer_t *from = find(who);
+            if (!from || !member(from) || from == p) {
+                continue;
+            }
+        } else {
+            inner = l;
+            ilen = len;
+        }
+        if (ilen > 3 && strncmp(inner, "@V,", 3) == 0) {
+            continue; /* Apply membership metadata only after batch acceptance. */
+        }
+        uint64_t elapsed = (uint32_t)(d->now - stamp);
+        elapsed += (uint32_t)(s->now - s->received_at);
+        uint32_t age = elapsed > UINT32_MAX ? UINT32_MAX : (uint32_t)elapsed;
+        int n = wire_relay(line, sizeof(line), p->mac, l, len, age);
+        if (n <= 0 || !emit(context, line, (size_t)n, s->now, s->epoch)) {
+            return false;
+        }
+        ++s->records;
+    }
+    return true;
+}
+
+static bool relay_accept(wire_peer_t *p, const wire_data_t *d, uint32_t received_at)
+{
+    relay_source_t source = {.peer = p, .data = d, .received_at = received_at, .now = node_ms()};
+    if (!uplink_raw_epoch(&source.epoch) || !uplink_raw_accept(relay_visit, &source, source.epoch)) {
+        return false;
+    }
+    relayed += source.records;
+    return true;
+}
+#endif
 
 static int carry_for(wire_peer_t *p, int n)
 {
@@ -821,7 +877,13 @@ static void data(const radio_rx_t *r, uint32_t now)
         radio_send(p->mac, frame, n);
         return;
     }
-    if (wire_peer_fresh(p, &d) && !uplink_raw_fits(wire_relay_need(p->mac, &d))) {
+    if (wire_peer_fresh(p, &d) &&
+#if NODE_SCOUT_GPIO_FLOW
+        !relay_accept(p, &d, r->received_at)
+#else
+        !uplink_raw_fits(wire_relay_need(p->mac, &d))
+#endif
+    ) {
         d.flags |= WD_POLL;
         flags |= WA_POLL | WA_BUSY;
     }
