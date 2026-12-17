@@ -196,7 +196,7 @@ No flashing, no SSH, no git. Updates are delivered through the store. You can st
 >
 > **Symptom:** the app closes right after you tap it, with no message. Since this version the launcher first checks that sudo can run RaspyJack without a password; if not, it shows "RaspyJack cannot start" on the screen for a few seconds, writes `RaspyJack needs passwordless sudo for user '<user>'` to stderr and to `/tmp/raspyjack/sudo-check.log`, and exits with code 78. This happens on images where the user is in the `sudo` group but sudo still asks for a password (e.g. GhostOS).
 >
-> **Fix (run once over SSH, no reboot needed):** allow only the command the launcher runs, not blanket root. Run it as the user that launches the app:
+> **Fix (run once over SSH, no reboot needed):** allow the launcher command without a password. Run it as the user that launches the app:
 >
 > ```bash
 > echo "$USER ALL=(root) NOPASSWD:SETENV: /usr/bin/python3 /usr/share/APPLaunch/apps/raspyjack/raspyjack.py" | sudo tee /etc/sudoers.d/010-raspyjack
@@ -204,7 +204,7 @@ No flashing, no SSH, no git. Updates are delivered through the store. You can st
 > sudo visudo -c   # must report "parsed OK" for every file; if it errors, delete the file above before rebooting
 > ```
 >
-> `SETENV` is required because the launcher passes `RJ_GPIO_BACKEND`, `PYTHONPATH` and the audio variables on the sudo command line. A broader `NOPASSWD: ALL` also works, but it gives that user passwordless root for everything.
+> `SETENV` is required because the launcher passes `RJ_GPIO_BACKEND`, `PYTHONPATH` and the audio variables on the sudo command line. Keep in mind that this is not a least-privilege setup: RaspyJack runs payloads and shells as root, and `SETENV` lets that user choose `PYTHONPATH`, so in practice the rule gives that user passwordless root. It only avoids the blanket `NOPASSWD: ALL`.
 
 ### 🧱 Manual install (Raspberry Pi / other boards)
 
