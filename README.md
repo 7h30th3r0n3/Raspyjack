@@ -194,7 +194,7 @@ No flashing, no SSH, no git. Updates are delivered through the store. You can st
 >
 > RaspyJack needs root, so the launcher starts it with `sudo`. Some CardputerZero factory images do **not** grant the first user passwordless sudo, so at boot `sudo` asks for a password that nobody can type, the app exits immediately, and APPLaunch drops back to the menu. It works right after install (or when you launch it once over SSH) because sudo is still authenticated, but it does not survive a reboot. The app itself is fine, this is purely a sudo-permission difference between images.
 >
-> **Symptom:** the app closes right after you tap it, with no message. Since this version the launcher first checks that sudo can run RaspyJack without a password; if not, it exits with code 78 and writes `RaspyJack needs passwordless sudo for user '<user>'` to stderr and to `/tmp/raspyjack/sudo-check.log`. This happens on images where the user is in the `sudo` group but sudo still asks for a password (e.g. GhostOS).
+> **Symptom:** the app closes right after you tap it, with no message. Since this version the launcher first checks that sudo can run RaspyJack without a password; if not, it shows "RaspyJack cannot start" on the screen for a few seconds, writes `RaspyJack needs passwordless sudo for user '<user>'` to stderr and to `/tmp/raspyjack/sudo-check.log`, and exits with code 78. This happens on images where the user is in the `sudo` group but sudo still asks for a password (e.g. GhostOS).
 >
 > **Fix (run once over SSH, no reboot needed):** allow only the command the launcher runs, not blanket root. Run it as the user that launches the app:
 >
