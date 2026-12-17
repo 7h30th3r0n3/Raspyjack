@@ -10,6 +10,45 @@ The GPIO FLOW transport remains an experimental Quartermaster adaptation. Use
 the reviewed firmware and host profile described by its guide; package
 installation alone does not configure the top-connector UART.
 
+## Documentation map
+
+| Read this for | Guide |
+| --- | --- |
+| Installation, daily use, status meanings and troubleshooting | This page |
+| Why the integration works, the fixes, source files and validation | [Scout implementation and maintainer guide](scout-cap-internals.md) |
+| Exact host setup, detached USB flashing, updates and rollback | [GPIO FLOW installation guide](../vendor/quartermaster/docs/Scout-GPIO-Flow.md) |
+| Frame formats, acknowledgement, queue limits and observation time | [GPIO FLOW2 protocol reference](../vendor/quartermaster/docs/Scout-GPIO-Protocol.md) |
+| Factory identity checks, the separate USB profile and hardware credits | [Upstream Scout Cap guide](../vendor/quartermaster/docs/Scout-Cap.md) |
+| Pinned application source, package rebuilds and notices | [Quartermaster provenance](../vendor/quartermaster/PROVENANCE.md) |
+
+## Hardware and firmware choices
+
+The accepted seated setup uses CardputerZero with Compute Module 0 Rev 1.0,
+kernel `6.18.39+rpt-rpi-v8`, the reviewed display and firmware-UART overlays,
+Quartermaster 1.5.7, and Scout GPIO firmware `1.3.2-scout-gpio-exp.3`. The C5 link
+runs at **38400 baud, 8N1**. A different kernel or image needs a compatibility
+review; a newer version number alone does not satisfy the profile checks.
+
+You need the Scout Cap, a USB data cable for detached flashing, and an available
+CardputerZero USB host port or a computer for that flash. USB Wi-Fi adapters are
+optional receivers; they are not the C5's seated connection. See
+[Pingequa's Scout Cap product page](https://www.pingequa.com/products/cardputer-adv-scout-cap)
+for the accessory itself. This integration qualifies the CardputerZero route,
+not every host listed by the manufacturer.
+
+| Scout firmware | What this integration supports | Connection during use |
+| --- | --- | --- |
+| Pingequa factory firmware | Separate factory identity/status checks; not the managed Quartermaster GPIO scanner | The specifically prepared factory-check route |
+| Quartermaster **Scout Cap USB** | Separate experimental USB node profile | Detached cap's USB connection |
+| Quartermaster **Scout Cap GPIO (experimental)** | The seated C5 scanner used in the RaspyJack tests | Top connector, cap's USB socket empty |
+
+All supported firmware installation and recovery paths use the detached cap's
+own USB socket. The CardputerZero can perform that USB flash itself; a PC is
+optional. There is no supported seated GPIO-only flashing path. First install
+or a change of firmware family erases the cap's firmware and settings, so keep
+a verified full-flash backup if those settings must be recoverable. This does
+not erase the CardputerZero's saved wardrives.
+
 ## Open Scout from RaspyJack
 
 1. Install Quartermaster 1.5.7 or newer using RaspyJack's Quartermaster entry or
@@ -39,6 +78,20 @@ installation alone does not configure the top-connector UART.
 The cap's own USB socket stays empty during seated GPIO use. USB Wi-Fi adapters
 can continue using the CardputerZero's host ports; they do not replace the
 Scout's GPIO transport.
+
+In **Scanner** role, the C5 can use 2.4 GHz, 5 GHz, or both, subject to the saved
+band assignment and country restrictions. It cannot scan 6 GHz; supported USB
+radios provide that coverage. **Hub** is a dedicated relay role with no local
+scan. GPIO hub traffic and geotagged relay recording retain the limitations in
+the [GPIO role and timing guide](../vendor/quartermaster/docs/Scout-GPIO-Flow.md#scanner-and-hub-roles).
+
+These are rendered examples with sample state, not photographs or captured
+wardrive data. A saved node and a live transport are shown separately:
+
+<p>
+  <img src="../vendor/quartermaster/docs/screens/scout-managed-nodes.png" width="320" alt="One Scout Cap entry in My nodes with a scanning status">
+  <img src="../vendor/quartermaster/docs/screens/scout-link.png" width="320" alt="Live Scout GPIO link with pending, invalid, abandoned and timing counters">
+</p>
 
 ## Hardware acceptance
 
@@ -83,6 +136,42 @@ review the existing setup. Do not change the working GPS configuration to make
 the C5 appear. A matching kernel and marker are prerequisites; Quartermaster's
 explicit connection still verifies the host, GPIO route, power, firmware and
 transport before reporting a live link.
+
+## Troubleshooting without disturbing GPS
+
+| What you see | Meaning and next step |
+| --- | --- |
+| GPS locked, but C5 disconnected | GPS and C5 use separate serial connections. Open **My nodes → Scout Cap → Connect C5** and check **GPIO link**. Keep the working GPS source and baud rate. |
+| Setup approved and UART present, but no live C5 | These are host-readiness facts. Quartermaster still needs an explicit connection and a matching firmware identity. A marker or serial device alone cannot prove that a cap is seated. |
+| Setup not approved, unsupported kernel, or UART absent | Stop/save and close both applications. Follow the guarded host setup guide. Do not edit the marker or bypass model, kernel, overlay or pin checks. |
+| Factory firmware identified, but no Scout scanning | The factory check is an identity path. For the managed seated scanner, install the dedicated GPIO image while detached, then follow its host setup and normal-boot procedure. |
+| Pending replies is zero | An empty queue can be normal. Check **Live**, fresh status and Scout's received observations. Zero pending replies is not itself a disconnect. |
+| A sweep counter stays at zero | Scout's sweep instrumentation is not populated like a USB adapter's. Use live link state and received observations, then inspect a saved recording. |
+| Wardrive shows Nodes 0 | A saved row is not an active scanner. Check the connection and **Scanner** role. A relay-only **Hub** is excluded from the scanner count; selecting Hub does not establish remote-node reception. |
+| The LOGS screen is visible | This browses saved captures. Start a new Wardrive and verify that its elapsed timer advances before treating it as an active recording test. |
+| Scout interrupts when a USB adapter is attached | Stop/save, retain the exact error and link counters, and use the documented recovery procedure. GPS lock alone does not establish the C5 link or rule out all power problems. The accepted USB replug test is not a guarantee for every adapter/hub load. |
+| Interrupted / Recovery required | The exchange ended in an uncertain state. Do not repeatedly press Connect, drain the UART, reset counters or change serial speeds. Follow the [GPIO recovery instructions](../vendor/quartermaster/docs/Scout-GPIO-Flow.md#if-the-link-is-interrupted). Closing and reopening alone is not a guaranteed firmware recovery. |
+| The launcher does not appear after fitting the cap | Move the host's physical switch fully OFF, disconnect external power, and remove Scout with its USB unplugged. Check the host alone, then use the owning setup helper's [rollback procedure](../vendor/quartermaster/docs/Scout-GPIO-Flow.md#updates-and-disabling-the-host-setup). Do not repeatedly reflash the cap to repair an unknown host boot problem. |
+
+Always stop and save before changing hardware. A software shutdown alone is not
+a confirmed cap power-cycle; use the physical switch and remove external power
+as the setup guide directs. Do not cut a shared supply while another receiver
+owns it or change the display/GPS pin routing live.
+
+For a report, include the installed Quartermaster and Scout firmware versions,
+host kernel, connection type, role/bands, GPS state, exact error text and whether
+the problem occurred at boot, connection, adapter replug, save or return. On the
+CardputerZero, these two read-only commands show package and kernel versions:
+
+```sh
+dpkg-query -W quartermaster
+uname -r
+```
+
+Keep API keys, wireless names, device addresses and location-bearing logs out of
+public reports. Link counters can be described without publishing a capture.
+The [maintainer guide](scout-cap-internals.md#verification-and-acceptance) lists
+the checks that distinguish a UI state from a verified connection and save.
 
 ## Native access for other RaspyJack features
 
