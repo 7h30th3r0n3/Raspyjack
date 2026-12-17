@@ -28,7 +28,7 @@ def wrap_text(draw, text, font, max_width):
     current = ""
     for word in text.split():
         candidate = (current + " " + word).strip()
-        if draw.textlength(candidate, font=font) <= max_width:
+        if draw.textlength(candidate, font=font) <= max_width or not current:
             current = candidate
         else:
             lines.append(current)
@@ -83,6 +83,8 @@ def main():
     width, height = [int(value) for value in read_sysfs("virtual_size").split(",")]
     stride = int(read_sysfs("stride"))
     bits_per_pixel = int(read_sysfs("bits_per_pixel"))
+    if bits_per_pixel not in (16, 32):
+        sys.exit("unsupported framebuffer depth: %d bpp" % bits_per_pixel)
 
     image = render_message(width, height, title, body)
     with open(FRAMEBUFFER_DEVICE, "wb") as framebuffer:

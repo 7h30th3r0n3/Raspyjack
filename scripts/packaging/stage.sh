@@ -100,7 +100,7 @@ if [ "$(id -u)" -ne 0 ]; then
     echo "$(date '+%F %T') $ERROR_MESSAGE" >> "$WORK_DIR/sudo-check.log" 2>/dev/null || true
     python3 "$APP_DIR/scripts/show_fb_message.py" "RaspyJack cannot start" \
       "Passwordless sudo is required. See the README (Install > sudo requirement)." 5 \
-      >/dev/null 2>&1 || true
+      >/dev/null 2>>"$WORK_DIR/sudo-check.log" || true
     exit 78
   fi
   exec sudo RJ_GPIO_BACKEND="$RJ_GPIO_BACKEND" PYTHONUNBUFFERED=1 \
