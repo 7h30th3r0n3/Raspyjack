@@ -2,6 +2,7 @@
 
 import ast
 import contextlib
+from functools import partial
 import importlib.util
 import json
 import os
@@ -12,9 +13,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, mock_open, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -23,6 +25,10 @@ from payloads.reconnaissance import Quartermaster as launcher
 
 def menu_functions(names, **namespace):
     # Importing the whole module starts RaspyJack's hardware UI.
+    namespace.setdefault("_HAS_EVDEV", False)
+    namespace.setdefault("_prev_key_state", {})
+    namespace.setdefault("_set_last_button", Mock())
+    namespace.setdefault("time", time)
     tree = ast.parse((ROOT / "raspyjack.py").read_text(encoding="utf-8"))
     body = [node for node in tree.body if getattr(node, "name", None) in names]
     exec(compile(ast.Module(body, []), "raspyjack.py", "exec"), namespace)
@@ -132,6 +138,145 @@ class QuartermasterTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             menu["exec_payload"](path[:-3])
         self.assertEqual(state.call_args.args, (False,))
+
+    def test_cardputer_return_discards_held_exit_and_old_menu_keys_on_repeated_launches(self):
+        codes = SimpleNamespace(EV_KEY=1, EV_SYN=0, SYN_DROPPED=3, SYN_REPORT=0)
+        with patch.dict(sys.modules, {"evdev": SimpleNamespace(ecodes=codes)}), \
+                patch.object(threading.Thread, "start"):
+            spec = importlib.util.spec_from_file_location("qm_return_keys", ROOT / "evdev_keys.py")
+            keys = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(keys)
+        device = keys._device = Mock()
+        device.read_one.return_value = None
+        device.active_keys.return_value = [1]  # The app's exit key remains physically held.
+        menu = menu_functions({"launch_quartermaster", "_set_last_button"},
+                              LCD=SimpleNamespace(display_type="CARDPUTER_320"),
+                              LCD_Config=SimpleNamespace(quartermaster_display=lambda pins: contextlib.nullcontext()),
+                              PINS={}, screen_lock=threading.Event(), draw_lock=threading.Lock(),
+                              _setup_gpio=Mock(), rj_input=SimpleNamespace(flush=Mock()),
+                              _HAS_EVDEV=True, _evdev=keys, _wait_for_button_release=Mock(),
+                              _mark_user_activity=Mock(), RenderCurrentMenuOnce=Mock(),
+                              mark_display_dirty=Mock(), Dialog=Mock())
+
+        for outcome in (0, 3, OSError("child failed to start")):
+            def run(*args, **kwargs):
+                keys._key_state.update({1: True, 28: True})  # A missed release can leave a stale Enter too.
+                menu["_prev_key_state"][16] = True
+                menu["_set_last_button"]("KEY_PRESS_PIN", 1)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                return SimpleNamespace(returncode=outcome)
+
+            menu["subprocess"] = SimpleNamespace(run=run, SubprocessError=subprocess.SubprocessError)
+            for attempt in range(2):
+                with self.subTest(outcome=outcome, attempt=attempt), \
+                        patch.object(launcher, "prepare", return_value=([launcher.CARDPUTER], {})), \
+                        patch.object(launcher, "upgrade_target", return_value=None):
+                    menu["launch_quartermaster"]()
+                    self.assertFalse(keys.any_pressed())
+                    self.assertEqual(menu["_prev_key_state"], {})
+                    self.assertIsNone(menu["_last_button"])
+                    self.assertFalse(menu["screen_lock"].is_set() or menu["draw_lock"].locked())
+                    # Auto-repeat from the held exit key stays suppressed; a fresh press still works.
+                    device.read.return_value = [SimpleNamespace(type=1, code=1, value=2)]
+                    keys._read_events(device)
+                    self.assertIsNone(keys.get_pressed_button())
+                    device.read.return_value = [SimpleNamespace(type=1, code=1, value=0),
+                                                SimpleNamespace(type=1, code=1, value=1)]
+                    keys._read_events(device)
+                    self.assertEqual(keys.get_pressed_button(), "KEY3_PIN")
+
+    def test_scout_page_opens_the_regular_app_or_returns_without_launching(self):
+        import payloads
+
+        for button in ("KEY_PRESS_PIN", "KEY3_PIN", "KEY_LEFT_PIN"):
+            status = object()
+            helper = SimpleNamespace(inspect=Mock(return_value=status), summary=Mock(return_value="Scout Cap\nSetup ready"))
+            menu = menu_functions({"show_scout_cap"}, LCD=SimpleNamespace(display_type="CARDPUTER_320"),
+                                  Dialog=Mock(), Dialog_info=Mock(), getButton=Mock(side_effect=["KEY_DOWN_PIN", button]),
+                                  launch_quartermaster=Mock(), _wait_for_button_release=Mock(),
+                                  _mark_user_activity=Mock(), RenderCurrentMenuOnce=Mock(), mark_display_dirty=Mock())
+            with self.subTest(button=button), patch.object(payloads, "_scout_helper", helper, create=True):
+                menu["show_scout_cap"]()
+                helper.inspect.assert_called_once_with("CARDPUTER_320")
+                helper.summary.assert_called_once_with(status)
+                menu["Dialog_info"].assert_called_once_with("Scout Cap\nSetup ready\nOK: Quartermaster / Esc: Back", wait=False)
+                self.assertEqual(menu["launch_quartermaster"].call_count, int(button == "KEY_PRESS_PIN"))
+                menu["RenderCurrentMenuOnce"].assert_called_once()
+                menu["mark_display_dirty"].assert_called_once()
+                menu["Dialog"].assert_not_called()
+
+    def test_scout_page_rejects_other_displays_before_loading_the_helper(self):
+        for display in ("ST7735_128", "ST7789_240", "unknown"):
+            menu = menu_functions({"show_scout_cap"}, LCD=SimpleNamespace(display_type=display),
+                                  Dialog=Mock(), _wait_for_button_release=Mock(), _mark_user_activity=Mock(),
+                                  RenderCurrentMenuOnce=Mock(), mark_display_dirty=Mock(), launch_quartermaster=Mock())
+            with self.subTest(display=display), patch("builtins.__import__", side_effect=AssertionError("Unexpected helper import")):
+                menu["show_scout_cap"]()
+            menu["Dialog"].assert_called_once_with("Scout Cap needs\nCardputerZero.")
+            menu["launch_quartermaster"].assert_not_called()
+            menu["RenderCurrentMenuOnce"].assert_called_once()
+
+    def test_scout_menu_visibility_and_dispatch_leave_other_payloads_available(self):
+        with tempfile.TemporaryDirectory() as folder:
+            payloads = Path(folder)
+            scout = os.path.join("hardware", "Scout-Cap.py")
+            regular = os.path.join("reconnaissance", "Quartermaster.py")
+            for name in (scout, regular, "example.py"):
+                path = payloads / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            for display in ("CARDPUTER_320", "ST7735_128", "ST7789_240"):
+                state, show = Mock(), Mock()
+                menu = menu_functions({"list_payloads", "list_payloads_by_category", "_build_flat_payload_list", "exec_payload"},
+                                      os=os, LCD=SimpleNamespace(display_type=display), _flat_payload_map={},
+                                      default=SimpleNamespace(payload_path=str(payloads)),
+                                      show_scout_cap=show, _write_payload_state=state)
+                with self.subTest(display=display):
+                    listing = menu["list_payloads"]()
+                    self.assertEqual(scout in listing, display == "CARDPUTER_320")
+                    self.assertIn(regular, listing)
+                    self.assertIn("example.py", listing)
+                    categories = menu["list_payloads_by_category"]()
+                    self.assertEqual(scout in categories.get("hardware", []), display == "CARDPUTER_320")
+                    self.assertEqual(" Scout-Cap" in menu["_build_flat_payload_list"](), display == "CARDPUTER_320")
+                    # Old favorites and direct requests still pass through the page's platform guard.
+                    route = os.path.join("hardware", "..", "hardware", "Scout-Cap")
+                    menu["exec_payload"](route)
+                    show.assert_called_once_with()
+                    self.assertEqual([call.args for call in state.call_args_list], [(True, route), (False,)])
+                    show.side_effect = RuntimeError("page interrupted")
+                    with self.assertRaises(RuntimeError):
+                        menu["exec_payload"](route)
+                    self.assertEqual(state.call_args.args, (False,))
+
+    def test_scout_saved_favorite_and_autostart_are_retained_but_inactive_on_diy(self):
+        tree = ast.parse((ROOT / "raspyjack.py").read_text(encoding="utf-8"))
+        menu_class = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "DisposableMenu")
+        methods = [node for node in menu_class.body if getattr(node, "name", None) in ("_inject_favorites", "_inject_autostart")]
+        with tempfile.TemporaryDirectory() as folder:
+            payloads = Path(folder)
+            scout, regular = os.path.join("hardware", "Scout-Cap.py"), os.path.join("reconnaissance", "Quartermaster.py")
+            for name in (scout, regular):
+                path = payloads / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            for display in ("CARDPUTER_320", "ST7735_128", "ST7789_240"):
+                launch = Mock()
+                env = dict(os=os, json=json, partial=partial, exec_payload=launch,
+                           LCD=SimpleNamespace(display_type=display),
+                           default=SimpleNamespace(payload_path=str(payloads), install_path=folder + os.sep))
+                exec(compile(ast.Module(methods, []), "raspyjack.py", "exec"), env)
+                menu = SimpleNamespace(menu={"a": ([" Payload", "ap"], [" Lock", "lock"])}, _fav_labels=set())
+                files = mock_open(read_data=json.dumps({"favorites": [scout, regular], "autostart": scout}))
+                with self.subTest(display=display), patch("builtins.open", files):
+                    env["_inject_favorites"](menu)
+                    env["_inject_autostart"](menu)
+                labels = [entry[0] for entry in menu.menu["a"]]
+                self.assertEqual(" Scout-Cap" in labels, display == "CARDPUTER_320")
+                self.assertIn(" Quartermaster", labels)
+                self.assertEqual(launch.call_count, int(display == "CARDPUTER_320"))
+                files().write.assert_not_called()
 
     def test_first_launch_cancellation_install_failure_and_retry(self):
         for target, display in (("cardputer", "CARDPUTER_320"), ("pi", "ST7735_128"), ("pi", "ST7789_240")):

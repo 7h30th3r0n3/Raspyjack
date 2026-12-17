@@ -4208,14 +4208,43 @@ def launch_quartermaster():
                     _setup_gpio()
     finally:
         screen_lock.clear()
-    # evdev delivers separate events to each reader. No RaspyJack menu polls during the child.
+    # Each evdev reader gets its own events; discard the child's exit key before the menu resumes.
     rj_input.flush()
+    if _HAS_EVDEV:
+        _evdev.reclaim_after_payload()
+    _prev_key_state.clear()
+    _set_last_button(None, time.time())
     _wait_for_button_release()
     _mark_user_activity()
     RenderCurrentMenuOnce()
     mark_display_dirty()
     if problem:
         Dialog(problem)
+
+
+def show_scout_cap():
+    """Show setup readiness without claiming the Scout UART or the GPS connection."""
+    try:
+        if getattr(LCD, "display_type", "") != "CARDPUTER_320":
+            Dialog("Scout Cap needs\nCardputerZero.")
+            return
+        from payloads import _scout_helper
+
+        status = _scout_helper.inspect(LCD.display_type)
+        _wait_for_button_release()
+        Dialog_info(_scout_helper.summary(status) + "\nOK: Quartermaster / Esc: Back", wait=False)
+        while True:
+            button = getButton()
+            if button in ("KEY3_PIN", "KEY_LEFT_PIN"):
+                return
+            if button == "KEY_PRESS_PIN":
+                launch_quartermaster()
+                return
+    finally:
+        _wait_for_button_release()
+        _mark_user_activity()
+        RenderCurrentMenuOnce()
+        mark_display_dirty()
 
 
 def quick_wifi_toggle():
@@ -4269,6 +4298,9 @@ def list_payloads():
                 if not f.endswith(".py") or f.startswith("_"):
                     continue
                 rel_path = os.path.join(rel_dir, f) if rel_dir != "." else f
+                if rel_path == os.path.join("hardware", "Scout-Cap.py") and \
+                        getattr(globals().get("LCD"), "display_type", "") != "CARDPUTER_320":
+                    continue
                 payloads.append(rel_path)
     except FileNotFoundError:
         os.makedirs(default.payload_path, exist_ok=True)
@@ -4365,8 +4397,17 @@ def exec_payload(filename: str, *args) -> None:
         print(f"[PAYLOAD] ✗ File not found: {full}")
         return                                       # nothing to launch
 
+    relative = os.path.normpath(os.path.relpath(full, default.payload_path))
+    if relative == os.path.join("hardware", "Scout-Cap.py"):
+        _write_payload_state(True, filename)
+        try:
+            show_scout_cap()
+        finally:
+            _write_payload_state(False)
+        return
+
     # The separate app needs exclusive ownership of the HAT's joystick and SPI.
-    if os.path.relpath(full, default.payload_path) == "reconnaissance/Quartermaster.py":
+    if relative == os.path.join("reconnaissance", "Quartermaster.py"):
         _write_payload_state(True, filename)
         try:
             launch_quartermaster()
@@ -4615,6 +4656,9 @@ class DisposableMenu:
             if not os.path.isfile(full):
                 stale.append(fav_path)
                 continue
+            if os.path.normpath(os.path.relpath(full, default.payload_path)) == os.path.join("hardware", "Scout-Cap.py") and \
+                    getattr(globals().get("LCD"), "display_type", "") != "CARDPUTER_320":
+                continue  # Keep the saved favorite for its CardputerZero; do not show it on a DIY image.
             name = os.path.splitext(os.path.basename(fav_path))[0]
             label = f" {name}"  # same format as payload menu
             self._fav_labels.add(label)
@@ -4649,6 +4693,10 @@ class DisposableMenu:
         full = os.path.join(default.payload_path, autostart_payload)
         if not full.endswith(".py"):
             full += ".py"
+
+        if os.path.normpath(os.path.relpath(full, default.payload_path)) == os.path.join("hardware", "Scout-Cap.py") and \
+                getattr(globals().get("LCD"), "display_type", "") != "CARDPUTER_320":
+            return
  
         # Start payload if configured
         if os.path.isfile(full) and autostart_payload != "":
