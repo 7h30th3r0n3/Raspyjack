@@ -772,7 +772,6 @@ WantedBy=multi-user.target
 UNIT
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now raspyjack-device.service
 
 # WebUI HTTP server
 WEBUI_SERVICE=/etc/systemd/system/raspyjack-webui.service
@@ -801,7 +800,6 @@ WantedBy=multi-user.target
 UNIT
 
 sudo systemctl daemon-reload
-sudo systemctl enable --now raspyjack-webui.service
 
 # ───── 5-c ▸ optional TLS reverse proxy (Caddy) ─────────────
 step "Setting up optional HTTPS reverse proxy with Caddy ..."
@@ -821,7 +819,7 @@ fi
 
 # Install Caddy auto-config service (skip if already present)
 if [ "$TLS_SETUP_OK" -eq 1 ]; then
-  if [[ -f /usr/local/sbin/raspyjack-caddy-autoconfig.sh ]] && systemctl is-enabled raspyjack-caddy-autoconfig.service >/dev/null 2>&1; then
+  if [[ -f /usr/local/sbin/raspyjack-caddy-autoconfig.sh && -f /etc/systemd/system/raspyjack-caddy-autoconfig.service ]]; then
     info "Caddy auto-config service already installed"
   else
     step "Installing Caddy auto-config service …"
@@ -893,21 +891,25 @@ UNIT
 
     sudo systemctl daemon-reload
     sudo systemctl enable raspyjack-caddy-autoconfig.service
-    # Run it now to generate the initial Caddyfile
-    sudo /usr/local/sbin/raspyjack-caddy-autoconfig.sh
+    # Running it restarts Caddy, which must not happen in "off" mode.
+    if [ "$(python3 /root/Raspyjack/webui_mode.py /root/Raspyjack/gui_conf.json 2>/dev/null)" != "off" ]; then
+      sudo /usr/local/sbin/raspyjack-caddy-autoconfig.sh
+    fi
   fi
 fi
 
-if [ "$TLS_SETUP_OK" -eq 1 ]; then
-  if ! sudo systemctl enable --now caddy.service; then
-    warn "Failed to enable/start caddy.service; keeping HTTP services active."
+step "Applying WebUI services mode ..."
+if ! sudo bash /root/Raspyjack/scripts/set_webui_mode.sh; then
+  warn "Could not apply the WebUI services mode cleanly."
+  if [ "$TLS_SETUP_OK" -eq 1 ] && ! systemctl is-active --quiet caddy.service; then
+    warn "Failed to start caddy.service; keeping HTTP services active."
     TLS_SETUP_OK=0
   fi
 fi
 
 if [ "$TLS_SETUP_OK" -eq 1 ]; then
-  info "HTTPS proxy is enabled. Access WebUI at: https://<device-ip>/"
-  info "Caddy auto-config will detect all IPs on every boot."
+  info "HTTPS proxy is configured. Access WebUI at: https://<device-ip>/ (when running; see WEBUI_MODE)"
+  info "Caddy auto-config will detect all IPs on every start."
 else
   warn "TLS setup incomplete. WebUI remains available on: http://<device-ip>:8080"
   warn "Manual remediation: sudo apt-get install caddy && sudo systemctl restart caddy"

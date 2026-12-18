@@ -6,6 +6,7 @@ python3 -m py_compile \
   raspyjack.py \
   device_server.py \
   web_server.py \
+  webui_mode.py \
   input_events.py \
   rj_input.py \
   evdev_keys.py \

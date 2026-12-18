@@ -28,6 +28,7 @@ import time
 import sys
 import requests  # For Discord webhook integration
 import rj_input  # Virtual input bridge (WebSocket → Unix socket)
+from webui_mode import apply_webui_mode, merge_webui_mode, read_webui_mode
 
 # WiFi Integration - Add dual interface support
 try:
@@ -803,6 +804,30 @@ def Leave(poweroff: bool = False) -> None:
     sys.exit(0)
 
 
+WEBUI_MODE_DESCRIPTIONS = {
+    "always": "Always on\nWebUI runs at boot\nand stays up when\nthe app is closed",
+    "with-app": "With app only\nWebUI runs only\nwhile RaspyJack\nis open",
+    "off": "Off\nWebUI never runs\n(web access\ndisabled)",
+}
+
+
+def SetWebuiMode(mode):
+    Dialog_info("Applying...", wait=True)
+    status, detail = apply_webui_mode(
+        mode, default.config_file, os.path.join(os.path.dirname(os.path.abspath(__file__)), "scripts", "set_webui_mode.sh")
+    )
+    if status == "ok":
+        Dialog_info(f"Applied:\n{WEBUI_MODE_DESCRIPTIONS[mode]}", wait=False, timeout=5)
+    elif status == "fallback":
+        Dialog_info(f"Saved: {mode}\nNeeds the systemd\ninstall, so running\nas Always on", wait=False, timeout=5)
+    else:
+        Dialog_info(f"WebUI mode failed:\n{detail[:60]}", wait=False, timeout=5)
+
+
+def ShowWebuiMode():
+    Dialog_info(f"Current mode:\n{WEBUI_MODE_DESCRIPTIONS[read_webui_mode(default.config_file)]}", wait=False, timeout=5)
+
+
 def Restart():
     print("Restarting the UI!")
     Dialog("Restarting!", False)
@@ -1078,6 +1103,7 @@ def SaveConfig() -> None:
             "random_screensaver": _random_screensaver,
         },
     }
+    merge_webui_mode(data, default.config_file)
     print(json.dumps(data, indent=4, sort_keys=True))
     _write_config_atomic(data)
     print("Config has been saved!")
@@ -4511,7 +4537,14 @@ class DisposableMenu:
 
         "af": (
             [" Shutdown system", [Leave, True]],
-            [" Restart UI",      Restart]
+            [" Restart UI",      Restart],
+            [" WebUI services",  "afa"]
+        ),
+        "afa": (
+            [" Always on",    partial(SetWebuiMode, "always")],
+            [" Only with app", partial(SetWebuiMode, "with-app")],
+            [" Off",            partial(SetWebuiMode, "off")],
+            [" Current mode?", ShowWebuiMode]
         ),
 
         "ah": (

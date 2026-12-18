@@ -1,1 +1,4 @@
 install_raspyjack.sh text eol=lf
+scripts/*.sh text eol=lf
+scripts/packaging/postinst text eol=lf
+scripts/packaging/preinst text eol=lf
