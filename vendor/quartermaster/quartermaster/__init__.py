@@ -1,4 +1,7 @@
 """Quartermaster: Wi-Fi and Bluetooth wardriver for the M5Stack CardputerZero."""
 
-__version__ = "1.4.23~raspyjack1"
+__version__ = "1.5.9"
 APP_NAME = "Quartermaster"
+
+# 6974207365656d73207468617420692077696c6c20666f7265766572206f636375
+# 707920737061636520696e20796f7572206d696e642c2072656e74667265652e

@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: MIT
+// CardputerZero one-boot Scout GPIO diagnostic. This overlay needs a controlled reboot.
+// It changes SPI chip-select allocation only; it does not create a UART or I2C bus.
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "brcm,bcm2835";
+
+    fragment@0 {
+        target = <&spi0>;
+        __overlay__ {
+            // Preserve the LCD on CS0. Do not request physical BCM7 or BCM22.
+            cs-gpios = <&gpio 8 1>;
+        };
+    };
+
+    fragment@1 {
+        target = <&spi0_cs_pins>;
+        __overlay__ {
+            brcm,pins = <8>;
+        };
+    };
+
+    fragment@2 {
+        target = <&spidev1>;
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+
+    fragment@3 {
+        target-path = "/gpio-spi-cs";
+        __overlay__ {
+            status = "disabled";
+        };
+    };
+};

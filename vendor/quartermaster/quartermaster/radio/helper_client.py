@@ -32,7 +32,7 @@ class HelperError(RuntimeError):
 
 
 def wanted(cfg):
-    return any(cfg.get(key) is True for key in SETTINGS)
+    return cfg.get("deep_scan") == "debug" or any(cfg.get(key) is True for key in SETTINGS)
 
 
 def words(state, detail="", diy=False):
@@ -58,6 +58,7 @@ class Client:
         self._waiting = {}
         self._next_id = 0
         self._chunked = None
+        self.features = None
 
     @staticmethod
     def _unix(path):
@@ -205,7 +206,10 @@ def connect(path=SOCKET, client=Client):
             return None, "no_group", ""
         return None, "error", str(exc)[:80]
     try:
-        opened.request("hello", timeout=5)
+        hello = opened.request("hello", timeout=5)
+        features = hello.get("features", [])
+        opened.features = frozenset(item for item in features if isinstance(item, str)) \
+            if isinstance(features, list) else frozenset()
     except HelperError as exc:
         opened.close()
         text = str(exc)

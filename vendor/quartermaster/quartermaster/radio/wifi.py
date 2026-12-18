@@ -141,6 +141,8 @@ def channel_of(freq):
         return 14
     if 5000 <= freq <= 5900:
         return (freq - 5000) // 5
+    if freq == 5935:
+        return 2
     if 5955 <= freq <= 7115:
         return (freq - 5950) // 5
     return None
@@ -370,6 +372,8 @@ class AdapterScanner:
         self.blind = 0              # sweeps in a row that the events did not tell of: from two on, poll instead
         self._read_at = None
         self._handed = {}
+        self._helper_error = ""
+        self._direct_error = ""
 
     def _run(self, args, timeout=20, text=True):
         if not text:
@@ -378,7 +382,13 @@ class AdapterScanner:
 
     def scan(self):
         started = self.clock()
+        if self.adapter.get("scan_error"):
+            raise ScanUnavailable(self.adapter["scan_error"])
+        freqs = self.adapter.get("scan_freqs")
+        if freqs is not None and not freqs:
+            raise ScanUnavailable("No enabled channels for the selected bands")
         text = None
+        self._helper_error = ""
         helper = self.adapter.get("helper")
         if helper is not None:
             text = self._helper_sweep(helper)
@@ -387,14 +397,22 @@ class AdapterScanner:
         if text is None and self.direct is not False:
             # A direct trigger returns when the sweep ends, with fresh results. It needs
             # CAP_NET_ADMIN; without it NetworkManager triggers the sweep instead.
-            result = self._run(["iw", "dev", self.interface, "scan"])
+            command = ["iw", "dev", self.interface, "scan"]
+            if freqs is not None:
+                command += ["freq"] + [str(freq) for freq in freqs]
+            result = self._run(command)
             if result.returncode == 0:
                 self.direct, self.method, text = True, "iw", result.stdout
-            elif "not permitted" in (result.stderr or "").lower() or "(-1)" in (result.stderr or ""):
-                self.direct = False
-            elif "busy" not in (result.stderr or "").lower() and self.direct is None:
-                self.direct = False
+            else:
+                self._direct_error = ((result.stderr or "").strip() or "direct scan failed").splitlines()[-1][:80]
+                if "not permitted" in self._direct_error.lower() or "(-1)" in self._direct_error:
+                    self.direct = False
+                elif "busy" not in self._direct_error.lower() and self.direct is None:
+                    self.direct = False
         if text is None:
+            if freqs is not None:
+                detail = self._helper_error or self.adapter.get("scan_helper_error") or self._direct_error
+                raise ScanUnavailable(detail or "Selected-band scans need the radio helper. Update Quartermaster.")
             text = self._managed_sweep(started)
             self.method = "nm+iw"
         read = self.clock()
@@ -415,6 +433,8 @@ class AdapterScanner:
         networks = []
         for net in parse_iw_scan(recent(text, limit)):
             stamp = net.pop("stamp")
+            if "scan_bands" in self.adapter and net["band"] not in self.adapter["scan_bands"]:
+                continue
             if net["rssi"] is None or (net["last_seen_ms"] is not None and net["last_seen_ms"] > limit):
                 continue
             if stamp is not None:
@@ -430,16 +450,64 @@ class AdapterScanner:
 
     def _helper_sweep(self, helper):
         """A sweep the radio helper starts, when Direct scans is on. None sends the adapter back to the usual way."""
-        from quartermaster.radio.helper_client import HelperError
-        try:
-            text = helper.request("scan", iface=self.interface)["text"]
-        except HelperError as exc:
-            self.last_error = str(exc)[:80]
-            if "busy" not in str(exc).lower():
-                self.adapter = dict(self.adapter, helper=None)
+        from quartermaster.radio.helper_client import HelperError, TIMEOUT
+        freqs = self.adapter.get("scan_freqs")
+        features = getattr(helper, "features", None)
+        if freqs is not None and features is not None and "scan_freqs" not in features:
+            self._helper_error = "Radio helper needs updating. Close Quartermaster, update and restart."
             return None
-        self.method = "helper"
-        return text
+        args = {"iface": self.interface}
+        if freqs is not None:
+            args["freqs"] = list(freqs)
+        events = self.events if freqs is not None and self.events is not None and self.events.start() else None
+        deadline = self.clock() + TIMEOUT
+        # NetworkManager may already have a scan in flight. Let it finish without disconnecting a network,
+        # changing its ownership, or widening the selected bands. Auto retains its existing fallback.
+        for attempt in range(8 if freqs is not None else 1):
+            if events is not None:
+                self._selected_scan_idle(events, deadline)
+                if self.halt.is_set():
+                    return ""
+                if self.clock() >= deadline:
+                    raise ScanUnavailable("Radio busy; retrying the selected bands")
+            try:
+                options = {"timeout": max(0.01, deadline - self.clock())} if events is not None else {}
+                text = helper.request("scan", **args, **options)["text"]
+            except HelperError as exc:
+                self._helper_error = str(exc)[:80]
+                busy = "busy" in str(exc).lower() or "(-16)" in str(exc)
+                if freqs is not None and busy:
+                    self.last_error = "Radio busy; waiting for the selected bands"
+                    if attempt < 7 and not self.halt.is_set():
+                        self.sleep(0.25)
+                        if not self.halt.is_set():
+                            continue
+                    raise ScanUnavailable("Radio busy; retrying the selected bands")
+                self.last_error = self._helper_error
+                if freqs is None and not busy:
+                    self.adapter = dict(self.adapter, helper=None)
+                return None
+            # iw's combined scan command can finish on a different interface's scan event. The selected
+            # radio may still be sweeping its later channels. Wait for this radio, then read its fresh cache.
+            waited = events is not None and self._selected_scan_idle(events, deadline)
+            if self.halt.is_set():
+                return ""
+            if waited:
+                text = self._text(self._dump())
+            self._helper_error = self.last_error = ""
+            self.method = "helper"
+            return text
+
+    def _selected_scan_idle(self, events, deadline):
+        """Wait only for this interface's active sweep, with the helper's original time budget and stop signal."""
+        waited = False
+        while not self.halt.is_set() and events.alive() and events.look(self.interface)[2]:
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                raise ScanUnavailable("Radio busy; waiting for this adapter's scan to finish")
+            waited = True
+            self.sleep(min(self.event_poll, remaining))
+        return waited
 
     def _managed_sweep(self, started):
         """Ask NetworkManager for a sweep and read the kernel's results when it is over. The kernel says when that
@@ -568,6 +636,7 @@ class WifiFleet:
         self.lock = threading.Lock()
         self.running = {}      # interface -> (scanner, stop event, initial delay)
         self._workers = {}     # includes unplugged interfaces until their in-flight scan finishes
+        self.performance = None
 
     @property
     def scanners(self):
@@ -575,7 +644,15 @@ class WifiFleet:
             return [entry[0] for entry in self.running.values()]
 
     def start(self):
-        self.refresh(self.adapters)
+        try:
+            self.refresh(self.adapters)
+        except BaseException:
+            # Earlier adapters may already be scanning when a later worker cannot start.
+            try:
+                self.stop()
+            except Exception:
+                faults.note("Cleaning up a failed Wi-Fi start")
+            raise
 
     def refresh(self, adapters):
         present = {a["interface"]: a for a in adapters}
@@ -600,9 +677,17 @@ class WifiFleet:
                     scanner.handover = self._handing(scanner, gone)
                 self.running[name] = (scanner, gone, self._delay(adapter))
                 if name not in self._workers:
-                    thread = threading.Thread(target=self._worker, args=(name,), daemon=True, name="wifi-" + name)
-                    self._workers[name] = thread
-                    thread.start()
+                    thread = None
+                    try:
+                        thread = threading.Thread(target=self._worker, args=(name,), daemon=True, name="wifi-" + name)
+                        self._workers[name] = thread
+                        thread.start()
+                    except BaseException:
+                        gone.set()
+                        del self.running[name]
+                        if thread is None or thread.ident is None:
+                            self._workers.pop(name, None)
+                        raise
             self._began = True
 
     def _handing(self, scanner, gone):
@@ -650,14 +735,20 @@ class WifiFleet:
         if delay and gone.wait(delay):
             return
         while not self.stopped.is_set() and not gone.is_set():
+            began, scanned = self.clock(), False
             try:
                 networks = scanner.scan()
+                scanned = True
+                if self.performance is not None:
+                    self.performance.sweep(scanner.adapter, self.clock() - began, True)
                 failures = 0
                 scanner.last_error = ""
                 if not gone.is_set():
                     self.sink(networks, scanner.adapter)
                 gone.wait(self.interval + self.spacing.get(scanner.interface, 0.0))
             except Exception as exc:
+                if not scanned and self.performance is not None:
+                    self.performance.sweep(scanner.adapter, self.clock() - began, False)
                 known = isinstance(exc, (ScanUnavailable, OSError, subprocess.SubprocessError))
                 if not known:
                     faults.note("Wi-Fi scan on %s" % scanner.interface)
@@ -675,11 +766,13 @@ class WifiFleet:
             threads = list(self._workers.values())
         deadline = time.monotonic() + 25
         for thread in threads:
-            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+            if thread.ident is not None:
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
         self.events.stop()
 
     def status(self):
         return [{"interface": s.interface, "method": s.method, "sweeps": s.sweeps,
                  "sweep_seconds": s.last_sweep_seconds, "error": s.last_error,
-                 "label": s.adapter.get("label", ""), "bands": s.adapter.get("bands", [])}
+                 "label": s.adapter.get("label", ""), "bands": s.adapter.get("bands", []),
+                 "scan_choice": s.adapter.get("scan_choice", "auto")}
                 for s in self.scanners]

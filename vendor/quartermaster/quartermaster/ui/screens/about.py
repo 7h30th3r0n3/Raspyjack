@@ -1,6 +1,8 @@
 """About, Check for updates, and the tips."""
 
 
+
+from quartermaster.system.language import message as ui_message
 from quartermaster import __version__
 from quartermaster.online import updates_check
 from quartermaster.ui.gfx import (AMBER, CONTENT_BOTTOM, FAINT, GOLD, GREEN, MUTED, TEXT, W, font,
@@ -21,7 +23,7 @@ class Updates(Screen):
     COLORS = {updates_check.LATEST: GREEN, updates_check.STORE: GOLD, updates_check.GITHUB: GOLD}
 
     def hints(self, app):
-        return [("OK", "Check again"), ("Esc", "Back")]
+        return [("OK", "Check again"), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         state, text = app.update_state()
@@ -49,13 +51,14 @@ class About(Screen):
     title = "ABOUT"
 
     def hints(self, app):
-        return [("T", "Tips"), ("Esc", "Back")]
+        return [("T", "Tips"), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         c.paste(c.art("quartermaster-logo-dark.png", (120, 84)), (8, TOP + 3))
         c.text((126, TOP + 2), "Quartermaster", font("display", 17), GOLD)
         c.text((126, TOP + 23), "Version %s" % __version__, font("ui", 10), TEXT)
-        c.text((126, TOP + 36), "Wardriver for every radio", font("ui", 9), MUTED)
+        c.text((126, TOP + 36), "Local test preview" if "~" in __version__ else "Wardriver for every radio",
+               font("ui", 9), MUTED)
         c.text((126, TOP + 47), "for the Raspberry Pi" if app.square else "for the CardputerZero", font("ui", 9), MUTED)
         c.text((126, TOP + 60), REPO, font("ui", 7), FAINT)
         for i, line in enumerate(c.wrap(THANKS, W - 134, font("ui", 7))[:3]):
@@ -82,24 +85,28 @@ class Tips(Details):
         controls = [
             ("F  X  Z  C", "Up, down, left, right. The arrow keys work too."),
             ("OK", "Open or confirm"),
-            ("Esc", "Back"),
+            ("Esc", ui_message("Back")),
             ("Sym", "Then a key: the symbol printed on it"),
             ("Tab", "In a text box: lists every symbol"),
             ("Space", "Start or stop a wardrive from the menu"),
         ]
-        battery_help = ("At 5 % battery a running wardrive is saved in full and keeps recording. "
-                        "When the battery is almost empty, a running wardrive is saved and Quartermaster closes, "
-                        "so that the Cardputer can switch off safely.")
+        battery_help = ("At 5 % off the charger, a loud alarm sounds. Quartermaster saves and stops the wardrive. "
+                        "At 3 % Quartermaster closes so the Cardputer can switch off safely.")
         if app.square:
             battery_help = ("When a system battery gauge reports 5 %, a running wardrive is saved in full and "
                             "keeps recording. Almost empty, a running wardrive is saved and Quartermaster closes.")
             controls = [("Joystick", "Move through menus. Press the stick or K1 to select."),
                         ("K2", "Go back."),
-                        ("K3", "Open actions. Choose Pan details to read a wider screen."),
-                        ("Text", "K3 opens the keyboard. Move to a character and press K1. K3 closes it."),
+                        ("K3", "Tap for Home. Hold for actions or Check controls."),
+                        ("Text", "Hold K3 for the keyboard. Press K1 to type. K2 closes it."),
                         ("USB", "An external keyboard works too.")]
-        return [("", "Keys", GOLD), *controls,
-            ("", "Wardrive", GOLD),
+            if app.square.handheld:
+                controls = [("D-pad", "Move through menus."), ("A", "Select or confirm."),
+                            ("B", "Go back. On the main menu, open the quit prompt."),
+                            ("X", "Open actions or open the on-screen keyboard."),
+                            ("Text", "Move to a character and press A. Press X to close the keyboard.")]
+        return [("", ui_message("Keys"), GOLD), *controls,
+            ("", ui_message("Wardrive"), GOLD),
             ("", "Every Wi-Fi adapter scans at once, with Bluetooth beside them. Rows are logged only with a GPS "
                  "fix, so WiGLE accepts every one.", MUTED),
             ("", "Each device is listed once. Its strongest and weakest sightings are always written, which is "
@@ -108,10 +115,10 @@ class Tips(Details):
             ("", "Uploads", GOLD),
             ("", "Add your keys once under Settings > Keys. Finished logs are then sent to WiGLE, WDGWars and "
                  "Wardrift whenever the device is online.", MUTED),
-            ("", "Stats", GOLD),
+            ("", ui_message("Stats"), GOLD),
             ("", "Your own numbers and ranks on WiGLE, WDGWars and Wardrift, one page each. WiGLE and WDGWars "
                  "answer with your upload keys. Wardrift asks you to sign in once.", MUTED),
-            ("", "Recon", GOLD),
+            ("", ui_message("Recon"), GOLD),
             ("", "Watches for cameras, trackers and other surveillance gear. It never runs together with a "
                  "wardrive.", MUTED),
             ("", "A match is broadcast evidence, not proof of recording, intent or ownership.", FAINT),

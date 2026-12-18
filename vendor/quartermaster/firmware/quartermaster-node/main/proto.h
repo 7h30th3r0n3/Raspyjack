@@ -57,6 +57,7 @@ typedef struct {
 
 typedef struct {
     char id[13];
+    char legacy_id[13];
     const char *fw;
     unsigned rev_major, rev_minor;
     unsigned flash_mb, psram_mb;
@@ -112,6 +113,8 @@ int proto_text(char *out, size_t cap, int len, const char *s, size_t max);
 unsigned proto_freq(unsigned channel);
 
 int proto_hello(char *out, size_t cap, const proto_hello_t *h);
+/* Optional identity metadata; zero means the legacy identity is unchanged. */
+int proto_identity(char *out, size_t cap, const proto_hello_t *h);
 int proto_wifi(char *out, size_t cap, uint32_t seq, uint32_t age, const proto_wifi_t *w);
 int proto_ble(char *out, size_t cap, uint32_t seq, uint32_t age, const proto_ble_t *b);
 int proto_status(char *out, size_t cap, uint32_t seq, const proto_status_t *s);
@@ -123,6 +126,7 @@ int proto_country_ok(const char *cc);
 const char *proto_plan(const proto_cmd_t *c, proto_plan_t *p);
 const char *proto_led(const proto_cmd_t *c, proto_led_t *l);
 void proto_led_pins(uint64_t mask);
+int proto_led_pin_ok(unsigned g);
 const char *proto_ident(const proto_cmd_t *c, unsigned *seconds);
 void proto_default_plan(proto_plan_t *p, const char *country);
 void proto_split(const proto_plan_t *p, uint16_t *a2, uint32_t *a5, uint16_t *p2, uint32_t *p5);

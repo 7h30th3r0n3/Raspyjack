@@ -29,7 +29,7 @@ import subprocess
 import threading
 import time
 
-from quartermaster.aircraft import adsb, mode_s
+from quartermaster.aircraft import adsb, hackrf, mode_s
 from quartermaster.logbook import wigle
 from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.system import faults, hardware
@@ -443,10 +443,14 @@ class Viewer:
 
     def __init__(self, root, gps, drive=None, launcher=subprocess.Popen, which=shutil.which,
                  dongles=hardware.rtl_sdr_dongles, feeds=adsb.SYSTEM_FEEDS, out=None, cpus=os.cpu_count, kill=None,
-                 tools=shutil.which, clock=time.time, mono=None, epoch=None, threads=True, diy=False):
+                  tools=shutil.which, clock=time.time, mono=None, epoch=None, threads=True, diy=False,
+                  source="auto", serial="", hackrfs=None):
         self.folder, self.gps = folder(root), gps
         self.words = PI_WORDS if diy else WORDS
         self.drive = drive or (lambda: None)
+        self.source, self.serial = source, serial
+        self.hackrfs = hackrfs or hackrf.devices
+        self._hackrf_serial, self._source_detail, self._unplugged = "", "", False
         self.launcher, self.which, self.dongles, self.feeds = launcher, which, dongles, feeds
         self.out, self.cpus, self.kill, self.tools, self.clock = out, cpus, kill, tools, clock
         self.mono = mono or (lambda: time.monotonic())
@@ -534,15 +538,21 @@ class Viewer:
                 self._detach()
                 self.feed = None
                 self.state = STARTING if getattr(drive, "_sky_waiting", False) else NO_DRIVE
+                self._source_detail = ""
                 return
             if self._tapped is not receiver:
                 self._detach()
                 receiver.tap, self._tapped = self.take, receiver
             self.feed = receiver.feed if receiver.decoder is None else None
             self.state = receiver.state
+            self._source_detail = receiver.status()["detail"] if getattr(receiver, "source", "auto") == "hackrf" \
+                and self.state != adsb.RUNNING else ""
             return
         self._detach()
         self.shared = False
+        if self.source == "hackrf":
+            self._connect_hackrf()
+            return
         proc = self.proc
         if proc is not None:
             if proc.poll() is not None:
@@ -585,6 +595,51 @@ class Viewer:
         self.proc, self._listener, self._said, self.state = proc, listener, said, adsb.RUNNING
         listener.start()
 
+    def _connect_hackrf(self):
+        found = self.hackrfs()
+        proc = self.proc
+        if proc is not None:
+            plugged = adsb.hackrf_present(found, self._hackrf_serial or self.serial)
+            if not plugged:
+                self._unplugged = True
+                adsb.end(proc, self.kill)
+            if proc.poll() is not None:
+                self.state, self._source_detail = adsb.hackrf_stopped(proc, plugged)
+                self._end()
+                self._failed_at = self.mono()
+            return
+        self.feed = None
+        try:
+            device = hackrf.select_device(found, self._hackrf_serial or self.serial)
+        except (hackrf.Unavailable, ValueError) as exc:
+            self.state = adsb.BUSY if found and not (self._hackrf_serial or self.serial) else adsb.NO_DONGLE
+            self._source_detail, self._unplugged = str(exc), True
+            return
+        if self._failed_at is not None and not self._unplugged and self.mono() - self._failed_at < RETRY_SECONDS:
+            return
+        self._unplugged = False
+        try:
+            tools = adsb.hackrf_tools(self.which)
+        except hackrf.Unavailable as exc:
+            self.state, self._source_detail = adsb.NO_TOOLS, str(exc)
+            self._failed_at = self.mono()
+            return
+        if self._stop.is_set():
+            return
+        try:
+            proc = hackrf.Transport(tools, device["serial"], prefix=adsb.calm(None, self.tools), launcher=self.launcher)
+        except (hackrf.Unavailable, OSError, subprocess.SubprocessError) as exc:
+            self.state = adsb.BUSY if isinstance(exc, hackrf.Busy) else adsb.FAILED
+            self._source_detail = str(exc) if isinstance(exc, hackrf.Unavailable) else "Could not start HackRF reception"
+            self._failed_at = self.mono()
+            return
+        with adsb._children_lock:
+            adsb._children.add(proc)
+        listener = threading.Thread(target=self._hear, args=(proc.stdout,), daemon=True, name="hackrf-viewer")
+        self.proc, self._listener, self._said, self.state = proc, listener, None, adsb.RUNNING
+        self._hackrf_serial, self._source_detail = device["serial"], "Listening with HackRF (experimental)"
+        listener.start()
+
     def _hear(self, stream):
         try:
             adsb.listen(stream, _Nothing(), self._pipe, self.mono, tap=self.take)
@@ -606,6 +661,8 @@ class Viewer:
                     stream.close()
                 except OSError:
                     pass
+                if isinstance(proc, hackrf.Transport):
+                    proc.close()
 
     def _drain(self):
         """Decode what was heard since the last look, and write it to the capture when one runs."""
@@ -831,7 +888,8 @@ class Viewer:
 
     def status(self):
         capture = self.capture
-        words = SHARED if self.shared and self.state == adsb.RUNNING else self.words.get(self.state, "")
+        words = self._source_detail or (SHARED if self.shared and self.state == adsb.RUNNING else
+                                       self.words.get(self.state, ""))
         return {"state": self.state, "detail": words, "shared": self.shared, "aircraft": len(self.seen),
                 "frames": self.frames, "raw": self.feed is None, "listening": self.state in (adsb.RUNNING, adsb.SYSTEM),
                 "capture": None if capture is None else {"name": capture.stem, "points": capture.points,

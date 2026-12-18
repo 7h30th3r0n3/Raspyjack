@@ -3,18 +3,21 @@
 set -eu
 
 usage() {
-    echo "Usage: $0 --target pi|cardputer [--build-only DIR]" >&2
+    echo "Usage: $0 --target pi|cardputer [--build-only DIR] [--repair]" >&2
     exit 2
 }
 
 target=
 output=
+repair=0
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --target) [ "$#" -ge 2 ] && [ -z "$target" ] || usage
             target=$2; shift 2 ;;
         --build-only) [ "$#" -ge 2 ] && [ -n "$2" ] && [ -z "$output" ] || usage
             output=$2; shift 2 ;;
+        --repair) [ "$repair" = 0 ] || usage
+            repair=1; shift ;;
         *) usage ;;
     esac
 done
@@ -61,12 +64,18 @@ if [ ! -f "$deb" ] || [ "$(dpkg-deb -f "$deb" Package)" != "$package" ]; then
     echo "The bundled Quartermaster build did not produce the expected package." >&2
     exit 1
 fi
-if installed "$package" && [ -x "$launcher" ]; then
+if installed "$package"; then
     current=$(dpkg-query -W -f='${Version}' "$package")
     bundled=$(dpkg-deb -f "$deb" Version)
     if dpkg --compare-versions "$current" ge "$bundled"; then
-        echo "Quartermaster $current is already installed."
-        exit 0
+        if [ "$repair" = 0 ] && [ -x "$launcher" ]; then
+            echo "Quartermaster $current is already installed."
+            exit 0
+        fi
+        if dpkg --compare-versions "$current" gt "$bundled"; then
+            echo "Keeping the newer Quartermaster $current. Reinstall its matching Pi or Cardputer package to repair it." >&2
+            exit 1
+        fi
     fi
 fi
 chmod 0755 "$scratch"

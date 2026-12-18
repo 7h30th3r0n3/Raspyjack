@@ -16,6 +16,11 @@
 static SemaphoreHandle_t done;
 static TaskHandle_t task;
 static seen_t seen;
+#if NODE_SCOUT_GPIO_FLOW
+/* A late completion has no batch identity in this semaphore path. Once a
+ * timeout occurs, do not regain position confidence merely from another token. */
+static bool scan_timing_ambiguous;
+#endif
 
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
@@ -31,7 +36,11 @@ static uint16_t flags_of(const wifi_ap_record_t *r)
            (r->phy_11ac ? WF_11AC : 0) | (r->phy_11ax ? WF_11AX : 0) | (r->ftm_responder ? WF_FTM : 0);
 }
 
-static void results(uint32_t t, uint32_t gen)
+static void results(uint32_t t, uint32_t gen
+#if NODE_SCOUT_GPIO_FLOW
+                    , uint32_t started, uint32_t finished, bool interval_known
+#endif
+)
 {
     wifi_ap_record_t r;
     TickType_t wait = pdMS_TO_TICKS(RESULT_WAIT_MS);
@@ -56,7 +65,13 @@ static void results(uint32_t t, uint32_t gen)
         memcpy(w.bssid, r.bssid, 6);
         w.ssid_len = strnlen((const char *)r.ssid, sizeof(w.ssid));
         memcpy(w.ssid, r.ssid, w.ssid_len);
-        if (uplink_wifi(&w, t, wait)) {
+        if (
+#if NODE_SCOUT_GPIO_FLOW
+            interval_known ? uplink_wifi_interval(&w, started, finished, wait) : uplink_wifi(&w, t, wait)
+#else
+            uplink_wifi(&w, t, wait)
+#endif
+        ) {
             seen_note(&seen, key, r.rssi, now, 0);
         } else {
             wait = 0;
@@ -93,11 +108,21 @@ static void part(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, 
     uint32_t limit = proto_scan_ms(c2, c5, passive ? p->passive : p->active_max);
     if (!xSemaphoreTake(done, pdMS_TO_TICKS(limit))) {
         uplink_log("scan timed out");
+#if NODE_SCOUT_GPIO_FLOW
+        if (!scan_timing_ambiguous) {
+            uplink_log("scan timing uncertain until node restart");
+        }
+        scan_timing_ambiguous = true;
+#endif
         esp_wifi_scan_stop();
         xSemaphoreTake(done, pdMS_TO_TICKS(1000));
     }
     uint32_t t1 = node_ms();
-    results(t0 + (t1 - t0) / 2, gen);
+    results(t0 + (t1 - t0) / 2, gen
+#if NODE_SCOUT_GPIO_FLOW
+            , t0, t1, !scan_timing_ambiguous
+#endif
+    );
 }
 
 static void chunks(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, uint32_t gen)
@@ -111,6 +136,21 @@ static void chunks(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive
         air_handover();
     }
 }
+
+#if NODE_SCOUT_GPIO_FLOW
+static void flow_chunks(const proto_plan_t *p, uint16_t c2, uint32_t c5, bool passive, uint32_t gen)
+{
+    /* One channel per SDK batch bounds local position uncertainty without
+     * treating every AP as if it arrived at the end of a multi-band sweep.
+     * This does not introduce hub hopping or alter ordinary USB profiles. */
+    while ((c2 || c5) && node.running && node.role == ROLE_USB && node.gen == gen) {
+        uint16_t one2;
+        uint32_t one5;
+        wire_chunk(&c2, &c5, 1, &one2, &one5);
+        part(p, one2, one5, passive, gen);
+    }
+}
+#endif
 
 static void apply_country(const char *cc)
 {
@@ -153,10 +193,17 @@ static void scan_task(void *arg)
             chunks(&p, a2, a5, false, gen);
             chunks(&p, p2, p5, true, gen);
         } else {
+#if NODE_SCOUT_GPIO_FLOW
+            flow_chunks(&p, a2, a5, false, gen);
+            if (node.running) {
+                flow_chunks(&p, p2, p5, true, gen);
+            }
+#else
             part(&p, a2, a5, false, gen);
             if (node.running) {
                 part(&p, p2, p5, true, gen);
             }
+#endif
         }
         if (!a2 && !a5 && !p2 && !p5) {
             ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000));

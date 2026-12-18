@@ -10,6 +10,12 @@ import threading
 
 RAILS = (Path("/sys/class/leds/ext_5v_out/brightness"), Path("/sys/class/leds/grove_5v_out/brightness"))
 SUPPLIES = Path("/sys/class/power_supply")
+TOP_USB = Path("/sys/class/leds/ext_usb_gpio_fun/brightness")
+
+
+def top_usb_keeps(path, switch=TOP_USB):
+    """True for the top port's 5 V while its D+ and D- are a USB port: a USB board there runs on it, so it stays on."""
+    return Path(path) == RAILS[0] and _word(Path(switch)) not in ("", "0", None)
 
 
 def _word(path):
@@ -49,8 +55,9 @@ class Rails:
 
     Each user names itself, "gps" or "lora", so that the GPS never cuts the supply the LoRa radio runs on."""
 
-    def __init__(self, paths=RAILS):
+    def __init__(self, paths=RAILS, keep=top_usb_keeps):
         self.paths = [Path(path) for path in paths]
+        self.keep = keep
         self._original = {}
         self._users = {}
         self._lock = threading.Lock()
@@ -68,25 +75,49 @@ class Rails:
                     if value == "0":
                         path.write_text("1")
                         self._original[path] = value
-                        self._users[path] = {user}
+                        self._users.setdefault(path, set()).add(user)
                         switched = True
                 except OSError:
                     continue
         return switched
 
+    def retain_on(self, user, paths=None):
+        """Retain supplies that are already on, without switching anything on.
+
+        This shares the existing owners' lifetime. Supplies enabled outside
+        this Rails instance stay untouched when the passive claim is released.
+        The caller must use the same Rails instance as the other supply users.
+        """
+        if user is None:
+            return False
+        wanted = list(dict.fromkeys(self.paths if paths is None else [Path(path) for path in paths]))
+        if not wanted:
+            return False
+        with self._lock:
+            try:
+                values = [path.read_text().strip() for path in wanted]
+                if any(not value.isdecimal() or int(value) <= 0 for value in values):
+                    return False
+            except (OSError, TypeError, ValueError):
+                return False
+            for path in wanted:
+                self._users.setdefault(path, set()).add(user)
+        return True
+
     def restore(self, user="gps"):
         """Put back what was switched on, except a supply someone else still needs."""
         with self._lock:
-            for path in list(self._original):
+            for path in list(dict.fromkeys((*self._original, *self._users))):
                 users = self._users.get(path, set())
                 users.discard(user)
                 if users and user is not None:
                     continue
                 try:
-                    path.write_text(self._original[path])
+                    if path in self._original and not (self._original[path] == "0" and self.keep(path)):
+                        path.write_text(self._original[path])
                 except OSError:
                     pass
-                del self._original[path]
+                self._original.pop(path, None)
                 self._users.pop(path, None)
 
     def restore_all(self):

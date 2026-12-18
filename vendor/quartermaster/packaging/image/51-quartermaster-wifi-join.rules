@@ -1,0 +1,8 @@
+// Settings > Home Wi-Fi: Quartermaster saves and joins networks for the built-in Wi-Fi, and nothing more.
+polkit.addRule(function(action, subject) {
+    if ((action.id == "org.freedesktop.NetworkManager.network-control" ||
+         action.id == "org.freedesktop.NetworkManager.settings.modify.system") &&
+        subject.user == "_quartermaster") {
+        return polkit.Result.YES;
+    }
+});

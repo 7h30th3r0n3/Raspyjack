@@ -24,6 +24,8 @@ def to_rgb565(img):
 
 
 class FramebufferDisplay:
+    profile = "cardputer"
+
     def __init__(self, device=None):
         self.device = device or os.environ.get("APPLAUNCH_LINUX_FBDEV_DEVICE", "/dev/fb0")
         self.fd = os.open(self.device, os.O_RDWR)

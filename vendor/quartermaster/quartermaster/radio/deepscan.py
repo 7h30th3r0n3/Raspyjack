@@ -1,5 +1,8 @@
 """Deep scan: spare USB adapters listen in monitor mode while a wardrive or Recon runs.
 
+All USB is an optional mode that uses every eligible USB radio up to the measured CPU limit, including the only
+tri-band radio. It shares the listening channels between them and keeps the internal and connected radios managed.
+
 Which adapter listens is decided so that no band loses its managed scans: every band of the listening adapter must
 still be swept by another adapter, and 6 GHz by another 6 GHz adapter. The built-in radio, an adapter on a network
 and the only 6 GHz adapter always keep scanning normally.
@@ -80,6 +83,8 @@ def assign(adapters, nodes=(), helper=None, choice="auto"):
         state = live.get(name, {})
         if not a.get("external"):
             reasons[name] = REASONS["builtin"]
+        elif a.get("scan_choice"):
+            reasons[name] = "Assigned bands use normal scans"
         elif not a.get("monitor") or a.get("driver") not in DRIVERS or state.get("monitor") is False:
             reasons[name] = REASONS["no_monitor"]
         elif state.get("connected") or state.get("default_route"):
@@ -136,29 +141,35 @@ def keeps_six(adapters, roles):
     return any("6" in a.get("bands", ()) and roles.get(a["interface"]) == "managed" for a in adapters)
 
 
-def _can_listen(adapter, state):
-    return bool(adapter.get("external") and adapter.get("monitor") and adapter.get("driver") in DRIVERS and
+def _can_listen(adapter, state, any_driver=False):
+    return bool((not adapter.get("scan_choice") or any_driver) and not adapter.get("scan_error") and
+                adapter.get("external") and adapter.get("monitor") and
+                (any_driver or adapter.get("driver") in DRIVERS) and
                 state.get("monitor") is not False)
 
 
 def all_listen(cfg, adapters, helper=None):
-    """Whether All adapters listen applies: Deep scan on, the setting on Auto, the monitor adapter on Auto and at
-    least two USB adapters that can listen."""
-    if not cfg.get("deep_scan") or cfg.get("deep_scan_all", "auto") != "auto":
+    """Whether automatic balancing applies. All USB stays ready with zero radios so hotplug can start listening.
+    The older Auto policy needs at least two eligible USB radios."""
+    if not cfg.get("deep_scan") or cfg.get("deep_scan_all", "auto") not in ("auto", "usb"):
         return False
     if cfg.get("deep_scan_adapter", "auto") not in (None, "", "auto"):
         return False
+    # Stay ready even with no USB radios at startup, so the first hotplug can join.
+    if cfg.get("deep_scan_all") == "usb":
+        return True
     live = {a.get("interface"): a for a in helper or ()}
     return sum(1 for a in adapters if _can_listen(a, live.get(a["interface"], {}))) >= 2
 
 
-def assign_all(adapters, helper=None, cap=LISTEN_CAP, held=(), listening=(), stay=()):
+def assign_all(adapters, helper=None, cap=LISTEN_CAP, held=(), listening=(), stay=(), usb=False):
     """Roles with All adapters listen: the fewest USB adapters that keep every band any adapter has in managed
     sweeps (6 GHz by a 6 GHz radio), and up to `cap` of the others listening. The built-in radio, an adapter on a
     network, one without monitor mode and the adapters in `held` or `stay` stay managed. The adapters in `held` are
     paused and sweep nothing, so their bands must be kept by others; those in `stay` sweep as usual. Adapters already
     in `listening` keep listening rather than trade places with an equal one.
 
+    With usb=True, kernel monitor capability is sufficient and no managed keeper is reserved.
     {"monitor": first listener or None, "monitors": [...], "roles", "reasons", "unavailable"}."""
     live = {a.get("interface"): a for a in helper or ()}
     listening = set(listening)
@@ -168,7 +179,11 @@ def assign_all(adapters, helper=None, cap=LISTEN_CAP, held=(), listening=(), sta
         name, state = a["interface"], live.get(a["interface"], {})
         if not a.get("external"):
             reasons[name] = REASONS["builtin"]
-        elif not _can_listen(a, state):
+        elif a.get("scan_choice") and not usb:
+            reasons[name] = "Assigned bands use normal scans"
+        elif a.get("debug_error"):
+            reasons[name] = a["debug_error"]
+        elif not _can_listen(a, state, any_driver=usb):
             reasons[name] = REASONS["no_monitor"]
         elif state.get("connected") or state.get("default_route"):
             reasons[name] = REASONS["connected"]
@@ -184,7 +199,7 @@ def assign_all(adapters, helper=None, cap=LISTEN_CAP, held=(), listening=(), sta
         if a not in candidates and a["interface"] not in held:
             have.update(a.get("bands") or ())
     pool = list(candidates)
-    while need - have and pool:
+    while not usb and need - have and pool:
         missing = need - have
         best = sorted(pool, key=lambda a: (-len(missing & set(a.get("bands") or ())), a["interface"] in listening,
                                            "6" not in (a.get("bands") or ()), not _is_alfa(a),
@@ -223,7 +238,7 @@ def listen_cap(stats, listeners):
 
 def freq_of(band, channel):
     if band == "6":
-        return 5950 + 5 * channel
+        return 5935 if channel == 2 else 5950 + 5 * channel
     return (2484 if channel == 14 else 2407 + 5 * channel) if band == "2.4" else 5000 + 5 * channel
 
 
@@ -232,7 +247,7 @@ def band_channel(freq):
     if freq < 3000:
         return "2.4", (14 if freq == 2484 else (freq - 2407) // 5)
     if freq > 5925:
-        return "6", (freq - 5950) // 5
+        return "6", (2 if freq == 5935 else (freq - 5950) // 5)
     return "5", (freq - 5000) // 5
 
 
@@ -374,6 +389,61 @@ class SplitPlan(HopPlan):
         return out
 
 
+class FullBandPlan(HopPlan):
+    """Share every enabled Wi-Fi frequency across USB listeners, with bounded plans and fair overflow.
+
+    Frequencies come from the helper's kernel report. A missing report schedules nothing. Each round gives
+    previously omitted frequencies priority, so one radio's 64-step limit never permanently removes a channel.
+    Scarce frequencies go first when ages match, leaving flexible radios available for the remaining work.
+    """
+
+    def __init__(self, country="US", radios=(), *, independent=False):
+        super().__init__(country, "balanced")
+        self.radios = [(vif, tuple(bands or ()), set(allowed or ())) for vif, bands, allowed in radios]
+        self.visited = {}
+        self.round = 0
+        self.independent = independent
+        self.visited_by_radio = {}
+
+    def build_all(self):
+        if self.independent:
+            # A diagnostic sweep lets each antenna visit its whole list, rather than sharing that list.
+            out, kept = {}, {}
+            for radio in self.radios:
+                vif = radio[0]
+                one = FullBandPlan(self.country, [radio])
+                one.round, one.min_dwell = self.round, self.min_dwell
+                one.visited = dict(self.visited_by_radio.get(vif, {}))
+                out.update(one.build_all())
+                kept[vif] = one.visited
+            self.visited_by_radio = kept
+            self.round += 1
+            return out
+        out = {vif: [] for vif, _, _ in self.radios}
+        load = dict.fromkeys(out, 0)
+        able = {}
+        for vif, bands, allowed in self.radios:
+            for freq in allowed:
+                if not (2412 <= freq <= 2484 or 4900 <= freq < 5925 or 5925 <= freq <= 7125):
+                    continue
+                if band_channel(freq)[0] in bands:
+                    able.setdefault(freq, []).append(vif)
+        self.visited = {freq: age for freq, age in self.visited.items() if freq in able}
+        # Rotate equal-capability assignments so both antennas hear each channel on successive rounds.
+        order = {vif: (i - self.round) % len(self.radios) for i, (vif, _, _) in enumerate(self.radios)}
+        for freq in sorted(able, key=lambda f: (self.visited.get(f, -1), len(able[f]), f)):
+            choices = [vif for vif in able[freq] if len(out[vif]) < MAX_STEPS]
+            if not choices:
+                continue
+            vif = min(choices, key=lambda v: (load[v], order[v]))
+            dwell = max(LOOK6, self.min_dwell)
+            out[vif].append((freq, dwell))
+            load[vif] += dwell + SWITCH_MS
+            self.visited[freq] = self.round
+        self.round += 1
+        return out
+
+
 def wanted(cfg):
     return helper_client.wanted(cfg)
 
@@ -400,7 +470,11 @@ class DeepScan:
     Nothing here runs unless one of the three settings is on."""
 
     def __init__(self, cfg, connect=helper_client.connect, process=None, clock=time.monotonic):
-        self.cfg = cfg
+        self.debug = cfg.get("deep_scan") == "debug"
+        self.debug_report = None
+        self.debug_report_at = 0.0
+        self.cfg = dict(cfg, deep_scan=True, deep_scan_all="usb", deep_scan_adapter="auto") if self.debug else cfg
+        cfg = self.cfg
         self._connect = connect
         self._process = process
         self.clock = clock
@@ -410,6 +484,7 @@ class DeepScan:
         self.listeners = {}
         self.steps = {}
         self.all_mode = False
+        self.usb_mode = cfg.get("deep_scan_all") == "usb" and cfg.get("deep_scan_adapter", "auto") in (None, "", "auto")
         self.cap = START_CAP
         self.ceiling = LISTEN_CAP
         self._calm, self._calm_need = 0, CALM
@@ -431,9 +506,11 @@ class DeepScan:
         self.sinks = {}
         self.helper_adapters = []
         self._asked = set()
+        self._adapter_ids = {}
         self.node_bands = set()
         self._plan_at, self._cycle = 0.0, 3.0
         self._inbox = self._outbox = self._worker = None
+        self._feeder = None
         self._forward = queue.Queue(maxsize=FORWARD_QUEUE)
         self.forward_dropped = 0
         self._stop = threading.Event()
@@ -443,6 +520,10 @@ class DeepScan:
         self._cpu_at = None
         self._helper_pid = None
         self._last_adapters = []
+        self.coverage = []
+        self._metrics_at = None
+        self._coverage_at = None
+        self._metrics_supported = True
 
     @property
     def vif(self):
@@ -472,18 +553,47 @@ class DeepScan:
             self.error = str(exc)[:80]
             return list(adapters)
         self.helper_adapters = helper
+        self._adapter_ids = {a["interface"]: self._adapter_id(a) for a in adapters}
         self.node_bands = _node_bands(nodes)
-        self._last_adapters = list(adapters)
-        self.all_mode = all_listen(self.cfg, adapters, helper)
+        planned = self._debug_adapters(adapters)
+        self._last_adapters = list(planned)
+        self.all_mode = all_listen(self.cfg, planned, helper)
         if self.all_mode:
-            self.roles = assign_all(adapters, helper, self.cap)
+            self.roles = assign_all(planned, helper, self.cap, usb=self.usb_mode)
         else:
-            self.roles = assign(adapters, nodes, helper, self.cfg.get("deep_scan_adapter", "auto"))
+            self.roles = assign(planned, nodes, helper, self.cfg.get("deep_scan_adapter", "auto"))
             self.roles["monitors"] = [self.roles["monitor"]] if self.roles["monitor"] is not None else []
-        if not self.roles["monitors"] or not keeps_six(adapters, self.roles["roles"]):
+        if not self.roles["monitors"] or (not self.usb_mode and not keeps_six(adapters, self.roles["roles"])):
             self.roles.update(monitor=None, monitors=[])
+            if self.debug:
+                self.roles["unavailable"] = "No eligible USB monitors. Check Hardware and Wi-Fi adapters."
             return list(adapters)
-        return [a for a in adapters if not any(a is m for m in self.roles["monitors"])]
+        listening = {a["interface"] for a in self.roles["monitors"]}
+        return [a for a in adapters if a["interface"] not in listening]
+
+    def _debug_adapters(self, adapters):
+        """Override band limits only for disconnected USB monitors with a fresh kernel capability report."""
+        if not self.debug:
+            return adapters
+        live = {a.get("interface"): a for a in self.helper_adapters}
+        out = []
+        for adapter in adapters:
+            state = live.get(adapter["interface"], {})
+            if not (adapter.get("external") and adapter.get("monitor")) or state.get("monitor") is False or \
+                    state.get("connected") or state.get("default_route"):
+                out.append(adapter)
+                continue
+            frequencies = [f for f in state.get("freqs") or () if type(f) is int and
+                           (2412 <= f <= 2484 or 4900 <= f <= 7125)]
+            if state.get("monitor") is not True or not frequencies:
+                out.append(dict(adapter, debug_error="No enabled monitor channels reported for USB debug"))
+                continue
+            selected = {band_channel(f)[0] for f in frequencies}
+            monitored = {k: v for k, v in adapter.items() if k not in
+                         ("scan_choice", "scan_bands", "scan_freqs", "scan_error", "scan_helper_error")}
+            monitored.update(bands=[b for b in ("2.4", "5", "6") if b in selected], monitor_debug=True)
+            out.append(monitored)
+        return out
 
     def managed(self, adapters):
         """The adapters that scan normally now: not listening, not about to listen and not paused."""
@@ -534,16 +644,21 @@ class DeepScan:
                 return False
             if len(self.listeners) < len(monitors):
                 self._replan()
-        self._threads = [threading.Thread(target=self._dispatch, daemon=True, name="deepscan"),
-                         threading.Thread(target=self._pump, daemon=True, name="deepscan-feed")]
-        for thread in self._threads:
-            thread.start()
+        dispatch = threading.Thread(target=self._dispatch, daemon=True, name="deepscan")
+        self._threads.append(dispatch)
+        dispatch.start()
         self._total_cpu(0.0)
         return True
 
     def _add(self, vif, adapter):
         freqs = next((h.get("freqs") for h in self.helper_adapters
                       if h.get("interface") == adapter["interface"]), None)
+        if adapter.get("scan_choice"):
+            # Explicit assignments never broaden when a helper report is missing or stale.
+            selected = set(adapter.get("scan_bands") or ())
+            requested = adapter.get("scan_freqs")
+            freqs = [f for f in freqs or () if band_channel(f)[0] in selected and
+                     (requested is None or f in requested)]
         self.listeners[vif] = {"adapter": adapter, "original": adapter["interface"], "freqs": freqs}
         self._make_plan()
 
@@ -560,21 +675,29 @@ class DeepScan:
         if not self.listeners:
             self.plan = None
             return
-        if len(self.listeners) == 1:
+        if self.usb_mode:
+            radios = [(vif, e["adapter"].get("bands") or (), e["freqs"]) for vif, e in self.listeners.items()]
+            plan = FullBandPlan(country, radios, independent=self.debug)
+            if isinstance(old, FullBandPlan):
+                plan.visited, plan.round = dict(old.visited), old.round
+                plan.visited_by_radio = {vif: dict(visits) for vif, visits in old.visited_by_radio.items()}
+        elif len(self.listeners) == 1:
             plan = HopPlan(country, mode, self.listeners[self.vif]["freqs"])
         else:
             radios = [(vif, e["adapter"].get("bands") or (), e["freqs"]) for vif, e in self.listeners.items()]
-            plan = SplitPlan(country, mode, radios, self._six_kept())
+            plan = SplitPlan(country, mode, radios, self.usb_mode or self._six_kept())
         if old is not None:
             plan.rates2, plan.rates5, plan.rates6 = old.rates2, old.rates5, old.rates6
-            plan.min_dwell, plan.quiet_next, plan.mode = old.min_dwell, old.quiet_next, old.mode
+            plan.min_dwell, plan.quiet_next = old.min_dwell, old.quiet_next
+            if not self.usb_mode:
+                plan.mode = old.mode
         self.plan = plan
 
     def _send_plan(self):
         """Each monitor's steps to the helper. Returns the monitors whose plan was refused."""
         if self.plan is None:
             return []
-        if isinstance(self.plan, SplitPlan):
+        if isinstance(self.plan, (SplitPlan, FullBandPlan)):
             plans = self.plan.build_all()
         else:
             plans = {self.vif: self.plan.build()}
@@ -582,6 +705,9 @@ class DeepScan:
         for vif, built in plans.items():
             steps = [[freq, 20, dwell] for freq, dwell in built][:MAX_STEPS]
             if not steps:
+                if isinstance(self.plan, FullBandPlan):
+                    self.error = "No enabled listening channels. Scanning normally."
+                    failed.append(vif)
                 continue
             try:
                 reply = self.client.request("hop_plan", vif=vif, plan=steps)
@@ -609,17 +735,22 @@ class DeepScan:
             return
         if self._process is not None:
             self._inbox, self._outbox, self._worker = self._process(self.vif, self.cfg.get("rssi_step", 4))
-            return
-        from quartermaster.radio import monitor
-        import multiprocessing
-        context = multiprocessing.get_context("spawn")
-        reader, self._inbox = context.Pipe(duplex=False)
-        self._outbox, writer = context.Pipe(duplex=False)
-        self._worker = context.Process(target=monitor.run, args=(reader, writer, self.vif, self.cfg.get("rssi_step", 4)),
-                                       daemon=True, name="deepscan-worker")
-        self._worker.start()
-        reader.close()
-        writer.close()
+        else:
+            from quartermaster.radio import monitor
+            import multiprocessing
+            context = multiprocessing.get_context("spawn")
+            reader, self._inbox = context.Pipe(duplex=False)
+            self._outbox, writer = context.Pipe(duplex=False)
+            self._worker = context.Process(target=monitor.run, args=(reader, writer, self.vif, self.cfg.get("rssi_step", 4)),
+                                           daemon=True, name="deepscan-worker")
+            self._worker.start()
+            reader.close()
+            writer.close()
+        # The feeder owns every write, including shutdown. Start it even if capture later fails, so a worker
+        # created during an unsuccessful start can still exit normally.
+        feeder = self._feeder = threading.Thread(target=self._pump, daemon=True, name="deepscan-feed")
+        self._threads.append(feeder)
+        feeder.start()
 
     def _receive(self, body):
         try:
@@ -628,16 +759,28 @@ class DeepScan:
             self.forward_dropped += 1
 
     def _pump(self):
-        while not self._stop.is_set():
-            try:
-                body = self._forward.get(timeout=0.5)
-            except queue.Empty:
-                continue
-            try:
-                self._inbox.send_bytes(body)
-            except (OSError, ValueError):
-                return
-            self._cpu["pump"] = time.thread_time()
+        try:
+            while True:
+                body = b""
+                if not self._stop.is_set():
+                    try:
+                        body = self._forward.get(timeout=0.5)
+                    except queue.Empty:
+                        continue
+                    if self._stop.is_set():
+                        body = b""
+                try:
+                    self._inbox.send_bytes(body)
+                except (OSError, ValueError):
+                    return
+                if not body:
+                    return
+                self._cpu["pump"] = time.thread_time()
+        finally:
+            # Closing a Connection from another thread can invalidate its handle between partial writes.
+            # The writer owns closure too, including when terminating the child releases a blocked send.
+            if hasattr(self._inbox, "close"):
+                self._inbox.close()
 
     def _dispatch(self):
         while not self._stop.is_set():
@@ -666,7 +809,7 @@ class DeepScan:
             if self.plan is not None:
                 self.plan.heard(payload.get("channels", {}))
             return
-        if kind == "frame" and payload.get("rule") != "drone":
+        if kind == "frame" and payload.get("rule") not in ("drone", "client", "pwnagotchi"):
             self.counts["flock"] += 1
         elif kind == "deauth":
             self.counts["deauth"] += 1
@@ -726,6 +869,7 @@ class DeepScan:
         return isinstance(closed, threading.Event) and closed.is_set()
 
     def _upkeep(self):
+        self._measure()
         if self.listeners and self._helper_gone():
             self.release("The radio helper stopped. Scanning normally.")
             return
@@ -740,6 +884,31 @@ class DeepScan:
                         self._drop(vif, self.error)
             finally:
                 self._lock.release()
+
+    def _measure(self):
+        """Low-rate counters from the helper, including quiet channels and failed tunes. Older helpers may omit it."""
+        if not self._metrics_supported or self.client is None or not self.listeners:
+            return
+        now = self.clock()
+        if self._metrics_at is not None and now - self._metrics_at < 10.0:
+            return
+        if not self._lock.acquire(blocking=False):
+            return
+        try:
+            self._metrics_at = now
+            try:
+                found = self.client.request("monitor_status", timeout=1.0)
+            except helper_client.HelperError as exc:
+                # A busy helper can miss one deadline and recover. Only an explicit protocol refusal means
+                # this command is unavailable for the rest of the connection.
+                if str(exc) == "unknown command":
+                    self._metrics_supported = False
+                return
+            if isinstance(found, dict) and isinstance(found.get("monitors"), list):
+                self.coverage = found["monitors"][:LISTEN_CAP]
+                self._coverage_at = now
+        finally:
+            self._lock.release()
 
     def _degrade(self, found, released=False):
         gap = found.get("switch_gap_ms")
@@ -770,6 +939,9 @@ class DeepScan:
                     self.client.request("capture", vif=vif, mgmt_only=True)
             elif self.level == 2:
                 self._forward.put_nowait(b"S")
+            elif self.level >= 3 and isinstance(self.plan, FullBandPlan):
+                self.cap = 0
+                self.release("Busy CPU: full-channel monitor stopped. Scanning normally.")
             elif self.level == 3 and self.plan is not None:
                 self.plan.mode = "flock"
                 self._send_plan()
@@ -834,9 +1006,11 @@ class DeepScan:
 
     def scanners(self, adapters):
         """The adapters as the Wi-Fi fleet should get them: with the helper for direct scans when that is on."""
-        if self.client is None or not self.cfg.get("direct_scan"):
-            return adapters
-        return [dict(a, helper=self.client) if a.get("external") else a for a in adapters]
+        if self.client is None:
+            detail = helper_client.words(self.state, self.detail)
+            return [dict(a, scan_helper_error=detail) if a.get("scan_freqs") is not None else a for a in adapters]
+        return [dict(a, helper=self.client) if a.get("external") and
+                (self.cfg.get("direct_scan") or a.get("scan_freqs") is not None) else a for a in adapters]
 
     def follow(self, adapters, present=None, nodes=None, held=()):
         """Adapters plugged in or pulled out during the drive: the monitors stay out of the managed scans, a new
@@ -882,19 +1056,36 @@ class DeepScan:
         self.tune([a for a in managed if a["interface"] not in self.tuning])
         return self.scanners(managed)
 
+    @staticmethod
+    def _adapter_id(adapter):
+        return (adapter.get("phy") or adapter.get("mac"), adapter.get("usb_id"), adapter.get("driver"))
+
     def _learn(self, adapters):
-        """What the helper knows of adapters seen for the first time in this drive: their allowed channels and
-        whether they are on a network. What it said of the others is kept, as a listening adapter has no managed
-        interface to list."""
+        """Refresh capabilities after unplugging or replacing a radio, even when Linux reuses its name.
+
+        Listening radios remain in `adapters` under their original names. A radio intentionally moving back to
+        managed mode may briefly be absent; retain its report until that transition ends."""
+        seen = {a["interface"]: self._adapter_id(a) for a in adapters}
+        changed = {name for name, identity in seen.items() if self._adapter_ids.get(name) != identity}
+        gone = set(self._adapter_ids) - set(seen) - set(self._moved)
+        stale = changed | gone
+        if stale:
+            self.helper_adapters = [h for h in self.helper_adapters if h.get("interface") not in stale]
+            self._asked.difference_update(stale)
+            for name in stale:
+                self._adapter_ids.pop(name, None)
+                self.joining.pop(name, None)
+                self.refused.pop(name, None)
+        self._adapter_ids.update(seen)
         known = {h.get("interface") for h in self.helper_adapters} | self._asked
-        new = {a["interface"] for a in adapters} - known
+        new = set(seen) - known
         if not new:
             return
-        self._asked |= new
         try:
             found = self.client.request("adapters")["adapters"]
         except (helper_client.HelperError, OSError, KeyError, TypeError):
             return
+        self._asked |= new
         fresh = {h.get("interface") for h in found}
         self.helper_adapters = [h for h in self.helper_adapters if h.get("interface") not in fresh] + list(found)
 
@@ -902,8 +1093,9 @@ class DeepScan:
         listening = {e["original"]: vif for vif, e in self.listeners.items()}
         pool = managed + [e["adapter"] for e in self.listeners.values()]
         self._learn(pool)
+        pool = self._debug_adapters(pool)
         roles = assign_all(pool, self.helper_adapters, self.cap, held | self.paused, set(listening),
-                           set(self.refused))
+                           set(self.refused), usb=self.usb_mode)
         want = {a["interface"] for a in roles["monitors"]}
         handed = False
         for original, vif in listening.items():
@@ -933,7 +1125,8 @@ class DeepScan:
 
     def _join_due(self, name):
         with self._lock:
-            if name in self.joining and not self._stop.is_set():
+            pending = self.joining.get(name)
+            if pending is not None and self.clock() - pending[1] >= STAGGER and not self._stop.is_set():
                 self._join(name)
 
     def _join(self, name):
@@ -953,10 +1146,9 @@ class DeepScan:
                 raise helper_client.HelperError(self.error)
             if self._worker is None:
                 self._start_worker()
-                self._threads = [threading.Thread(target=self._dispatch, daemon=True, name="deepscan"),
-                                 threading.Thread(target=self._pump, daemon=True, name="deepscan-feed")]
-                for thread in self._threads:
-                    thread.start()
+                dispatch = threading.Thread(target=self._dispatch, daemon=True, name="deepscan")
+                self._threads.append(dispatch)
+                dispatch.start()
             self.client.frames = self._receive
             self._capture(vif)
         except (helper_client.HelperError, OSError) as exc:
@@ -1038,6 +1230,13 @@ class DeepScan:
     def stop(self):
         """Put everything back: monitors to managed, tuning undone, then close. The helper also does this by itself
         when the connection closes, so a crash leaves nothing behind."""
+        if self.debug and self.debug_report is None:
+            try:
+                from quartermaster.system import performance
+                self.debug_report = performance.monitor_snapshot(self.status())
+                self.debug_report_at = time.monotonic()
+            except Exception:
+                faults.note("Saving USB monitor debug measurements")
         self._stop.set()
         self._stop_monitor()
         self.joining = {}
@@ -1047,22 +1246,24 @@ class DeepScan:
             except (helper_client.HelperError, AttributeError):
                 pass
         self.tuned = []
-        if self._inbox is not None:
-            try:
-                self._inbox.send_bytes(b"")
-            except (OSError, ValueError):
-                pass
-        if self._worker is not None and hasattr(self._worker, "join"):
+        # Never send from this thread: both pipes may be full once dispatch stops draining the child's output.
+        # The feeder attempts the sentinel; if it cannot, the bounded join still reaches terminate below.
+        worker_started = self._worker is not None and getattr(self._worker, "pid", True) is not None and \
+            (not isinstance(self._worker, threading.Thread) or self._worker.ident is not None)
+        if worker_started and hasattr(self._worker, "join"):
             self._worker.join(timeout=3)
             if self._worker.is_alive():
                 self._worker.terminate()
                 self._worker.join(timeout=1)
-        for end in (self._inbox, self._outbox):
+        for thread in self._threads:
+            if thread is not threading.current_thread() and thread.ident is not None:
+                thread.join(timeout=3)
+        # A feeder that has not returned yet still owns its connection and will close it in its finally block.
+        # Only a connection created without a feeder may be closed here.
+        feeder_started = self._feeder is not None and self._feeder.ident is not None
+        for end in (self._inbox if not feeder_started else None, self._outbox):
             if end is not None and hasattr(end, "close"):
                 end.close()
-        for thread in self._threads:
-            if thread is not threading.current_thread():
-                thread.join(timeout=3)
         if self.client is not None:
             self.client.close()
             self.client = None
@@ -1070,12 +1271,16 @@ class DeepScan:
     def status(self):
         listeners = [{"interface": vif, "original": e["original"], "label": e["adapter"].get("label", ""),
                       "bands": list(e["adapter"].get("bands") or ()),
+                      "debug": self.debug,
+                      "enabled_frequencies": sorted(set(e["freqs"] or ())) if self.debug else [],
+                      "planned_frequencies": sorted({step[0] for step in self.steps.get(vif, ())}) if self.debug else [],
                       "channels": len({step[0] for step in self.steps.get(vif, ())})}
                      for vif, e in list(self.listeners.items())]
         return {"state": self.state, "detail": self.detail, "monitor": self.monitor, "vif": self.vif,
                 "reasons": dict(self.roles.get("reasons", {})), "unavailable": self.roles.get("unavailable", ""),
-                "stats": dict(self.stats), "counts": dict(self.counts), "error": self.error,
+                "stats": dict(self.stats), "counts": dict(self.counts), "error": self.error, "debug": self.debug,
                 "tuning": dict(self.tuning), "plan": self.cfg.get("deep_scan_plan", "balanced"),
                 "level": self.level, "all": self.all_mode, "listeners": listeners, "cap": self.cap,
                 "paused": sorted(self.paused), "joining": sorted(self.joining), "dropped": self.dropped,
-                "joined": self.joined}
+                "joined": self.joined, "queue_dropped": self.forward_dropped, "coverage": list(self.coverage),
+                "coverage_age": max(0.0, self.clock() - self._coverage_at) if self._coverage_at is not None else None}

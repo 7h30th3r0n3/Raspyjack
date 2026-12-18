@@ -97,6 +97,18 @@ static int mac(char *out, size_t cap, int len, const uint8_t *m, int reverse)
     return proto_put(out, cap, len, "%02X:%02X:%02X:%02X:%02X:%02X", b[0], b[1], b[2], b[3], b[4], b[5]);
 }
 
+int proto_identity(char *out, size_t cap, const proto_hello_t *h)
+{
+    if (!h->legacy_id[0] || strcmp(h->id, h->legacy_id) == 0) {
+        return 0;
+    }
+    int n = proto_put(out, cap, 0, "@I,1,%s,%s,efuse6", h->id, h->legacy_id);
+    if (n < 0 || (size_t)n + 5 > cap) {
+        return -1; /* checksum, newline and string terminator must all fit */
+    }
+    return proto_end(out, cap, n);
+}
+
 int proto_hello(char *out, size_t cap, const proto_hello_t *h)
 {
     int n = proto_put(out, cap, 0, "@H,%d,%s,%s,%u.%u,%u,%u,%s,%s,%s,%lu,%s", PROTO_VERSION, h->id, h->fw,
@@ -267,6 +279,11 @@ void proto_led_pins(uint64_t mask)
 static int pin_ok(unsigned long g)
 {
     return g < 64 && (led_pins >> g & 1);
+}
+
+int proto_led_pin_ok(unsigned g)
+{
+    return pin_ok(g);
 }
 
 const char *proto_led(const proto_cmd_t *c, proto_led_t *l)

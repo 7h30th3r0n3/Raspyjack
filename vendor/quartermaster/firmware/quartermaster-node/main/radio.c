@@ -44,6 +44,9 @@ static void on_recv(const esp_now_recv_info_t *info, const uint8_t *d, int n)
     memcpy(r->mac, info->src_addr, 6);
     r->rssi = info->rx_ctrl ? info->rx_ctrl->rssi : 0;
     r->len = n;
+#if NODE_SCOUT_GPIO_FLOW
+    r->received_at = node_ms();
+#endif
     memcpy(r->data, d, n);
     xRingbufferSendComplete(rx, r);
 }
@@ -64,6 +67,14 @@ bool radio_start(void)
                                                                                    : MALLOC_CAP_INTERNAL);
         sent = xSemaphoreCreateBinary();
         if (!rx || !sent || esp_now_init() != ESP_OK) {
+            if (rx) {
+                vRingbufferDeleteWithCaps(rx);
+                rx = NULL;
+            }
+            if (sent) {
+                vSemaphoreDelete(sent);
+                sent = NULL;
+            }
             uplink_log("wireless: could not start");
             return false;
         }

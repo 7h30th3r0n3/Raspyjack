@@ -1,33 +1,35 @@
 """JCMK node, under Node in the menu: run as an external 6 GHz node of justcallmekoko's ESP32 Dual Band Wardriver,
 as his Pager node does. The first start lists the cores that answer, and the one picked is kept."""
 
+
+from quartermaster.system.language import message as ui_message
 from quartermaster.nodes import biscuit, jcmk
-from quartermaster.ui.biscuit_screen import BUSY, OTHER, summary
+from quartermaster.ui.biscuit_screen import BUSY, OTHER, node_mode_error, summary
 from quartermaster.ui.gfx import (AMBER, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, MUTED, RED, SURFACE, TEXT, W, clock,
                                   font)
 from quartermaster.ui.screens import TOP, Screen
 
 WORDS = {
-    biscuit.STARTING: ("Starting", "Putting the 6 GHz adapter in node mode.", GOLD),
-    jcmk.PAIRING: ("Pick a core", "The cores that answer are listed. Pick yours and press OK.", AMBER),
-    jcmk.SEARCHING: ("Waiting", "Set the core to Core mode with ESP-NOW encryption off.", AMBER),
-    jcmk.SCANNING: ("Scanning", "Scanning 6 GHz for the core. It lists this node as 6G EXT.", GREEN),
-    jcmk.SECURE: ("Encryption on", "Turn ESP-NOW encryption off on the core. Its 6 GHz nodes need it off.", RED),
-    jcmk.UNCONFIRMED: ("Not confirmed", "The core confirms nothing. Turn its encryption off, or update it to v2.4.1 or "
-                       "newer.", AMBER),
-    biscuit.STOPPING: ("Stopping", "Putting the adapter back.", GOLD),
-    biscuit.FAILED: ("Stopped", "Node mode stopped.", RED),
-    biscuit.OFF: ("Off", "", MUTED),
+    biscuit.STARTING: (ui_message("Starting"), ui_message("Putting the 6 GHz adapter in node mode."), GOLD),
+    jcmk.PAIRING: (ui_message("Pick a core"), ui_message("The cores that answer are listed. Pick yours and press OK."), AMBER),
+    jcmk.SEARCHING: (ui_message("Waiting"), ui_message("Set the core to Core mode with ESP-NOW encryption off."), AMBER),
+    jcmk.SCANNING: (ui_message("Scanning"), ui_message("Scanning 6 GHz for the core. It lists this node as 6G EXT."), GREEN),
+    jcmk.SECURE: (ui_message("Encryption on"), ui_message("Turn ESP-NOW encryption off on the core. Its 6 GHz nodes need it off."), RED),
+    jcmk.UNCONFIRMED: (ui_message("Not confirmed"), ui_message("The core confirms nothing. Turn its encryption off, or update it to v2.4.1 or "
+                       "newer."), AMBER),
+    biscuit.STOPPING: (ui_message("Stopping"), ui_message("Putting the adapter back."), GOLD),
+    biscuit.FAILED: (ui_message("Stopped"), ui_message("Node mode stopped."), RED),
+    biscuit.OFF: (ui_message("Off"), "", MUTED),
 }
 LOGO = "jcmk-logo.png"
-HELP = ("Set your Dual Band Wardriver to Core mode with ESP-NOW encryption off and press OK here. Quartermaster "
+HELP = (ui_message("Set your Dual Band Wardriver to Core mode with ESP-NOW encryption off and press OK here. Quartermaster "
         "joins it as an external 6 GHz node, as JCMK's Pager node does, and scans 6 GHz only, with a 6 GHz USB "
-        "adapter.")
-LOOKING = "Looking for cores on channel 6. Set the Dual Band Wardriver to Core mode with ESP-NOW encryption off."
-WHERE = "A core shows its own address on its Nodes screen."
-RUNNING = "Stop the node to pick another core."
-FORGOTTEN = "The next start lists the cores to pick from."
-GONE = "That core stopped answering. Pick one again."
+        "adapter."))
+LOOKING = ui_message("Looking for cores on channel 6. Set the Dual Band Wardriver to Core mode with ESP-NOW encryption off.")
+WHERE = ui_message("A core shows its own address on its Nodes screen.")
+RUNNING = ui_message("Stop the node to pick another core.")
+FORGOTTEN = ui_message("The next start lists the cores to pick from.")
+GONE = ui_message("That core stopped answering. Pick one again.")
 VISIBLE = 4
 
 
@@ -41,7 +43,7 @@ def dbm(value):
 
 
 class JcmkNode(Screen):
-    title = "JCMK NODE"
+    title = ui_message("JCMK NODE")
     refresh = 0.5
 
     def __init__(self):
@@ -51,13 +53,13 @@ class JcmkNode(Screen):
         link = app.jcmk
         if link.state == jcmk.PAIRING:
             if link.cores():
-                return [("OK", "Pair"), ("F/X", "Pick"), ("S", "Stop node"), ("Esc", "Back")]
-            return [("S", "Stop node"), ("Esc", "Back")]
+                return [("OK", ui_message("Pair")), ("F/X", ui_message("Pick")), ("S", ui_message("Stop node")), ("Esc", ui_message("Back"))]
+            return [("S", ui_message("Stop node")), ("Esc", ui_message("Back"))]
         if link.running:
-            return [("OK", "Stop node"), ("Esc", "Back")]
+            return [("OK", ui_message("Stop node")), ("Esc", ui_message("Back"))]
         if app.cfg.get("jcmk_core"):
-            return [("OK", "Start node"), ("P", "New core"), ("Esc", "Back")]
-        return [("OK", "Start node"), ("Esc", "Back")]
+            return [("OK", ui_message("Start node")), ("P", ui_message("New core")), ("Esc", ui_message("Back"))]
+        return [("OK", ui_message("Start node")), ("Esc", ui_message("Back"))]
 
     def ready(self, app):
         link = app.jcmk
@@ -67,7 +69,7 @@ class JcmkNode(Screen):
             app.toast(OTHER % "Biscuit", AMBER, 4)
             return False
         if app.wardriving or app.recon_running:
-            app.toast(BUSY % ("the wardrive" if app.wardriving else "Recon"), AMBER, 4)
+            app.toast(BUSY % (ui_message("the wardrive") if app.wardriving else ui_message("Recon")), AMBER, 4)
             return False
         return True
 
@@ -94,12 +96,12 @@ class JcmkNode(Screen):
                 shown = self.chosen
                 self.picked(cores)
                 if shown is None:
-                    app.toast("No core has answered yet.", AMBER, 3)
+                    app.toast(ui_message("No core has answered yet."), AMBER, 3)
                 elif shown != self.chosen:
                     app.toast(GONE, AMBER, 3)
                 elif link.pair(shown):
                     app.change("jcmk_core", jcmk.core_address(shown))
-                    app.toast("Paired with core " + shown, GREEN, 3)
+                    app.toast(ui_message("Paired with core ") + shown, GREEN, 3)
                 return True
         if key == "S" and link.running:
             link.stop()
@@ -140,16 +142,16 @@ class JcmkNode(Screen):
         link = app.jcmk
         y = TOP + 2
         c.paste(c.art(LOGO, (48, 48)), (W - 56, y))
-        c.text((10, y), "JCMK Node", font("display", 17), GOLD)
+        c.text((10, y), ui_message("JCMK Node"), font("display", 17), GOLD)
         y += 26
         if s["error"] and link.state == biscuit.FAILED:
-            y = self.paragraph(c, s["error"], y, RED, 9, width=W - 76, lines=3) + 3
+            y = self.paragraph(c, node_mode_error(s["error"]), y, RED, 9, width=W - 76, lines=3) + 3
         foot = CONTENT_BOTTOM - 13
         self.paragraph(c, HELP, y, TEXT, 10, width=W - 76, lines=max(1, (foot - y) // 13))
         core = app.cfg.get("jcmk_core")
         key = "K3" if app.square else "P"
-        text = "Core %s  ·  %s picks another" % (core.upper(), key) if core else \
-            "The first start lists the cores to pick from"
+        text = ui_message("Core %s  ·  %s picks another") % (core.upper(), key) if core else \
+            ui_message("The first start lists the cores to pick from")
         c.text((10, foot), text, font("ui", 9), MUTED, width=W - 20)
 
     def render_pairing(self, c, app, cores):
@@ -167,16 +169,16 @@ class JcmkNode(Screen):
         for address, level in cores[first:first + VISIBLE]:
             if address == chosen:
                 c.select(y, 15)
-            c.text((11, y + 2), "Core " + address, font("mono", 10), TEXT if address == chosen else MUTED)
+            c.text((11, y + 2), ui_message("Core ") + address, font("mono", 10), TEXT if address == chosen else MUTED)
             c.text_right(W - 14, y + 3, dbm(level), font("mono", 9), GOLD if address == chosen else MUTED)
             y += 17
-        c.text((10, CONTENT_BOTTOM - 13), WHERE + ("  ·  %d answered" % len(cores) if len(cores) > VISIBLE else ""),
+        c.text((10, CONTENT_BOTTOM - 13), WHERE + (ui_message("  ·  %d answered") % len(cores) if len(cores) > VISIBLE else ""),
                font("ui", 9), FAINT, width=W - 20)
 
     def render_node(self, c, app, s):
         word, detail, color = WORDS.get(s["state"], WORDS[biscuit.FAILED])
-        tiles = [("6 GHz heard", s.get("heard", 0), GOLD), ("Sent", s.get("sent", 0), GREEN),
-                 ("Updates", s.get("updates", 0), CYAN), ("Waiting", s.get("queued", 0), MUTED)]
+        tiles = [(ui_message("6 GHz heard"), s.get("heard", 0), GOLD), (ui_message("Sent"), s.get("sent", 0), GREEN),
+                 (ui_message("Updates"), s.get("updates", 0), CYAN), (ui_message("Waiting"), s.get("queued", 0), MUTED)]
         tw, th = 76, (CONTENT_BOTTOM - TOP - 8) // 2
         for i, (label, value, tint) in enumerate(tiles):
             x, y = 6 + i % 2 * (tw + 4), TOP + 2 + i // 2 * (th + 4)
@@ -191,12 +193,12 @@ class JcmkNode(Screen):
         c.text((x0, TOP + 2), word, font("display", 15), color, width=W - x0 - 36)
         y = self.paragraph(c, detail, TOP + 24, TEXT, 9, x=x0, width=W - x0 - 6, lines=3)
         core = app.jcmk.core
-        lines = ["Core " + core.upper() if core else "No core yet"]
+        lines = [ui_message("Core ") + core.upper() if core else ui_message("No core yet")]
         if s.get("adapter"):
-            lines.append("Adapter " + s["adapter"])
+            lines.append(ui_message("Adapter ") + s["adapter"])
         if s.get("channel"):
-            lines.append("6 GHz channel %d" % s["channel"])
-        lines.append("On for " + clock(s.get("seconds", 0)))
+            lines.append(ui_message("6 GHz channel %d") % s["channel"])
+        lines.append(ui_message("On for ") + clock(s.get("seconds", 0)))
         for line in lines:
             if y + 10 > CONTENT_BOTTOM:
                 break
@@ -224,34 +226,34 @@ class JcmkNode(Screen):
             if not cores:
                 self.chosen = None
                 whole(LOOKING, y, TEXT, 3)
-                return "K3 actions · K2 back"
+                return ui_message("K3 actions · K2 back")
             addresses = [address for address, _ in cores]
             ui.rows(c, addresses, addresses.index(self.picked(cores)), start=y + 3)
-            return "OK pair · K3 actions"
+            return ui_message("OK pair · K3 actions")
         if link.running:
             word, detail, color = WORDS.get(s["state"], WORDS[biscuit.FAILED])
             scanning = s["state"] == jcmk.SCANNING
             y = ui.paragraph(c, word, y, color, face=ui.bold)
             if link.core:
-                y = whole("Core " + link.core.upper(), y, TEXT, 0)
+                y = whole(ui_message("Core ") + link.core.upper(), y, TEXT, 0)
             if not scanning:
                 y = whole(detail, y, MUTED)
-            counts = [(label, s.get(key) or 0) for label, key in (("6 GHz heard", "heard"), ("Sent", "sent"),
-                                                                  ("Waiting", "queued"))]
+            counts = [(label, s.get(key) or 0) for label, key in ((ui_message("6 GHz heard"), "heard"), (ui_message("Sent"), "sent"),
+                                                                  (ui_message("Waiting"), "queued"))]
             if (scanning or any(count for _, count in counts)) and \
                     y + len(counts) * (ui.body.size + 4) <= ui.bottom:
                 for label, count in counts:
                     y = ui.paragraph(c, "%s  %s" % (label, format(count, ",")), y + 1, TEXT)
             if s.get("channel"):
-                y = whole("6 GHz channel %d" % s["channel"], y, MUTED, 1)
+                y = whole(ui_message("6 GHz channel %d") % s["channel"], y, MUTED, 1)
             if scanning:
                 whole(detail, y, MUTED)
-            return "OK stop · K2 back"
-        y = ui.paragraph(c, "JCMK Node", y, GOLD, face=ui.bold)
+            return ui_message("OK stop · K2 back")
+        y = ui.paragraph(c, ui_message("JCMK Node"), y, GOLD, face=ui.bold)
         if s["error"] and link.state == biscuit.FAILED:
-            y = ui.paragraph(c, s["error"], y + 2, RED, face=ui.small)
-        y = whole("Set the Dual Band Wardriver to Core mode with ESP-NOW encryption off, then press OK. Needs a "
-                  "6 GHz USB adapter.", y, TEXT, 3)
+            y = ui.paragraph(c, node_mode_error(s["error"]), y + 2, RED, face=ui.small)
+        y = whole(ui_message("Set the Dual Band Wardriver to Core mode with ESP-NOW encryption off, then press OK. Needs a "
+                  "6 GHz USB adapter."), y, TEXT, 3)
         core = app.cfg.get("jcmk_core")
-        whole("Core " + core.upper() if core else "The first start lists the cores to pick from.", y, MUTED)
-        return "OK start · K3 actions"
+        whole(ui_message("Core ") + core.upper() if core else ui_message("The first start lists the cores to pick from."), y, MUTED)
+        return ui_message("OK start · K3 actions")

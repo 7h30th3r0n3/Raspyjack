@@ -40,6 +40,7 @@ MAX_SCANS = 4
 SCAN_THREADS = 2 * MAX_SCANS
 MAX_ID = 2 ** 31 - 1
 MAX_PLAN = 64
+MAX_SCAN_FREQS = 256
 MIN_DWELL, MAX_DWELL, IW_DWELL = 60, 1000, 250
 IDLE_EXIT = 60.0
 SCAN_TIMEOUT = 20
@@ -50,7 +51,7 @@ DRIVERS = frozenset({"mt7921u", "mt7925u", "mt76x2u", "mt76x0u", "rtw88_8822bu",
 RESET_IDS = frozenset({"0e8d:7961", "0e8d:7925", "0e8d:7612", "0e8d:7610", "0bda:b812", "0bda:c811", "0cf3:9271"})
 RESET_GAP, RESET_MAX, RESET_WINDOW = 5.0, 3, 600.0
 USBDEVFS_RESET = 0x5514
-COMMANDS = {"hello": (), "adapters": (), "scan": ("iface", "freqs"), "tune": ("iface",), "untune": ("iface",),
+COMMANDS = {"hello": (), "adapters": (), "monitor_status": (), "scan": ("iface", "freqs"), "tune": ("iface",), "untune": ("iface",),
             "monitor_start": ("iface",), "hop_plan": ("vif", "plan"), "capture": ("vif", "mgmt_only"),
             "monitor_stop": ("vif",), "usb_reset": ("port",), "biscuit_node": ("vif", "device", "tag"),
             "jcmk_node": ("vif", "core"), "jcmk_pair": ("vif", "core")}
@@ -470,6 +471,9 @@ class Hopper(threading.Thread):
         self.stopped = threading.Event()
         self.freq, self.switched_at, self.error = 0, 0.0, ""
         self.cycle_ms = None
+        self.metrics_lock = threading.Lock()
+        self.visits = {}
+        self.tune_failures = 0
 
     def replace(self, plan):
         self.pending = plan
@@ -487,11 +491,27 @@ class Hopper(threading.Thread):
                     fast = self.system.set_freq(self.vif, self.ifindex, freq)
                 except Exception as exc:
                     self.error = str(exc)[:80]
+                    with self.metrics_lock:
+                        self.tune_failures += 1
                     self.stopped.wait(1.0)
                     continue
                 self.freq, self.switched_at = freq, time.monotonic()
+                with self.metrics_lock:
+                    visits = self.visits.get(freq, (0, 0.0))[0]
+                    if freq in self.visits or len(self.visits) < 512:
+                        self.visits[freq] = (visits + 1, self.switched_at)
                 self.stopped.wait((dwell if fast else max(dwell, IW_DWELL)) / 1000.0)
             self.cycle_ms = round(1000 * (time.monotonic() - began))
+
+    def metrics(self):
+        now = time.monotonic()
+        with self.metrics_lock:
+            bands = {}
+            for band, lo, hi in (("2.4", 2400, 2500), ("5", 4900, 5925), ("6", 5925, 7126)):
+                found = {f: item for f, item in self.visits.items() if lo <= f < hi}
+                bands[band] = {"frequencies": sorted(found), "visits": sum(v[0] for v in found.values()),
+                               "oldest_seconds": max((max(0.0, now - v[1]) for v in found.values()), default=None)}
+            return {"bands": bands, "tune_failures": self.tune_failures}
 
     def stop(self):
         self.stopped.set()
@@ -568,7 +588,8 @@ class Session:
             return getattr(self, "do_" + cmd)(**args)
 
     def do_hello(self):
-        return {"version": VERSION, "caps": sorted(COMMANDS), "regdom": self.system.regdom()}
+        return {"version": VERSION, "caps": sorted(COMMANDS), "features": ["scan_freqs"],
+                "regdom": self.system.regdom()}
 
     def do_adapters(self):
         found = []
@@ -582,6 +603,18 @@ class Session:
                           "default_route": self.system.default_route(iface), "monitor": info["monitor"],
                           "freqs": sorted(info["freqs"])})
         return {"adapters": found}
+
+    def do_monitor_status(self):
+        """Counters from this connection's monitors. Does not change a plan, interface or radio."""
+        found = []
+        for vif, entry in self.monitors.items():
+            hopper, relay = entry.get("hopper"), entry.get("relay")
+            item = hopper.metrics() if hopper is not None else {"bands": {}, "tune_failures": 0}
+            item.update(interface=vif, received=relay.received if relay is not None else 0,
+                        dropped=relay.dropped if relay is not None else 0,
+                        lost_batches=relay.lost_batches if relay is not None else 0)
+            found.append(item)
+        return {"monitors": found}
 
     def _external(self, iface):
         iface = check_name(iface)
@@ -601,7 +634,7 @@ class Session:
         try:
             if freqs is not None:
                 allowed = self.system.phy_info(self.system.phy(iface))["freqs"]
-                words += ["freq"] + [str(f) for f in check_freqs(freqs, allowed)]
+                words += ["freq"] + [str(f) for f in check_freqs(freqs, allowed, MAX_SCAN_FREQS)]
             code, out, err = self.system.run("iw", *words, timeout=SCAN_TIMEOUT)
         finally:
             with self.helper.lock:
@@ -644,8 +677,6 @@ class Session:
 
     def do_monitor_start(self, iface):
         iface = self._external(iface)
-        if self.system.driver(iface) not in DRIVERS:
-            raise Refused("driver not allowed for monitor mode")
         phy = self.system.phy(iface)
         if not phy or not self.system.phy_info(phy)["monitor"]:
             raise Refused("no monitor mode")
@@ -1681,8 +1712,8 @@ def _int(value):
     return value
 
 
-def check_freqs(freqs, allowed):
-    if not isinstance(freqs, list) or not 0 < len(freqs) <= MAX_PLAN:
+def check_freqs(freqs, allowed, limit=MAX_PLAN):
+    if not isinstance(freqs, list) or not 0 < len(freqs) <= limit:
         raise Refused("bad frequency list")
     out = []
     for freq in freqs:

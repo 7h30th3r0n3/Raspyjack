@@ -1,0 +1,72 @@
+{
+  "NotoSans-Regular.ttf": {
+    "url": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/3a2262c1710440df154ef613c8d7a206c51035d8/fonts/NotoSans/hinted/ttf/NotoSans-Regular.ttf",
+    "size": 621572,
+    "sha256": "478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823"
+  },
+  "NotoSans-Bold.ttf": {
+    "url": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/3a2262c1710440df154ef613c8d7a206c51035d8/fonts/NotoSans/hinted/ttf/NotoSans-Bold.ttf",
+    "size": 631484,
+    "sha256": "1df075a380fc7cb898acf64c1f7b3b4dd780de3caa860178bf929de35817a913"
+  },
+  "NotoSansArabic-Regular.ttf": {
+    "url": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/3a2262c1710440df154ef613c8d7a206c51035d8/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Regular.ttf",
+    "size": 234892,
+    "sha256": "bdff3e5659d67e67def05b33f749683b9376ae819d65d3dd62ac4640b3aaef48"
+  },
+  "NotoSansArabic-Bold.ttf": {
+    "url": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/3a2262c1710440df154ef613c8d7a206c51035d8/fonts/NotoSansArabic/hinted/ttf/NotoSansArabic-Bold.ttf",
+    "size": 261460,
+    "sha256": "4e5462d2e8be880317b9f49b5b2da109ddb6a3563d91cc604b67f3535832a555"
+  },
+  "NotoSansDevanagari-Regular.ttf": {
+    "url": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/3a2262c1710440df154ef613c8d7a206c51035d8/fonts/NotoSansDevanagari/hinted/ttf/NotoSansDevanagari-Regular.ttf",
+    "size": 243520,
+    "sha256": "4e3c66638958c3e2ab5d37f47a8deb89fffeb7be9985c665a519bbc7ba762313"
+  },
+  "NotoSansDevanagari-Bold.ttf": {
+    "url": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/3a2262c1710440df154ef613c8d7a206c51035d8/fonts/NotoSansDevanagari/hinted/ttf/NotoSansDevanagari-Bold.ttf",
+    "size": 250176,
+    "sha256": "6a09c8d797cfc803d32cdc731e809424d74cbaff59f503de34ade421a08e5bc2"
+  },
+  "NotoSansBengali-Regular.ttf": {
+    "url": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/3a2262c1710440df154ef613c8d7a206c51035d8/fonts/NotoSansBengali/hinted/ttf/NotoSansBengali-Regular.ttf",
+    "size": 143072,
+    "sha256": "b55c62ee531e3214da6c0701daecea89a52ba42db7d8206b92e6b51f397a3193"
+  },
+  "NotoSansBengali-Bold.ttf": {
+    "url": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/3a2262c1710440df154ef613c8d7a206c51035d8/fonts/NotoSansBengali/hinted/ttf/NotoSansBengali-Bold.ttf",
+    "size": 144828,
+    "sha256": "923c6a4c2eb618a57ed83f4bca855b4f5287b87906a4d9df40a2ffa8ebd8c2e8"
+  },
+  "NotoSansCJKsc-VF.ttf": {
+    "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/Variable/TTF/NotoSansCJKsc-VF.ttf",
+    "size": 36144788,
+    "sha256": "990c807e79c25662a5a9ecf7f971baeb2bf2eab9a559e5ecf15cdfdb8561d21f"
+  },
+  "NotoCJK-OFL.txt": {
+    "url": "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/Sans/LICENSE",
+    "size": 4301,
+    "sha256": "6a73f9541c2de74158c0e7cf6b0a58ef774f5a780bf191f2d7ec9cc53efe2bf2"
+  },
+  "NotoSansArabic-OFL.txt": {
+    "url": "https://raw.githubusercontent.com/notofonts/arabic/f1ba474be91d6a5d2cfcc4374bb03cc5f1011088/OFL.txt",
+    "size": 4382,
+    "sha256": "a7a5a25eb188bf1cd96982030d53e23c33485c69b1044a562254226857ee13af"
+  },
+  "NotoSansDevanagari-OFL.txt": {
+    "url": "https://raw.githubusercontent.com/notofonts/devanagari/7810f785f3e530048852cd14c226e8b3d3b4654f/OFL.txt",
+    "size": 4386,
+    "sha256": "a216f6f8d85c7228093e0ee5e258d9d377e6671f68acb4db1930b29583d0f331"
+  },
+  "NotoSansBengali-OFL.txt": {
+    "url": "https://raw.githubusercontent.com/notofonts/bengali/77700fdcbc4914c41040e61ba294218a6c762451/OFL.txt",
+    "size": 4383,
+    "sha256": "754f0e221aa7d5a915489f3bf1f20fe53ddc35ab2834a4d91656d78f9622de70"
+  },
+  "NotoSans-OFL.txt": {
+    "url": "https://raw.githubusercontent.com/notofonts/latin-greek-cyrillic/2c06cdbe75ce8e1666e67d4cde87fc84c8b22ff3/OFL.txt",
+    "size": 4396,
+    "sha256": "cee9892f9f0cc8fe882c9e9537ee6a89621d86ee7ceaf70b02e2b2b1c25c061a"
+  }
+}

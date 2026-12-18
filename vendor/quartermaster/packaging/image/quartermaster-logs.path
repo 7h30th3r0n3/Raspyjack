@@ -6,6 +6,7 @@ Wants=quartermaster-logs.service
 PathChanged=/var/lib/quartermaster/quartermaster/logs
 PathChanged=/var/lib/quartermaster/quartermaster/recon
 PathChanged=/var/lib/quartermaster/quartermaster/aircraft
+PathChanged=/var/lib/quartermaster/quartermaster/listen
 Unit=quartermaster-logs-changed.service
 
 [Install]

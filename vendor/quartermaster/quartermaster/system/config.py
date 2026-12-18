@@ -5,154 +5,215 @@ import os
 from pathlib import Path
 import re
 
+from quartermaster.system.language import message as ui_message
+from quartermaster.system.language import choices as language_choices
+
 PATH = Path(os.environ.get("QUARTERMASTER_CONFIG", str(Path.home() / ".config" / "quartermaster" / "config.json")))
-ON_OFF = [(True, "On"), (False, "Off")]
+ON_OFF = [(True, ui_message("On")), (False, ui_message("Off"))]
 # The countries a Quartermaster Node knows. The country sets the Wi-Fi channels the nodes may use.
-COUNTRIES = [("US", "United States"), ("CA", "Canada"), ("GB", "United Kingdom"), ("DE", "Germany"),
-             ("FR", "France"), ("AU", "Australia"), ("JP", "Japan"), ("AT", "Austria"), ("BE", "Belgium"),
-             ("BR", "Brazil"), ("BG", "Bulgaria"), ("CN", "China"), ("HR", "Croatia"), ("CY", "Cyprus"),
-             ("CZ", "Czechia"), ("DK", "Denmark"), ("EE", "Estonia"), ("FI", "Finland"), ("GR", "Greece"),
-             ("HK", "Hong Kong"), ("HU", "Hungary"), ("IS", "Iceland"), ("IN", "India"), ("IE", "Ireland"),
-             ("IT", "Italy"), ("LV", "Latvia"), ("LI", "Liechtenstein"), ("LT", "Lithuania"), ("LU", "Luxembourg"),
-             ("MT", "Malta"), ("MX", "Mexico"), ("NL", "Netherlands"), ("NZ", "New Zealand"), ("NO", "Norway"),
-             ("PL", "Poland"), ("PT", "Portugal"), ("RO", "Romania"), ("SK", "Slovakia"), ("SI", "Slovenia"),
-             ("KR", "South Korea"), ("ES", "Spain"), ("SE", "Sweden"), ("CH", "Switzerland"), ("TW", "Taiwan"),
-             ("01", "Anywhere else")]
+COUNTRIES = [("US", ui_message("United States")), ("CA", ui_message("Canada")), ("GB", ui_message("United Kingdom")), ("DE", ui_message("Germany")),
+             ("FR", ui_message("France")), ("AU", ui_message("Australia")), ("JP", ui_message("Japan")), ("AT", ui_message("Austria")), ("BE", ui_message("Belgium")),
+             ("BR", ui_message("Brazil")), ("BG", ui_message("Bulgaria")), ("CN", ui_message("China")), ("HR", ui_message("Croatia")), ("CY", ui_message("Cyprus")),
+             ("CZ", ui_message("Czechia")), ("DK", ui_message("Denmark")), ("EE", ui_message("Estonia")), ("FI", ui_message("Finland")), ("GR", ui_message("Greece")),
+             ("HK", ui_message("Hong Kong")), ("HU", ui_message("Hungary")), ("IS", ui_message("Iceland")), ("IN", ui_message("India")), ("IE", ui_message("Ireland")),
+             ("IT", ui_message("Italy")), ("LV", ui_message("Latvia")), ("LI", ui_message("Liechtenstein")), ("LT", ui_message("Lithuania")), ("LU", ui_message("Luxembourg")),
+             ("MT", ui_message("Malta")), ("MX", ui_message("Mexico")), ("NL", ui_message("Netherlands")), ("NZ", ui_message("New Zealand")), ("NO", ui_message("Norway")),
+             ("PL", ui_message("Poland")), ("PT", ui_message("Portugal")), ("RO", ui_message("Romania")), ("SK", ui_message("Slovakia")), ("SI", ui_message("Slovenia")),
+             ("KR", ui_message("South Korea")), ("ES", ui_message("Spain")), ("SE", ui_message("Sweden")), ("CH", ui_message("Switzerland")), ("TW", ui_message("Taiwan")),
+             ("01", ui_message("Anywhere else"))]
 
 # (section, [(key, label, choices, help)]). choices is None for a setting that opens its own screen.
 SECTIONS = [
-    ("SCANNING", [
-        ("wifi_adapters", "Wi-Fi adapters", [("all", "All"), ("external", "USB only"), ("internal", "Built-in only")],
-         "Which radios scan. All uses every adapter at once."),
-        ("wifi_bands", "Wi-Fi bands kept", [("all", "All"), ("2.4", "2.4 GHz"), ("5", "5 GHz"), ("6", "6 GHz"),
-                                            ("5+6", "5 + 6 GHz")], "Networks on other bands are left out."),
-        ("wifi_pause", "Pause between sweeps", [(0.0, "None"), (1.0, "1 s"), (3.0, "3 s"), (10.0, "10 s")],
-         "None is fastest. A pause saves battery."),
-        ("power_guard", "Power guard", ON_OFF,
-         "Starts USB radios one by one and eases extra adapters when USB power runs short, so the GPS keeps going."),
-        ("hub_power", "USB hub power", [(False, "Auto"), (True, "Hub has power")],
-         "Pick Hub has power if your USB hub has its own power supply plugged in, even if it says it does not."),
-        ("min_rssi", "Weakest signal kept", [(-100, "Everything"), (-90, "-90 dBm"), (-85, "-85 dBm"),
+    (ui_message("SCANNING"), [
+        ("wifi_adapters", ui_message("Wi-Fi adapters"), [("all", ui_message("All")), ("external", ui_message("USB only")), ("internal", ui_message("Built-in only"))],
+         ui_message("Which radios scan. All uses every adapter at once.")),
+        ("wifi_bands", ui_message("Wi-Fi bands kept"), [("all", ui_message("All")), ("2.4", "2.4 GHz"), ("5", "5 GHz"), ("6", "6 GHz"),
+                                            ("5+6", "5 + 6 GHz")], ui_message("Networks on other bands are left out.")),
+        ("wifi_pause", ui_message("Pause between sweeps"), [(0.0, ui_message("None")), (1.0, "1 s"), (3.0, "3 s"), (10.0, "10 s")],
+         ui_message("None is fastest. A pause saves battery.")),
+        ("power_guard", ui_message("Power guard"), ON_OFF,
+         ui_message("Starts USB radios one by one and eases extra adapters when USB power runs short, so the GPS keeps going.")),
+        ("hub_power", ui_message("USB hub power"), [(False, ui_message("Auto")), (True, ui_message("Hub has power"))],
+         ui_message("Pick Hub has power if your USB hub has its own power supply plugged in, even if it says it does not.")),
+        ("min_rssi", ui_message("Weakest signal kept"), [(-100, ui_message("Everything")), (-90, "-90 dBm"), (-85, "-85 dBm"),
                                              (-80, "-80 dBm"), (-70, "-70 dBm")],
-         "Ignore sightings weaker than this."),
-        ("ble", "Bluetooth scan", ON_OFF, "Log Bluetooth LE and classic devices."),
-        ("ble_random", "Random BLE addresses", [(True, "Log"), (False, "Skip")],
-         "Phones rotate random addresses. Skip keeps logs smaller."),
-        ("ble_interval", "Bluetooth check", [(0.5, "0.5 s"), (1.0, "1 s"), (2.0, "2 s"), (5.0, "5 s")],
-         "How often Bluetooth results are read."),
-        ("adsb", "Aircraft (ADS-B)", [("auto", "Auto"), (True, "On"), (False, "Off")],
-         "Logs aircraft with an RTL-SDR stick. Auto listens when one is plugged in. Sent to WDGWars and Wardrift "
-         "only."),
-        ("lora", "LoRa mesh", [("auto", "Auto"), (True, "On"), (False, "Off")],
-         "Logs Meshtastic and MeshCore nodes with a Cap LoRa-1262, for WDGWars and Wardrift. Auto listens when one is "
-         "plugged in."),
-        ("country", "Country", COUNTRIES, "Where you are. Nodes use the Wi-Fi channels and LoRa the band allowed "
-         "here."),
+         ui_message("Ignore sightings weaker than this.")),
+        ("ble", ui_message("Bluetooth scan"), ON_OFF, ui_message("Log Bluetooth LE and classic devices.")),
+        ("ble_source", ui_message("Bluetooth radio"), [("auto", ui_message("Auto")), ("external", ui_message("USB only")),
+                                           ("internal", ui_message("Built-in only"))],
+         ui_message("Auto keeps the current BlueZ choice. USB and built-in filter that radio; nodes scan independently.")),
+        ("ble_random", ui_message("Random BLE addresses"), [(True, ui_message("Log")), (False, ui_message("Skip"))],
+         ui_message("Phones rotate random addresses. Skip keeps logs smaller.")),
+        ("ble_interval", ui_message("Bluetooth check"), [(0.5, "0.5 s"), (1.0, "1 s"), (2.0, "2 s"), (5.0, "5 s")],
+         ui_message("How often Bluetooth results are read.")),
+        ("adsb", ui_message("Aircraft (ADS-B)"), [("auto", ui_message("Auto")), (True, ui_message("On")), (False, ui_message("Off"))],
+         ui_message("Logs aircraft with the selected receiver. Auto listens when it is plugged in. Sent to WDGWars and Wardrift "
+         "only.")),
+        ("adsb_source", ui_message("Aircraft source"), [("auto", ui_message("Default (RTL / system)")), ("hackrf", ui_message("HackRF (experimental)"))],
+         ui_message("Default keeps RTL-SDR and existing system feeds. HackRF uses USB HRF mode at 2.4 MS/s; extra CPU and USB load.")),
+        ("adsb_hackrf_serial", ui_message("HackRF receiver"), [("", ui_message("Only connected HackRF"))],
+         ui_message("Choose the receiver for aircraft. With more than one HackRF, select its serial. No RF amplifier or antenna power.")),
+        ("lora", ui_message("LoRa mesh"), [("auto", ui_message("Auto")), (True, ui_message("On")), (False, ui_message("Off"))],
+         ui_message("Logs Meshtastic and MeshCore nodes with a LoRa cap or USB stick, for WDGWars and Wardrift. Auto listens "
+         "when one is plugged in.")),
+        ("country", ui_message("Country"), COUNTRIES, ui_message("Where you are. Nodes use the Wi-Fi channels and LoRa the band allowed "
+         "here.")),
+        ("usb_warn_ma", ui_message("USB load warning"), [(1000, "1,000 mA"), (1500, "1,500 mA")],
+         ui_message("Warn above this estimated USB load. Port capacity and Power guard protections stay the same.")),
+        ("radio_assignments", ui_message("Radio assignments"), None,
+         ui_message("Enable Wi-Fi radios or choose a Bluetooth controller. Wi-Fi scans supported bands automatically.")),
     ]),
-    ("DEEP SCAN", [
-        ("deep_scan", "Deep scan", [(False, "Off"), (True, "On")],
-         "Listens with a spare USB adapter: Flock probes, deauth floods, evil twins, and every network it hears. "
-         "6 GHz stays covered."),
-        ("deep_scan_plan", "Listen pattern", [("balanced", "Balanced"), ("flock", "Flock first")],
-         "Balanced also covers busy 5 GHz channels. Flock first stays on 1, 6 and 11."),
-        ("deep_scan_all", "All adapters listen", [("auto", "Auto"), (False, "Off")],
-         "With 2 or more USB adapters that can listen, every spare one listens on its own channels. One adapter "
-         "per band keeps normal scans."),
-        ("deep_scan_adapter", "Monitor adapter", [("auto", "Auto")],
-         "Auto picks a spare adapter and never the only 6 GHz one."),
-        ("direct_scan", "Direct scans", [(False, "Off"), (True, "On")],
-         "USB adapters scan through Quartermaster's radio helper instead of NetworkManager: fresher results."),
-        ("radio_tuning", "Radio tuning", [(False, "Off"), (True, "During a wardrive")],
-         "Power save off and full legal transmit power on USB adapters, put back after. The country is never "
-         "changed."),
+    (ui_message("DEEP SCAN"), [
+        ("deep_scan", ui_message("USB monitor mode"), [(False, ui_message("Off")), (True, ui_message("On")), ("debug", ui_message("Debug all USB"))],
+         ui_message("Off: normal scans. On: saved monitor settings. Debug: each USB sweeps all bands; more CPU/power.")),
+        ("deep_scan_plan", ui_message("Listen pattern"), [("balanced", ui_message("Balanced")), ("flock", ui_message("Flock first"))],
+         ui_message("Auto/Off: Balanced adds busy 5 GHz channels; Flock first favors 1, 6 and 11. All USB covers every enabled channel.")),
+        ("deep_scan_all", ui_message("All adapters listen"), [("auto", ui_message("Auto")), (False, ui_message("Off")), ("usb", ui_message("All USB"))],
+         ui_message("With USB monitor mode On, All USB listens with capable USB radios. Auto keeps normal scans too.")),
+        ("deep_scan_adapter", ui_message("Monitor adapter"), [("auto", ui_message("Auto"))],
+         ui_message("Leave Auto for All USB, including one USB radio. A manual choice requires other radios to keep normal band coverage.")),
+        ("direct_scan", ui_message("Direct scans"), [(False, ui_message("Off")), (True, ui_message("On"))],
+         ui_message("USB adapters scan through Quartermaster's radio helper instead of NetworkManager: fresher results.")),
+        ("radio_tuning", ui_message("Radio tuning"), [(False, ui_message("Off")), (True, ui_message("During a wardrive"))],
+         ui_message("Power save off and full legal transmit power on USB adapters, put back after. The country is never "
+         "changed.")),
     ]),
-    ("LOGGING", [
-        ("log_rows", "Rows per device", [("extremes", "Closest + furthest"), ("track", "Full track")],
-         "Closest + furthest keeps two rows per device in a log. Full track adds rows as you move."),
-        ("rssi_step", "Log when signal changes", [(2, "2 dB"), (4, "4 dB"), (6, "6 dB"), (10, "10 dB")],
-         "Full track only. A stronger or weaker sighting by this much adds a row."),
-        ("relog_meters", "Log again after moving", [(10, "10 m"), (25, "25 m"), (50, "50 m"), (100, "100 m")],
-         "Full track only. Extra rows as you move help WiGLE place the device."),
-        ("relog_seconds", "Shortest time between rows", [(5, "5 s"), (10, "10 s"), (30, "30 s"), (60, "60 s")],
-         "Full track only. Per device. Lower means bigger logs."),
-        ("log_hidden", "Hidden networks", [(True, "Log"), (False, "Skip")], "Networks that do not send a name."),
-        ("ignore", "Ignored networks", None, "Names or addresses that are never written to a log."),
+    (ui_message("LOGGING"), [
+        ("log_rows", ui_message("Rows per device"), [("extremes", ui_message("Closest + furthest")), ("track", ui_message("Full track"))],
+         ui_message("Closest + furthest keeps two rows per device in a log. Full track adds rows as you move.")),
+        ("rssi_step", ui_message("Log when signal changes"), [(2, "2 dB"), (4, "4 dB"), (6, "6 dB"), (10, "10 dB")],
+         ui_message("Full track only. A stronger or weaker sighting by this much adds a row.")),
+        ("relog_meters", ui_message("Log again after moving"), [(10, "10 m"), (25, "25 m"), (50, "50 m"), (100, "100 m")],
+         ui_message("Full track only. Extra rows as you move help WiGLE place the device.")),
+        ("relog_seconds", ui_message("Shortest time between rows"), [(5, "5 s"), (10, "10 s"), (30, "30 s"), (60, "60 s")],
+         ui_message("Full track only. Per device. Lower means bigger logs.")),
+        ("log_hidden", ui_message("Hidden networks"), [(True, ui_message("Log")), (False, ui_message("Skip"))], ui_message("Networks that do not send a name.")),
+        ("ignore", ui_message("Ignored networks"), None, ui_message("Names or addresses that are never written to a log.")),
     ]),
     ("GPS", [
-        ("gps_source", "GPS source", [("auto", "Auto"), ("gpsd", "gpsd"), ("/dev/ttyUSB0", "USB (ttyUSB0)"),
-                                      ("/dev/ttyACM0", "USB (ttyACM0)"), ("/dev/ttyS0", "Cap / Grove"),
-                                      ("off", "Off")], "Auto finds a USB, Cap LoRa or Grove GPS by itself."),
-        ("gps_max_hdop", "GPS accuracy needed", [(0, "Any fix"), (10, "Fair"), (5, "Good"), (2, "Best")],
-         "Rows wait until the fix is at least this good."),
-        ("gps_power", "Cap and Grove power", [(True, "When needed"), (False, "Leave off")],
-         "Switches on 5 V for a GPS on the Cap or the Grove port."),
+        ("top_board", ui_message("Top board"), [("standard", ui_message("Standard")), ("babelfin", "BabelFin"),
+                                     ("cardconverter-v2", "CardConverter V2"), ("palpack", "PALPack")],
+         ui_message("Next launch. PALPack uses a USB scanner and GPIO GPS. Other adapters use Adapter module. Power off to fit.")),
+        ("top_board_status", ui_message("Top board status"), None,
+         ui_message("Active board, GPIO route and manual 5 V power. Adapter power starts off each launch.")),
+        ("top_module", ui_message("Adapter module"), [("none", ui_message("None")), ("c5-node", ui_message("C5 Node"))],
+         ui_message("Next launch. Verified C5 UART with Quartermaster Node firmware at 921600 baud. Not Marauder or Stamp pins.")),
+        ("gps_source", ui_message("GPS source"), [("auto", ui_message("Auto")), ("gpsd", "gpsd"), ("/dev/ttyUSB0", ui_message("USB (ttyUSB0)")),
+                                      ("/dev/ttyACM0", ui_message("USB (ttyACM0)")), ("/dev/ttyS0", ui_message("Cap / Grove")),
+                                      ("off", ui_message("Off"))], ui_message("Auto finds a USB, Cap LoRa or Grove GPS by itself.")),
+        ("gps_max_hdop", ui_message("GPS accuracy needed"), [(0, ui_message("Any fix")), (10, ui_message("Fair")), (5, ui_message("Good")), (2, ui_message("Best"))],
+         ui_message("Rows wait until the fix is at least this good.")),
+        ("gps_power", ui_message("Cap and Grove power"), [(True, ui_message("When needed")), (False, ui_message("Leave off"))],
+         ui_message("Switches on 5 V for a GPS on the Cap or the Grove port.")),
+        ("top_port", ui_message("Top port TX/RX"), [("gps", "GPS"), ("node", ui_message("Stamp C5 node"))],
+         ui_message("Stamp C5 node: a Stamp C5 on 5V, GND, TX and RX of the top port joins My nodes. No Cap or Grove GPS then.")),
+        ("top_usb", ui_message("Top port USB"), [(False, ui_message("Off")), (True, ui_message("On"))],
+         ui_message("On: D+ and D- of the top port are a USB port, for a USB board there. A LoRa cap uses them first.")),
     ]),
-    ("UPLOADS", [
-        ("auto_upload", "Send logs", [(True, "Automatic"), (False, "Only when asked")],
-         "Automatic sends finished logs whenever the Cardputer is online."),
+    (ui_message("UPLOADS"), [
+        ("home_wifi", ui_message("Home Wi-Fi"), None, ui_message("Joins a network with the built-in Wi-Fi so logs can upload.")),
+        ("system_clock", ui_message("System clock"), None,
+         ui_message("Check the device date against GPS and enable network time for secure uploads.")),
+        ("auto_upload", ui_message("Send logs"), [(True, ui_message("Automatic")), (False, ui_message("Only when asked"))],
+         ui_message("Automatic sends finished logs whenever the Cardputer is online.")),
     ]),
-    ("DRIVE ALERTS", [
-        ("drive_alerts", "Alerts while wardriving", ON_OFF,
-         "Warns you about the devices you pick while you wardrive, from what the scan already hears."),
-        ("drive_alert_types", "Alert me about", None, "Which kinds of device alert, and the tone of each."),
-        ("drive_alert_tones", "Alert tones", ON_OFF, "Off shows alerts on screen without a sound."),
-        ("drive_alert_volume", "Tone volume", [("high", "Loud"), ("medium", "Medium"), ("low", "Quiet")],
-         "How loud alert tones play, in wardrive alerts and in Recon."),
-        ("alert_place", "Alert position", [("bottom", "Bottom"), ("top", "Top")],
-         "Where alert banners show, in wardrive alerts and in Recon. Del hides one, Q is quiet for 10 min."),
-        ("drive_alert_min", "Alert from", [("medium", "Medium evidence"), ("high", "Strong only"),
-                                           ("low", "Weak hints")],
-         "Evidence needed before a wardrive alert. Weaker finds are still saved."),
-        ("drive_alert_again", "Alert again (moving devices)", [(900, "After 15 min"), (3600, "After 1 h"),
-                                                               (0, "Once per drive")],
-         "When a body camera or other moving device may alert again after it has gone. Fixed cameras alert once "
-         "per drive."),
-        ("drive_alert_floor", "Only when signal is above", [(-100, "Any"), (-85, "-85 dBm"), (-75, "-75 dBm")],
-         "Weaker finds are saved but do not alert."),
-        ("drive_watch", "My alerts", None, "Wi-Fi names or addresses that always alert, such as veh* for patrol "
-         "cars."),
-        ("drive_alert_skip", "No alerts for", None, "Devices you silenced from an alert, such as your own glasses. "
-         "They are still logged."),
+    (ui_message("DRIVE ALERTS"), [
+        ("drive_alerts", ui_message("Alerts while wardriving"), ON_OFF,
+         ui_message("Warns you about the devices you pick while you wardrive, from what the scan already hears.")),
+        ("drive_alert_types", ui_message("Alert me about"), None, ui_message("Which kinds of device alert, and the tone of each.")),
+        ("my_sounds", ui_message("My alert sounds"), None, ui_message("Your own MP3 or WAV sounds, to pick as tones in Alert me about.")),
+        ("drive_alert_tones", ui_message("Alert tones"), ON_OFF, ui_message("Off shows alerts on screen without a sound.")),
+        ("drive_alert_volume", ui_message("Tone volume"), [("high", ui_message("Loud")), ("kinda", ui_message("Kinda loud")), ("medium", ui_message("Medium")),
+                                               ("low", ui_message("Quiet")), ("off", ui_message("Silent"))],
+         ui_message("Sets alert volume for previews, wardriving and Recon. Speaker volume also matters.")),
+        ("alert_place", ui_message("Alert position"), [("bottom", ui_message("Bottom")), ("top", ui_message("Top"))],
+         ui_message("Where alert banners show, in wardrive alerts and in Recon. Del hides one, Q is quiet for 10 min.")),
+        ("drive_alert_min", ui_message("Alert from"), [("medium", ui_message("Medium evidence")), ("high", ui_message("Strong only")),
+                                           ("low", ui_message("Weak hints"))],
+         ui_message("Evidence needed before a wardrive alert. Weaker finds are still saved.")),
+        ("drive_alert_again", ui_message("Alert again (moving devices)"), [(900, ui_message("After 15 min")), (3600, ui_message("After 1 h")),
+                                                               (0, ui_message("Once per drive"))],
+         ui_message("When a body camera or other moving device may alert again after it has gone. Fixed cameras alert once "
+         "per drive.")),
+        ("drive_alert_floor", ui_message("Only when signal is above"), [(-100, ui_message("Any")), (-85, "-85 dBm"), (-75, "-75 dBm")],
+         ui_message("Weaker finds are saved but do not alert.")),
+        ("drive_watch", ui_message("My alerts"), None, ui_message("Wi-Fi names or addresses that always alert, such as veh* for patrol "
+         "cars.")),
+        ("drive_alert_skip", ui_message("No alerts for"), None, ui_message("Devices you silenced from an alert, such as your own glasses. "
+         "They are still logged.")),
     ]),
-    ("RECON", [
-        ("recon_display_min", "Show devices from", [("low", "Weak hints"), ("medium", "Medium evidence"),
-                                                    ("high", "Strong only")], "Weakest evidence listed in Recon."),
-        ("recon_alert_min", "Alert from", [("medium", "Medium evidence"), ("high", "Strong only"),
-                                           ("low", "Weak hints")], "Evidence needed before Recon alerts you."),
-        ("recon_sound", "Alert sound", ON_OFF, "Recon uses the Flock, Axon and adult device tones from Drive Alerts. "
-         "Other alerts beep."),
-        ("recon_categories", "Watch list", None, "Kinds of devices Recon looks for."),
+    (ui_message("SYSTEM ALERTS"), [
+        ("storage_alert_sounds", ui_message("Storage sounds"), ON_OFF,
+         ui_message("Play a sound when storage is low or a log cannot be written.")),
+        ("gps_alert_sounds", ui_message("GPS fix sounds"), [(False, ui_message("Off")), (True, ui_message("On"))],
+         ui_message("Play a sound when the GPS loses or regains its fix.")),
     ]),
-    ("SCREEN", [
-        ("theme", "Theme", [("dark", "Dark"), ("light", "Light"), ("bwm", "BWM"), ("wdgwars", "WDGWars")],
-         "The colors of every screen. Dark is the classic black and gold."),
-        ("live_list", "Live list shows", [("all", "Wi-Fi + BLE"), ("wifi", "Wi-Fi"), ("ble", "Bluetooth")],
-         "What scrolls on the wardrive screen."),
-        ("auto_start", "Start wardrive on launch", [(False, "No"), (True, "Yes")],
-         "Skip the menu and start scanning."),
-        ("splash", "Boot animation", ON_OFF, "Show the ship at launch."),
+    (ui_message("RECON"), [
+        ("recon_display_min", ui_message("Show devices from"), [("low", ui_message("Weak hints")), ("medium", ui_message("Medium evidence")),
+                                                    ("high", ui_message("Strong only"))], ui_message("Weakest evidence listed in Recon.")),
+        ("recon_alert_min", ui_message("Alert from"), [("medium", ui_message("Medium evidence")), ("high", ui_message("Strong only")),
+                                           ("low", ui_message("Weak hints"))], ui_message("Evidence needed before Recon alerts you.")),
+        ("recon_sound", ui_message("Alert sound"), ON_OFF, ui_message("Recon plays the tone each kind has in Drive Alerts > Alert me about, "
+         "at the Tone volume.")),
+        ("recon_categories", ui_message("Watch list"), None, ui_message("Kinds of devices Recon looks for.")),
+        ("fox_volume", ui_message("Fox hunt sound"), [("medium", ui_message("Medium")), ("high", ui_message("Loud")), ("low", ui_message("Quiet")), ("off", ui_message("Off"))],
+         ui_message("How loud a fox hunt beeps. Faster and higher as you get closer.")),
     ]),
-    ("KEYS AND ABOUT", [
-        ("check_updates", "Check for updates", None, "Asks the AppStore and GitHub for a newer version. Nothing "
-         "is downloaded."),
-        ("keys", "Keys", None, "Your upload keys. They send your logs. The WiGLE and WDGWars keys also read your "
-         "stats."),
-        ("about", "About", None, "The version, who made Quartermaster, its license, the thanks and the tips."),
+    (ui_message("SCREEN"), [
+        ("language", ui_message("Language"), language_choices(), ui_message("Interface language. Recorded data and radio settings stay the same.")),
+        ("theme", ui_message("Theme"), [("dark", ui_message("Dark")), ("light", ui_message("Light")), ("bwm", "BWM"), ("wdgwars", "WDGWars")],
+         ui_message("The colors of every screen. Dark is the classic black and gold.")),
+        ("live_list", ui_message("Live list shows"), [("all", ui_message("Wi-Fi + BLE")), ("wifi", "Wi-Fi"), ("ble", ui_message("Bluetooth"))],
+         ui_message("What scrolls on the wardrive screen.")),
+        ("auto_start", ui_message("Start wardrive on launch"), [(False, ui_message("No")), (True, ui_message("Yes"))],
+         ui_message("Skip the menu and start scanning.")),
+        ("splash", ui_message("Boot animation"), ON_OFF, ui_message("Show the ship at launch.")),
+    ]),
+    (ui_message("WAVESHARE DIY"), [
+        ("hat_rotation", ui_message("Display rotation"), [(0, ui_message("0 degrees")), (90, ui_message("90 degrees")),
+                                             (180, ui_message("180 degrees")), (270, ui_message("270 degrees"))],
+         ui_message("Clockwise from the normal view. The HAT joystick follows the picture; USB keyboard arrows stay the same.")),
+        ("pi_hat", ui_message("Expansion board"), [("none", ui_message("None")), ("hg", ui_message("HG HAT (Zero 2 W)"))],
+         ui_message("Applies next launch. HG battery status needs I2C setup. GPS and Wi-Fi use USB HUB mode.")),
+        ("hg_status", ui_message("HG board status"), None,
+         ui_message("Battery, USB mode and RTC status. Reads the board without changing USB mode or scheduling a power cut.")),
+    ]),
+    (ui_message("KEYS AND ABOUT"), [
+        ("diagnostics", ui_message("Diagnostics"), None, ui_message("Drive performance and a support report without keys, network names or locations.")),
+        ("check_updates", ui_message("Check for updates"), None, ui_message("Asks the AppStore and GitHub for a newer version. Nothing "
+         "is downloaded.")),
+        ("keys", ui_message("Keys"), None, ui_message("Your upload keys. They send your logs. The WiGLE and WDGWars keys also read your "
+         "stats.")),
+        ("about", ui_message("About"), None, ui_message("The version, who made Quartermaster, its license, the thanks and the tips.")),
     ]),
 ]
 NODE_SETTINGS = [
-    ("biscuit_name", "Name on the Biscuit", [("pager", "Pager"), ("quartermaster", "Pager QUARTERMASTER")],
-     "What a Biscuit node reports as. Pager is the tested name. The other adds QUARTERMASTER after it."),
+    ("biscuit_name", ui_message("Name on the Biscuit"), [("pager", ui_message("Pager")), ("quartermaster", ui_message("Pager QUARTERMASTER"))],
+     ui_message("What a Biscuit node reports as. Pager is the tested name. The other adds QUARTERMASTER after it.")),
 ]
-SETTINGS = [item for _, items in SECTIONS for item in items] + NODE_SETTINGS
+SCOUT_SCAN_SETTING = (
+    "scout_scan_band", ui_message("Scout scan bands"), [("5", "5 GHz"), ("2.4", "2.4 GHz"), ("all", ui_message("Both"))],
+    ui_message("Scout preference only. Requires a verified scanning link; USB radios and GPS keep their settings."))
+SETTINGS = [item for _, items in SECTIONS for item in items] + NODE_SETTINGS + [SCOUT_SCAN_SETTING]
 DEFAULTS = {key: choices[0][0] for key, _, choices, _ in SETTINGS if choices}
 DEFAULTS.update(min_rssi=-100, rssi_step=4, relog_meters=25, relog_seconds=30, ble_interval=1.0,
-                drive_alert_volume="medium")
+                drive_alert_volume="medium", lora_listen="all", lora_source="auto", lora_tx=False, lora_tx_dbm=17, sdr_ppm=0,
+                listen_hz=0, listen_mode="wfm", listen_band="", listen_step=0, listen_squelch=0, listen_gain=-1,
+                listen_volume="medium", listen_told=False)
+# What Listen may be set to. The same lists as in quartermaster.sdr.listen, which is a layer above this one.
+LISTEN_HZ = (24_000_000, 1_766_000_000)
+LISTEN_MODES = ("am", "nfm", "wfm")
+LISTEN_STEPS = (0, 5000, 8333, 12500, 25000, 100000, 200000, 1000000)
+LISTEN_GAINS = (-1, 0, 77, 144, 197, 254, 297, 338, 372, 402, 445, 496)
+LISTEN_VOLUMES = ("low", "medium", "high")
 LISTS = ("ignore", "recon_categories", "nodes", "drive_alert_types", "drive_alert_mute", "drive_watch",
          "drive_alert_skip")
 MAX_IGNORED = 64
 # 2 from 1.4.19, when Oo la la took over from Wolf whistle as the adult device tone.
 SOUNDS_VERSION = 2
+# Kinds added since a settings file was saved are switched on in it once: 1 is the KARR car alarm.
+TYPES_VERSION = 1
+NEW_TYPES = {1: ("karr",)}
 MAX_WATCH, WATCH_LENGTH = 8, 32
 MAX_SKIP, SKIP_LENGTH = 32, 64
 MAX_NODES = 8
@@ -228,9 +289,14 @@ def node_entries(items):
         name = item.get("name")
         entry = {"id": node_id, "name": " ".join(name.split())[:NODE_NAME_MAX] if isinstance(name, str) else "",
                  "ble": item.get("ble") is True}
+        if item.get("wifi_band") in ("2.4", "5"):
+            entry["wifi_band"] = item["wifi_band"]
         if isinstance(item.get("led"), str) and _LED.fullmatch(item["led"]):
             entry["led"] = item["led"]
         wireless = item.get("wireless") is True
+        if not wireless and item.get("board") == "scout-c5":
+            # Remember the saved hardware label, never a live connection or capabilities.
+            entry["board"] = "scout-c5"
         if len(nodes) >= MAX_TOTAL or sum(1 for other in nodes if other.get("wireless", False) == wireless) >= \
                 (MAX_WIRELESS if wireless else MAX_NODES):
             continue
@@ -268,7 +334,8 @@ def _backup(path):
 
 def load(path=PATH):
     """The settings. For a damaged file, those of the backup or the defaults, and "config_restored" says which."""
-    cfg = dict(DEFAULTS, country_set=False, adsb_set=False, drive_alert_sounds=default_sounds(), jcmk_core="")
+    cfg = dict(DEFAULTS, country_set=False, adsb_set=False, drive_alert_sounds=default_sounds(), jcmk_core="",
+               radio_assignments={})
     cfg.update(default_lists())
     path = Path(path)
     data = _read(path)
@@ -277,9 +344,36 @@ def load(path=PATH):
         cfg["config_restored"] = "backup" if data else "defaults"
     if not data:
         return cfg
+    from quartermaster.system.radio_choices import entries
+    cfg["radio_assignments"] = entries(data.get("radio_assignments"))
     for key, _, choices, _ in SETTINGS:
         if choices and key in data and any(data[key] == v and type(data[key]) is type(v) for v, _ in choices):
             cfg[key] = data[key]
+    if data.get("lora_listen") in ("all", "longfast", "longturbo", "meshcore"):
+        cfg["lora_listen"] = data["lora_listen"]
+    if data.get("lora_source") in ("auto", "cap", "usb"):
+        cfg["lora_source"] = data["lora_source"]
+    serial = data.get("adsb_hackrf_serial")
+    if isinstance(serial, str) and re.fullmatch(r"[0-9a-fA-F]{32}", serial):
+        cfg["adsb_hackrf_serial"] = serial.lower()
+    # Sending on LoRa is off unless the file says a plain true, and the power is one of the three offered.
+    cfg["lora_tx"] = data.get("lora_tx") is True
+    if data.get("lora_tx_dbm") in (10, 17, 22) and type(data["lora_tx_dbm"]) is int:
+        cfg["lora_tx_dbm"] = data["lora_tx_dbm"]
+    # The clock correction of the RTL-SDR stick is a whole number of ppm no working stick is further off than.
+    if type(data.get("sdr_ppm")) is int and -200 <= data["sdr_ppm"] <= 200:
+        cfg["sdr_ppm"] = data["sdr_ppm"]
+    # Where Listen was left: a frequency a stick can tune, and settings from the lists Listen offers.
+    hz = data.get("listen_hz")
+    if type(hz) is int and (hz == 0 or LISTEN_HZ[0] <= hz <= LISTEN_HZ[1]):
+        cfg["listen_hz"] = hz
+    for key, allowed in (("listen_mode", LISTEN_MODES), ("listen_step", LISTEN_STEPS), ("listen_gain", LISTEN_GAINS),
+                         ("listen_volume", LISTEN_VOLUMES), ("listen_squelch", tuple(range(10)))):
+        if key in data and any(data[key] == value and type(data[key]) is type(value) for value in allowed):
+            cfg[key] = data[key]
+    if isinstance(data.get("listen_band"), str) and re.fullmatch(r"[a-z0-9]{0,8}", data["listen_band"]):
+        cfg["listen_band"] = data["listen_band"]
+    cfg["listen_told"] = data.get("listen_told") is True
     adapter = data.get("deep_scan_adapter")
     if isinstance(adapter, str) and _IFACE.fullmatch(adapter):
         cfg["deep_scan_adapter"] = adapter
@@ -290,7 +384,13 @@ def load(path=PATH):
         cfg["ignore"] = [str(item)[:64] for item in ignore if isinstance(item, str) and item.strip()][:MAX_IGNORED]
     from quartermaster.alerts.drive_watch import TYPES
     from quartermaster.alerts.recon import CATEGORIES
-    from quartermaster.alerts.tones import ORDER
+    from quartermaster.alerts.tones import MY, MY_NAME, ORDER
+
+    def a_tone(tone):
+        # One of your own sounds is kept by name, even while its file is missing: it plays again once it is back.
+        return tone in ORDER or (isinstance(tone, str) and tone.startswith(MY) and
+                                 bool(MY_NAME.fullmatch(tone[len(MY):])))
+
     categories = data.get("recon_categories")
     if isinstance(categories, list):
         categories = renamed(categories)
@@ -299,6 +399,13 @@ def load(path=PATH):
         if isinstance(data.get(key), list):
             chosen = renamed(data[key], fold=key == "drive_alert_types")
             cfg[key] = [t for t in TYPES if t in chosen]
+    seen = data.get("types_version")
+    seen = seen if isinstance(seen, int) and not isinstance(seen, bool) else 0
+    for version, kinds in NEW_TYPES.items():
+        if seen < version:
+            for key, order in (("drive_alert_types", TYPES), ("recon_categories", CATEGORIES)):
+                if isinstance(data.get(key), list):
+                    cfg[key] = [k for k in order if k in cfg[key] or k in kinds]
     watch = data.get("drive_watch")
     if isinstance(watch, list):
         cfg["drive_watch"] = list(dict.fromkeys(item.strip()[:WATCH_LENGTH] for item in watch
@@ -311,10 +418,10 @@ def load(path=PATH):
     if isinstance(sounds, dict):
         from quartermaster.alerts.drive_watch import RENAMED
         for old, new in RENAMED.items():
-            if sounds.get(old) in ORDER:
+            if a_tone(sounds.get(old)):
                 for key in new:
                     sounds.setdefault(key, sounds[old])
-        cfg["drive_alert_sounds"].update((k, v) for k, v in sounds.items() if k in TYPES and v in ORDER)
+        cfg["drive_alert_sounds"].update((k, v) for k, v in sounds.items() if k in TYPES and a_tone(v))
         version = data.get("sounds_version")
         if (not isinstance(version, int) or version < 2) and sounds.get("adult") == "whistle":
             cfg["drive_alert_sounds"]["adult"] = default_sounds()["adult"]
@@ -351,13 +458,14 @@ def save(cfg, path=PATH):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     keys = list(DEFAULTS) + list(LISTS) + ["drive_alert_sounds", "cluster_key", "country_set", "adsb_set",
-                                           "wardrift_reporter", "wardrift_sequence", "jcmk_core"]
+                                           "wardrift_reporter", "wardrift_sequence", "jcmk_core", "radio_assignments"]
     old = _read(path)
     if old:
         _write(_backup(path), json.dumps(old, indent=1) + "\n")
     elif old is False:
         os.replace(path, path.with_name(path.name + ".bad"))
-    saved = dict({k: cfg[k] for k in keys if k in cfg}, sounds_version=SOUNDS_VERSION)
+    saved = dict({k: cfg[k] for k in keys if k in cfg}, sounds_version=SOUNDS_VERSION,
+                 types_version=TYPES_VERSION)
     _write(path, json.dumps(saved, indent=1) + "\n")
 
 

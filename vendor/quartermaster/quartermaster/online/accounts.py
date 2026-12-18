@@ -103,6 +103,9 @@ def masked(value):
 def stamp(path=None):
     """Changes whenever the keys are saved, so a rejected key is retried after an edit."""
     try:
-        return Path(path or PATH).stat().st_mtime_ns
+        # save() atomically replaces the file. On coarse clocks two saves can
+        # have the same modification time even when their contents differ.
+        info = Path(path or PATH).stat()
+        return info.st_mtime_ns, info.st_ino
     except OSError:
         return 0

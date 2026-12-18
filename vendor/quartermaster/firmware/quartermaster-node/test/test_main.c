@@ -235,6 +235,16 @@ static void test_led_and_ident(void)
     CHECK(led("#LED,ws2812,48", &l) == NULL && l.gpio == 48);
     CHECK(led("#LED,gpio,27", &l) != NULL);
     CHECK(led("#LED,gpio,49", &l) != NULL);
+    proto_led_pins(0);
+    CHECK(led("#LED,none", &l) == NULL && l.kind == LED_NONE);
+    for (unsigned pin = 0; pin < 64; pin++) {
+        char command[32];
+        CHECK(!proto_led_pin_ok(pin));
+        snprintf(command, sizeof(command), "#LED,gpio,%u", pin);
+        CHECK(led(command, &l) != NULL);
+        snprintf(command, sizeof(command), "#LED,ws2812,%u", pin);
+        CHECK(led(command, &l) != NULL);
+    }
     proto_led_pins(0x1f8007ffULL);
 
     proto_cmd_t c;

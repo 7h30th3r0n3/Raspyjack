@@ -11,6 +11,7 @@ from pathlib import Path
 from PIL import Image, ImageDraw, ImageFont
 
 from quartermaster.system.names import one_line
+from quartermaster.ui import textlayout
 
 W, H = 320, 170
 ASSETS = Path(__file__).resolve().parent.parent / "assets"
@@ -40,6 +41,24 @@ ALARM_FILL, WATCH_FILL, GLASS_FILL = (70, 12, 14), (60, 44, 8), (40, 28, 70)
 BANNER_TEXT = (230, 220, 210)
 
 
+# The heat of a fox hunt, from very cold to holy moly: ice blue through yellow and red to white hot.
+HEAT = ((96, 156, 255), (60, 205, 232), (255, 220, 60), (255, 166, 44), (255, 110, 40), (255, 52, 72),
+        (255, 244, 214))
+
+
+def mix(color, ground, part):
+    """The color laid over the ground at this strength, from 0 to 1."""
+    return tuple(int(round(g + (c - g) * part)) for c, g in zip(color, ground))
+
+
+def heat_dim(colors, ground):
+    """The heat colors as unlit marks on the ground."""
+    return tuple(mix(color, ground, 0.26) for color in colors)
+
+
+HEAT_DIM = heat_dim(HEAT, BG)
+
+
 def dim(color):
     """The color at half its light, for a mark that blinks."""
     return tuple(part // 2 for part in color)
@@ -61,6 +80,10 @@ LIGHT = {
     dim(RED): (232, 150, 150), dim(AMBER): (226, 186, 130),
     lift(ALARM_FILL): (226, 150, 150), lift(WATCH_FILL): (214, 184, 120), lift(GLASS_FILL): (188, 170, 236),
 }
+LIGHT_HEAT = ((24, 88, 214), (0, 122, 160), (150, 116, 0), (190, 96, 0), (204, 62, 0), (196, 18, 44),
+              (140, 0, 120))
+LIGHT.update(zip(HEAT, LIGHT_HEAT))
+LIGHT.update(zip(HEAT_DIM, heat_dim(LIGHT_HEAT, LIGHT[BG])))
 BWM = {
     BG: (0, 0, 0), SURFACE: (18, 4, 5), SURFACE_2: (44, 8, 10), LINE: (92, 16, 18),
     TEXT: (255, 238, 234), MUTED: (196, 128, 124), FAINT: (132, 72, 70),
@@ -72,6 +95,10 @@ BWM = {
     dim(RED): (127, 40, 40), dim(AMBER): (127, 70, 20),
     lift(ALARM_FILL): (150, 20, 20), lift(WATCH_FILL): (104, 44, 6), lift(GLASS_FILL): (120, 0, 44),
 }
+BWM_HEAT = ((150, 150, 164), (205, 205, 212), (255, 214, 204), (255, 156, 136), (255, 96, 84), (253, 16, 16),
+            (255, 255, 255))
+BWM.update(zip(HEAT, BWM_HEAT))
+BWM.update(zip(HEAT_DIM, heat_dim(BWM_HEAT, BWM[BG])))
 WDGWARS = {
     BG: (0, 0, 0), SURFACE: (8, 10, 20), SURFACE_2: (24, 18, 50), LINE: (0, 72, 84),
     TEXT: (224, 224, 224), MUTED: (139, 148, 158), FAINT: (96, 104, 118),
@@ -83,6 +110,10 @@ WDGWARS = {
     dim(RED): (127, 0, 38), dim(AMBER): (125, 95, 18),
     lift(ALARM_FILL): (128, 0, 40), lift(WATCH_FILL): (104, 80, 0), lift(GLASS_FILL): (84, 42, 124),
 }
+WDGWARS_HEAT = ((0, 128, 255), (0, 229, 255), (168, 85, 247), (206, 72, 236), (255, 45, 149), (255, 0, 77),
+                (255, 250, 252))
+WDGWARS.update(zip(HEAT, WDGWARS_HEAT))
+WDGWARS.update(zip(HEAT_DIM, heat_dim(WDGWARS_HEAT, WDGWARS[BG])))
 THEMES = {"dark": None, "light": LIGHT, "bwm": BWM, "wdgwars": WDGWARS}
 ON_LIGHT = {"quartermaster-logo-dark.png": "quartermaster-logo.png"}
 WHITE_ART = ("biscuitshop-logo.png", "jcmk-logo.png")
@@ -160,21 +191,22 @@ def stencil(name, size, color):
 
 
 @lru_cache(maxsize=8192)
-def _length(f, text):
-    return f.getlength(text, "L")
+def _length(f, text, direction=None, language=None):
+    return f.getlength(text, "L", **textlayout.options(direction, language))
 
 
 @lru_cache(maxsize=1024)
-def _stamp(f, text, anchor, fx, fy):
+def _stamp(f, text, anchor, fx, fy, direction=None, language=None):
     """The text as a mask, and where its corner goes from the drawing point.
 
     Drawing glyphs is by far the slowest part of a frame and most strings are the same on the
     next frame, so each is drawn once and pasted from then on.
     """
-    left, top, right, bottom = f.getbbox(text, anchor=anchor)
+    options = textlayout.options(direction, language)
+    left, top, right, bottom = f.getbbox(text, anchor=anchor, **options)
     ox, oy = 1 - min(left, 0), 1 - min(top, 0)
     mask = Image.new("L", (ox + max(right, 0) + 2, oy + max(bottom, 0) + 2))
-    ImageDraw.Draw(mask).text((ox + fx, oy + fy), text, font=f, fill=255, anchor=anchor)
+    ImageDraw.Draw(mask).text((ox + fx, oy + fy), text, font=f, fill=255, anchor=anchor, **options)
     box = mask.getbbox()
     if box is None:
         return None
@@ -205,45 +237,75 @@ class Canvas:
             return stencil(name, size, themed(TEXT))
         return image(ON_LIGHT.get(name, name), size)
 
-    def text_width(self, text, f):
-        return _length(f, one_line(text))
+    def text_width(self, text, f, *, direction=None):
+        direction = direction or textlayout.ui_direction(text)
+        text = one_line(text)
+        face, language = textlayout.resolve(f, text)
+        return _length(face, text, direction, language)
 
-    def ink(self, xy, text, f, anchor="la"):
+    def ink(self, xy, text, f, anchor="la", *, direction=None):
+        direction = direction or textlayout.ui_direction(text)
+        text = one_line(text)
+        face, language = textlayout.resolve(f, text)
         x, y = xy
-        stamp = _stamp(f, one_line(text), anchor, math.modf(x)[0], math.modf(y)[0])
+        stamp = _stamp(face, text, anchor, math.modf(x)[0], math.modf(y)[0], direction, language)
         return (int(x) + stamp[1], int(x) + stamp[1] + stamp[0].width) if stamp else (x, x)
 
-    def put(self, xy, text, f, fill=TEXT, anchor="la"):
+    def put(self, xy, text, f, fill=TEXT, anchor="la", *, direction=None):
         """Draw the text exactly as given, at the anchor."""
+        direction = direction or textlayout.ui_direction(text)
         text = one_line(text)
+        f, language = textlayout.resolve(f, text)
         x, y = xy
         fx, fy = math.modf(x)[0], math.modf(y)[0]
         if fx < 0 or fy < 0 or not isinstance(f, ImageFont.FreeTypeFont):
-            self.draw.text(xy, text, font=f, fill=fill, anchor=anchor)
+            self.draw.text(xy, text, font=f, fill=fill, anchor=anchor,
+                           **textlayout.options(direction, language))
             return
-        stamp = _stamp(f, text, anchor, fx, fy)
+        stamp = _stamp(f, text, anchor, fx, fy, direction, language)
         if stamp:
             mask, dx, dy = stamp
             self.draw.bitmap((int(x) + dx, int(y) + dy), mask, fill)
 
-    def fit(self, text, width, f):
+    def fit(self, text, width, f, *, direction=None):
+        direction = direction or textlayout.ui_direction(text)
         text = one_line(text)
-        if self.text_width(text, f) <= width:
+        if self.text_width(text, f, direction=direction) <= width:
             return text
-        lo, hi = 0, len(text)
+        if self.text_width("…", f, direction=direction) > width:
+            return ""
+        units = text if text.isascii() else textlayout.clusters(text)
+        lo, hi = 0, len(units)
         while lo < hi:
             mid = (lo + hi + 1) // 2
-            if self.text_width(text[:mid] + "…", f) <= width:
+            prefix = "".join(units[:mid]).rstrip()
+            if self.text_width(textlayout.balanced(prefix) + "…", f, direction=direction) <= width:
                 lo = mid
             else:
                 hi = mid - 1
-        return text[:lo].rstrip() + "…"
+        return textlayout.balanced("".join(units[:lo]).rstrip()) + "…"
 
-    def text(self, xy, text, f, fill=TEXT, width=None, anchor="la"):
+    def text(self, xy, text, f, fill=TEXT, width=None, anchor="la", *, direction=None):
+        direction = direction or textlayout.ui_direction(text)
         if width is not None:
-            text = self.fit(text, width, f)
-        self.put(xy, text, f, fill, anchor)
-        return self.text_width(text, f)
+            text = self.fit(text, width, f, direction=direction)
+        if direction is None:
+            self.put(xy, text, f, fill, anchor)
+        else:
+            self.put(xy, text, f, fill, anchor, direction=direction)
+        return self.text_width(text, f, direction=direction)
+
+    def ui_text(self, xy, text, f, fill=TEXT, width=None, anchor="la"):
+        """Draw a localized field at its logical start; translate before calling.
+
+        A bounded RTL field begins at its right edge. Physical data coordinates,
+        plots, icons and ordinary put/text calls are not mirrored.
+        """
+        from quartermaster.system import language
+        direction = "rtl" if language.direction() == "rtl" else None
+        if direction == "rtl" and width is not None and anchor.startswith("l"):
+            xy, anchor = (xy[0] + width, xy[1]), "r" + anchor[1:]
+        return self.text(xy, text, f, fill, width, anchor, direction=direction)
 
     def text_right(self, x, y, text, f, fill=TEXT):
         self.put((x, y), text, f, fill, "ra")
@@ -251,24 +313,42 @@ class Canvas:
     def text_center(self, x, y, text, f, fill=TEXT):
         self.put((x, y), text, f, fill, "ma")
 
-    def wrap(self, text, width, f):
+    def wrap(self, text, width, f, *, direction=None):
+        direction = direction or textlayout.ui_direction(text)
         lines = []
-        for paragraph in str(text).split("\n"):
+        text = str(text)
+        has_isolates = any(c in text for c in "\u2066\u2067\u2068")
+        for paragraph in text.split("\n"):
             words, line = paragraph.split(" "), ""
             for word in words:
                 trial = (line + " " + word).strip()
-                if self.text_width(trial, f) <= width:
+                if self.text_width(trial, f, direction=direction) <= width:
                     line = trial
                     continue
                 if line:
                     lines.append(line)
-                while self.text_width(word, f) > width:
-                    cut = len(self.fit(word, width, f).rstrip("…")) or 1
-                    lines.append(word[:cut])
-                    word = word[cut:]
+                while self.text_width(word, f, direction=direction) > width:
+                    if word.isascii():
+                        cut = len(self.fit(word, width, f, direction=direction).rstrip("…")) or 1
+                        lines.append(word[:cut] if self.text_width(word[:cut], f) <= width else "")
+                        word = word[cut:]
+                    else:
+                        units = textlayout.line_units(word)
+                        cut = 0
+                        for index in range(1, len(units) + 1):
+                            prefix = textlayout.balanced("".join(units[:index]))
+                            if self.text_width(prefix, f, direction=direction) > width:
+                                break
+                            cut = index
+                        if not cut:
+                            lines.append(self.fit(units[0], width, f, direction=direction))
+                            cut = 1
+                        else:
+                            lines.append("".join(units[:cut]))
+                        word = "".join(units[cut:])
                 line = word
             lines.append(line)
-        return lines
+        return textlayout.balance_lines(lines) if has_isolates else lines
 
     def rect(self, box, fill=None, outline=None, radius=0, width=1):
         if radius:

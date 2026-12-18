@@ -6,7 +6,7 @@ import re
 
 from quartermaster import __version__
 
-REGISTRY = "https://cardputerzero.github.io/generated/registry.json"
+REGISTRY = "https://cardputer.cc/generated/registry.json"
 RELEASES = "https://api.github.com/repos/valleytechsolutions/Quartermaster/releases/latest"
 PI_RELEASES = "https://api.github.com/repos/valleytechsolutions/Quartermaster/releases?per_page=100"
 PACKAGE = "quartermaster"
@@ -18,22 +18,26 @@ LARGEST = 4 << 20
 LATEST, STORE, GITHUB, OFFLINE, UNKNOWN = "latest", "store", "github", "offline", "unknown"
 OFFLINE_TEXT = "Could not check. Is Wi-Fi connected?"
 UNKNOWN_TEXT = "Could not check. Try again later."
-_VERSION = re.compile(r"(?:(\d+):)?[vV]?(\d+(?:\.\d+)*)(?:(?:-(\d+(?:\.\d+)*))|(?:~raspyjack(\d+)))?")
+_VERSION = re.compile(r"(?:(\d+):)?[vV]?(\d+(?:\.\d+)*)(?:-(\d+(?:\.\d+)*))?")
 
 
 def version_key(text):
-    """Order numeric upstream versions, Debian revisions and RaspyJack builds before their upstream release."""
+    """Debian's order for plain dotted numbers with an optional epoch and revision, or None for anything else."""
     match = _VERSION.fullmatch(text.strip()) if isinstance(text, str) else None
     if match is None:
         return None
     upstream = tuple(int(part) for part in match.group(2).split("."))
     revision = tuple(int(part) for part in (match.group(3) or "0").split("."))
-    if match.group(4) is not None:
-        revision = (-1, int(match.group(4)))
     return int(match.group(1) or 0), upstream, revision
 
 
 def newer(found, current):
+    # Only the installed package can be a release candidate. A final release
+    # of the same version sorts after it, and remote previews stay hidden.
+    preview = re.fullmatch(r"(\d+\.\d+\.\d+)~rc[1-9]\d*", current) if isinstance(current, str) else None
+    if preview:
+        found_key = version_key(found)
+        return found_key is not None and found_key >= version_key(preview.group(1))
     found_key, current_key = version_key(found), version_key(current)
     return found_key is not None and current_key is not None and found_key > current_key
 

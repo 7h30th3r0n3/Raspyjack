@@ -1,0 +1,7 @@
+{
+  "schema": 1,
+  "m5_overlay_sha256": "61dedd36f484f235d59a38cea1c308a2ddb43aecac5c73935ed7afd234620dfa",
+  "firmware_uart_overlay_sha256": "af801b91788b554247dbd02545fcd502a897264b30fd58eaf8144ec5f8203979",
+  "reservation_overlay_sha256": "4619cca6932fd896d1beef567b1bd893b323227c8e7982e7c48498d8b86598f8",
+  "baseline_config_profile_sha256": "0ae0afc19489e045c22097f16e9dccac74f1f95c704330b2d26bff00a1b3d246"
+}

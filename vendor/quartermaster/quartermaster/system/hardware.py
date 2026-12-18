@@ -7,6 +7,7 @@ USB product string.
 """
 
 from functools import lru_cache
+import hashlib
 import os
 from pathlib import Path
 import platform
@@ -28,6 +29,10 @@ USB_TTY = re.compile(r"tty(ACM|USB)\d+")
 # The ESP32-C5's own USB port, and the USB-serial bridges of ESP32-C5 boards. A bridge can be a GPS as well.
 NODE_NATIVE = "303a:1001"
 NODE_BRIDGES = ("10c4:ea60", "1a86:55d4", "1a86:7523", "1a86:55d3")
+NODE_GPIO = "gpio"
+TOP_PORT_POWER = Path("/sys/class/leds/ext_5v_out/brightness")
+# Turns the D+ and D- pins of the top port into the fourth port of the USB hub, for a USB board on the top port.
+TOP_USB = Path("/sys/class/leds/ext_usb_gpio_fun/brightness")
 
 # Driver name -> chipset family, for the adapter line in the UI.
 DRIVER_CHIPSETS = {
@@ -196,7 +201,7 @@ def _usb_parent(device):
 
 def parse_iw_phy(text):
     """Bands and modes from `iw phy <phy> info`."""
-    bands, modes, section = set(), set(), None
+    bands, modes, freqs, section = set(), set(), [], None
     for line in text.splitlines():
         stripped = line.strip()
         if re.match(r"Band \d+:", stripped):
@@ -214,14 +219,39 @@ def parse_iw_phy(text):
             match = re.match(r"\* (\d+)(?:\.\d+)? MHz \[\d+\](.*)", stripped)
             if match and "disabled" not in match.group(2):
                 freq = int(match.group(1))
-                if freq < 3000:
+                if 2412 <= freq <= 2484 or 4900 <= freq <= 7125:
+                    freqs.append(freq)
+                if 2412 <= freq <= 2484:
                     bands.add("2.4")
-                elif freq < 5925:
+                elif 4900 <= freq < 5925:
                     bands.add("5")
-                elif freq <= 7125:
+                elif 5925 <= freq <= 7125:
                     bands.add("6")
     order = [b for b in ("2.4", "5", "6") if b in bands]
-    return {"bands": order, "monitor": "monitor" in modes}
+    return {"bands": order, "monitor": "monitor" in modes, "freqs": sorted(set(freqs))}
+
+
+def radio_identity(kind, device, usb=None, permanent_mac=""):
+    """Identity independent of wlan/hci numbering. Without a serial or permanent MAC it follows the port."""
+    serial = _read(usb / "serial") if usb is not None else ""
+    if re.fullmatch(r"(?:[0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}", permanent_mac or "") and \
+            permanent_mac.replace(":", "").strip("0") and not int(permanent_mac[:2], 16) & 1:
+        value = "mac:" + permanent_mac.lower()
+    elif serial:
+        value = "usb:%s:%s:%s" % (_read(usb / "idVendor"), _read(usb / "idProduct"), serial)
+    else:
+        value = "path:" + str(Path(device).resolve())
+    return kind + ":" + hashlib.sha256(value.encode("utf-8", "replace")).hexdigest()[:32]
+
+
+def _mark_radio_identity_collisions(radios):
+    """A reused serial/address must not apply one saved choice to two different physical devices."""
+    ports = {}
+    for radio in radios:
+        ports.setdefault(radio["radio_id"], set()).add(radio.pop("_identity_port"))
+    for radio in radios:
+        if len(ports[radio["radio_id"]]) > 1:
+            radio["identity_ambiguous"] = True
 
 
 def band_label(bands):
@@ -252,7 +282,7 @@ def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
         if usb is not None:
             usb_id = "%s:%s" % (_read(usb / "idVendor").lower(), _read(usb / "idProduct").lower())
             product = " ".join(x for x in (_read(usb / "manufacturer"), _read(usb / "product")) if x)
-        info = {"bands": [], "monitor": False}
+        info = {"bands": [], "monitor": False, "freqs": []}
         # The Hardware watch asks every few seconds, so what iw said is kept a minute: the bands still follow a Wi-Fi
         # country set meanwhile, and stay while iw cannot answer. A radio plugged in again gets a new phy name, so it
         # is asked again.
@@ -277,9 +307,13 @@ def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
             "interface": name, "phy": phy, "driver": driver, "external": usb is not None, "usb_id": usb_id,
             "product": product, "chipset": DRIVER_CHIPSETS.get(driver, ""), "label": label,
             "bands": list(info["bands"]), "band_label": band_label(info["bands"]), "monitor": info["monitor"],
+            "freqs": list(info.get("freqs") or ()),
+            "radio_id": radio_identity("wifi", base / "device", usb, _read(base / "phy80211" / "macaddress")),
+            "_identity_port": str((base / "device").resolve()),
             "mac": _read(base / "address").upper(), "type": _read(base / "type"),
             "autosuspend": _read(usb / "power" / "control") if usb is not None else "",
         })
+    _mark_radio_identity_collisions(adapters)
     # External adapters first: they are why the user plugged them in.
     adapters.sort(key=lambda a: (not a["external"], -len(a["bands"]), a["interface"]))
     return adapters
@@ -359,6 +393,41 @@ def by_id_links(by_id=BY_ID):
     return {_real(os.path.join(str(by_id), name)): os.path.join(str(by_id), name) for name in names}
 
 
+def cardputer_uart(dev=Path("/dev")):
+    """The CardputerZero's first UART (GPIO 14 and 15) as a real path, never the Bluetooth one. None when missing."""
+    bluetooth = _target(Path(dev) / "serial1")
+    for name in ("serial0", "ttyS0"):
+        port = _target(Path(dev) / name)
+        if port is not None and port != bluetooth:
+            return str(port)
+    return None
+
+
+def top_port(dev=Path("/dev"), power=TOP_PORT_POWER):
+    """The UART on the CardputerZero's top port, for a node wired to its TX, RX, 5 V and GND. None elsewhere.
+
+    It is the same UART as the Cap and the Grove port."""
+    if not Path(power).exists():
+        return None
+    return cardputer_uart(dev)
+
+
+def set_top_usb(on, switch=TOP_USB, power=TOP_PORT_POWER):
+    """Make the D+ and D- pins of the top port a USB port (on) or GPIO pins again (off), with 5 V on the port for a
+    USB board. A device on it then shows up like any other USB device. False where the CardputerZero's switch is
+    missing or cannot be set. A Cap LoRa-1262 sets the pins back to GPIO while it is in use, and back after."""
+    switch, power = Path(switch), Path(power)
+    if not switch.exists():
+        return False
+    try:
+        if on and power.exists() and power.read_text().strip() == "0":
+            power.write_text("255")
+        switch.write_text("255" if on else "0")
+    except OSError:
+        return False
+    return True
+
+
 def gps_candidates(sys_tty=SYS_TTY, dev=Path("/dev"), extra=(), *, cardputer=True):
     """Serial ports that may carry NMEA, most likely first: USB receivers, then the cap and Grove UART.
 
@@ -380,13 +449,9 @@ def gps_candidates(sys_tty=SYS_TTY, dev=Path("/dev"), extra=(), *, cardputer=Tru
     found.sort(key=lambda item: not item["likely"])
     # The Cardputer's first UART carries its Cap / Grove GPS. On a DIY Pi it may be the console.
     if cardputer:
-        bluetooth = _target(Path(dev) / "serial1")
-        for name in ("serial0", "ttyS0"):
-            port = _target(Path(dev) / name)
-            if port is not None and port != bluetooth:
-                found.append({"path": str(port), "kind": "uart", "usb_id": "",
-                              "label": "Cap / Grove UART", "likely": True})
-                break
+        port = cardputer_uart(dev)
+        if port is not None and "node" not in (port_holder(port), port_mark(port)):
+            found.append({"path": port, "kind": "uart", "usb_id": "", "label": "Cap / Grove UART", "likely": True})
     for path in extra:
         if path and all(c["path"] != path for c in found):
             found.insert(0, {"path": path, "kind": "custom", "usb_id": "", "label": "Custom port", "likely": True})
@@ -661,9 +726,33 @@ def bluetooth_adapters(sys_bt=Path("/sys/class/bluetooth")):
     for name in names:
         usb = _usb_parent(Path(sys_bt) / name / "device")
         out.append({"name": name, "external": usb is not None,
+                    "radio_id": radio_identity("bt", Path(sys_bt) / name / "device", usb,
+                                               _read(Path(sys_bt) / name / "address")),
+                    "_identity_port": str((Path(sys_bt) / name / "device").resolve()),
                     "label": (" ".join(x for x in (_read(usb / "manufacturer"), _read(usb / "product")) if x)
                               if usb is not None else "Built-in Bluetooth")})
+    _mark_radio_identity_collisions(out)
     return out
+
+
+def bluetooth_blocks(sys_rfkill=Path("/sys/class/rfkill")):
+    """Read controller-specific Linux blocks. Absence of a block does not establish BlueZ power or access."""
+    try:
+        switches = list(Path(sys_rfkill).iterdir())
+    except OSError:
+        return {}
+    blocks = {}
+    for switch in switches:
+        if _read(switch / "type") != "bluetooth":
+            continue
+        name = _read(switch / "name")
+        if not re.fullmatch(r"hci\d+", name):
+            continue
+        if _read(switch / "hard") == "1":
+            blocks[name] = "hard"
+        elif _read(switch / "soft") == "1" and name not in blocks:
+            blocks[name] = "soft"
+    return blocks
 
 
 def os_release():

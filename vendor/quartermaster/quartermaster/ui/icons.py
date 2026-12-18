@@ -1,6 +1,6 @@
 """Small icons, drawn large and scaled down so their edges stay smooth at any size."""
 
-from functools import lru_cache
+from functools import lru_cache, partial
 
 from PIL import Image, ImageChops, ImageDraw
 
@@ -34,9 +34,17 @@ def eye(d, s):
     _disc(d, s * 0.5, s * 0.5, s * 0.08)
 
 
-def folder(d, s):
-    d.rounded_rectangle((s * 0.06, s * 0.18, s * 0.46, s * 0.42), radius=s * 0.06, fill=INK)
-    d.rounded_rectangle((s * 0.06, s * 0.32, s * 0.94, s * 0.84), radius=s * 0.08, fill=INK)
+def _rounded(d, box, radius, snap):
+    # Pillow 9 and 11 round fractional corners differently. On the small
+    # Waveshare tiles this can move an entire edge of the icon.
+    if snap:
+        box = tuple(map(round, box))
+    d.rounded_rectangle(box, radius=radius, fill=INK)
+
+
+def folder(d, s, *, snap=False):
+    _rounded(d, (s * 0.06, s * 0.18, s * 0.46, s * 0.42), s * 0.06, snap)
+    _rounded(d, (s * 0.06, s * 0.32, s * 0.94, s * 0.84), s * 0.08, snap)
 
 
 def cloud(d, s):
@@ -48,8 +56,8 @@ def cloud(d, s):
     d.rectangle((s * 0.445, s * 0.54, s * 0.555, s * 0.72), fill=HOLE)
 
 
-def chip(d, s):
-    d.rounded_rectangle((s * 0.22, s * 0.22, s * 0.78, s * 0.78), radius=s * 0.08, fill=INK)
+def chip(d, s, *, snap=False):
+    _rounded(d, (s * 0.22, s * 0.22, s * 0.78, s * 0.78), s * 0.08, snap)
     d.rectangle((s * 0.37, s * 0.37, s * 0.63, s * 0.63), fill=HOLE)
     w = s * 0.045
     for t in (0.34, 0.50, 0.66):
@@ -119,9 +127,47 @@ def podium(d, s):
                             radius=round(s * 0.05), fill=INK)
 
 
-ICONS = {"wifi": wifi, "eye": eye, "folder": folder, "cloud": cloud, "chip": chip, "sliders": sliders, "key": key,
+def tower(d, s):
+    """A mast that sends to both sides."""
+    cx, cy = s * 0.5, s * 0.34
+    for r in (0.27, 0.45):
+        _arc(d, cx, cy, s * r, 140, 220, max(1, s * 0.12))
+        _arc(d, cx, cy, s * r, 320, 40, max(1, s * 0.12))
+    d.polygon([(cx - s * 0.07, cy), (cx + s * 0.07, cy), (cx + s * 0.25, s * 0.96), (cx - s * 0.25, s * 0.96)],
+              fill=INK)
+    _disc(d, cx, cy, s * 0.12)
+
+
+def plane(d, s):
+    """An aircraft seen from above, nose up."""
+    d.polygon([(s * 0.50, s * 0.03), (s * 0.58, s * 0.16), (s * 0.58, s * 0.38), (s * 0.97, s * 0.60),
+               (s * 0.97, s * 0.70), (s * 0.58, s * 0.60), (s * 0.56, s * 0.80), (s * 0.70, s * 0.90),
+               (s * 0.70, s * 0.97), (s * 0.50, s * 0.92), (s * 0.30, s * 0.97), (s * 0.30, s * 0.90),
+               (s * 0.44, s * 0.80), (s * 0.42, s * 0.60), (s * 0.03, s * 0.70), (s * 0.03, s * 0.60),
+               (s * 0.42, s * 0.38), (s * 0.42, s * 0.16)], fill=INK)
+
+
+def mesh(d, s):
+    """Three nodes that reach each other."""
+    points = ((s * 0.50, s * 0.17), (s * 0.15, s * 0.80), (s * 0.85, s * 0.80))
+    for i, start in enumerate(points):
+        d.line([start, points[(i + 1) % 3]], fill=INK, width=max(1, round(s * 0.08)))
+    for x, y in points:
+        _disc(d, x, y, s * 0.15)
+
+
+def speaker(d, s):
+    """A loudspeaker seen from the side, with the sound it gives."""
+    d.polygon([(s * 0.06, s * 0.36), (s * 0.24, s * 0.36), (s * 0.50, s * 0.12), (s * 0.50, s * 0.88),
+               (s * 0.24, s * 0.64), (s * 0.06, s * 0.64)], fill=INK)
+    for r in (0.20, 0.38):
+        _arc(d, s * 0.50, s * 0.50, s * r, 310, 50, max(1, s * 0.10))
+
+
+ICONS = {"speaker": speaker, "wifi": wifi, "eye": eye, "folder": folder, "cloud": cloud, "chip": chip, "sliders": sliders, "key": key,
+         "hat-folder": partial(folder, snap=True), "hat-chip": partial(chip, snap=True),
          "anchor": anchor, "pin": pin, "alert": alert, "record": record, "phone": phone, "bolt": bolt,
-         "podium": podium}
+         "podium": podium, "tower": tower, "plane": plane, "mesh": mesh}
 
 
 @lru_cache(maxsize=None)

@@ -22,6 +22,8 @@ from quartermaster.system import faults, hardware
 from quartermaster.system.config import MAX_NODES, MAX_TOTAL, MAX_WIRELESS, NODE_NAME_MAX, cluster_key, node_entries
 
 BAUD = 921600
+TOP_BAUD = 115200
+SCOUT_PLATFORM = "Scout Cap is supported only on CardputerZero"
 READ_SECONDS = 0.2
 PROBE_SECONDS = 1.5
 HELLO_SECONDS = 10.0
@@ -51,6 +53,9 @@ UNPLUGGED = "Unplugged"
 SILENT = "Stopped answering. Plug it in again."
 NOT_PLUGGED = "Not plugged in"
 UPDATING = "Being updated"
+IDENTITY_REVIEW = "Identity changed. Settings kept; review in My nodes."
+IDENTITY_SAVING = "Saving this node's corrected identity"
+IDENTITY_SAVE_FAILED = "Identity not saved. Settings kept; reconnect to retry."
 NEWER = "Update Quartermaster to use this node"
 OLDER = "Needs a firmware update"
 REFUSED = "Did not take its channels"
@@ -112,7 +117,8 @@ def chip_of(board):
 def led_ok(led, board):
     """Whether the #LED arguments use a GPIO the node's chip can drive."""
     parts = led.split(",")
-    return parts[0] == "none" or len(parts) > 1 and parts[1].isdigit() and int(parts[1]) in LED_PINS[chip_of(board)]
+    return parts[0] == "none" or board != "scout-c5" and len(parts) > 1 and parts[1].isdigit() and \
+        int(parts[1]) in LED_PINS[chip_of(board)]
 
 
 def command(name, *args):
@@ -200,6 +206,15 @@ def hello_record(fields):
         return None
 
 
+def identity_record(fields):
+    """Optional, unsequenced metadata. It never identifies a physical device on its own."""
+    if len(fields) != 5 or fields[:2] != ["I", "1"] or fields[4] != "efuse6":
+        return None
+    if any(len(value) != 12 or any(c not in "0123456789abcdef" for c in value) for value in fields[2:4]):
+        return None
+    return {"factory": fields[2], "legacy": fields[3]}
+
+
 def status_record(fields):
     if len(fields) != 11:
         return None
@@ -213,16 +228,64 @@ def status_record(fields):
     return record
 
 
-def open_port(path, factory):
-    """Open a node's port without resetting the board: DTR stays up until RTS is down, so RTS is never up alone."""
+def open_port(path, factory, top=False, top_baud=TOP_BAUD):
+    """Open a node's port without resetting the board: DTR stays up until RTS is down, so RTS is never up alone.
+
+    The top port is a bare UART with no such lines, at the slower speed of a Stamp C5 wired to it."""
     port = factory()
-    port.port, port.baudrate, port.timeout, port.write_timeout = path, BAUD, READ_SECONDS, 0.5
+    port.port, port.baudrate, port.timeout, port.write_timeout = path, top_baud if top else BAUD, READ_SECONDS, 0.5
     port.exclusive = True
+    if top:
+        port.open()
+        return port
     port.dtr = True
     port.rts = False
     port.open()
     port.dtr = False
     return port
+
+
+class _ScoutSequences:
+    """Bounded native reorder accounting for the verified priority GPIO route.
+
+    The fixed window bounds memory, not a promise about scheduler delay.
+    Missing records become loss only when they leave this window. A backwards
+    value outside it is ambiguous and requires a fresh experimental session.
+    Ordinary USB sequence handling deliberately does not use this tracker.
+    """
+
+    WIDTH = 2048
+    MASK = (1 << WIDTH) - 1
+
+    def __init__(self):
+        self.high = None
+        self.seen = self.span = 0
+
+    def take(self, seq):
+        if self.high is None:
+            self.high, self.seen, self.span = seq, 1, 1
+            return True, 0, False
+        ahead = (seq - self.high) & 0xffffffff
+        if not ahead:
+            return False, 0, False
+        if ahead < 0x80000000:
+            if ahead >= self.WIDTH:
+                lost = self.span - self.seen.bit_count() + ahead - self.WIDTH
+            else:
+                evicted = max(0, self.span + ahead - self.WIDTH)
+                lost = evicted - (self.seen >> (self.WIDTH - ahead)).bit_count()
+            self.seen = ((self.seen << min(ahead, self.WIDTH)) | 1) & self.MASK
+            self.span, self.high = min(self.WIDTH, self.span + ahead), seq
+            return True, lost, False
+        behind = (self.high - seq) & 0xffffffff
+        if behind < self.WIDTH:
+            bit = 1 << behind
+            if self.seen & bit:
+                return False, 0, False
+            self.seen |= bit
+            self.span = max(self.span, behind + 1)
+            return True, 0, False
+        return False, 0, True
 
 
 class NodeLink:
@@ -235,6 +298,7 @@ class NodeLink:
         self.path, self.port, self.listener, self.clock = path, port, listener, clock
         self.real = os.path.realpath(path)
         self.hello = self.status = None
+        self.identity = self._identity_next = None
         self.ready = False
         self.seq = None
         self.lost = self.bad = self.late = 0
@@ -247,9 +311,16 @@ class NodeLink:
         self._ending = None
         self._buffer = b""
         self._outbox = deque()
+        self._idle_wake = None
         self._wifi, self._ble, self._batch_at = [], [], None
         self._thread = None
         self.riders = ()
+        self.additive = False
+        self.transport = ""
+        self._scout_sequences = _ScoutSequences()
+        self._batch_generation = None
+        self._priority_control_seq = self._priority_control_uptime = None
+        self._priority_states = {}
 
     @property
     def node_id(self):
@@ -258,7 +329,16 @@ class NodeLink:
     def send(self, name, *args):
         """Queue a command. The reading thread writes it, so a slow port never holds up the caller."""
         if not self.closed:
-            self._outbox.append(command(name, *args))
+            line = command(name, *args)
+            accepts = getattr(self.port, "accepts", None)
+            if accepts is not None and not accepts(line):
+                self.notes.append((self.clock(), "Command unavailable on experimental link"))
+                return False
+            self._outbox.append(line)
+            if self._idle_wake is not None:
+                self._idle_wake.set()
+            return True
+        return False
 
     def start(self):
         self._thread = threading.Thread(target=self._run, daemon=True, name="node-" + os.path.basename(self.path))
@@ -266,11 +346,27 @@ class NodeLink:
 
     def _run(self):
         try:
-            while self.pump():
-                pass
+            if self.transport == "scout-gpio-poll-v2":
+                self._idle_wake = threading.Event()
+                self._run_scout(self._idle_wake)
+            else:
+                while self.pump():
+                    pass
         except Exception:
             faults.note("Node link")
             self._close(SILENT)
+
+    def _run_scout(self, wake):
+        """Leave a gap between empty polls of an idle, verified GPIO board."""
+        while not self.closed:
+            wake.clear()
+            before = self.port.empty_polls
+            if not self.pump():
+                return
+            if self.port.empty_polls == before or self._outbox or self.closed:
+                continue
+            if (self.status or self.hello or {}).get("state") == "idle":
+                wake.wait(.09)
 
     def wait_hello(self, seconds):
         deadline = self.clock() + seconds
@@ -281,6 +377,14 @@ class NodeLink:
     def stop(self, error=""):
         """Send what is waiting and close the port. With a reading thread, waits up to a second for it to let go."""
         self._ending = error
+        if self._idle_wake is not None:
+            self._idle_wake.set()
+        if getattr(self.port, "bounded_poll", False):
+            # Cancel between bounded frames; never flush a command queue from
+            # the UI thread while the worker owns a physical transaction.
+            self.port.close()
+            self._close(error)
+            return
         thread = self._thread
         if thread is not None and thread is not threading.current_thread():
             thread.join(timeout=1.0)
@@ -300,18 +404,50 @@ class NodeLink:
     def pump(self):
         if self.closed:
             return False
+        generation = getattr(self.listener, "recording_generation", None)
         try:
             self._drain()
             if self._ending is not None:
                 self._close(self._ending)
                 return False
-            data = self.port.read(max(1, self.port.in_waiting))
-        except (OSError, ValueError, TypeError):
-            self._close(UNPLUGGED)
+            read_record = getattr(self.port, "read_node_record", None)
+            if read_record is not None:
+                data, metadata = read_record()
+            else:
+                data, metadata = self.port.read(max(1, self.port.in_waiting)), None
+        except (OSError, ValueError, TypeError) as exc:
+            cancelled = False
+            if self.transport == "scout-gpio-poll-v2":
+                from quartermaster.nodes.scout_poll import Cancelled
+                client = getattr(self.port, "client", None)
+                cancelled = isinstance(exc.__cause__, Cancelled) and (self._ending is not None or self.closed) and \
+                    getattr(client, "cancelled", False) is True and getattr(client, "active", True) is False and \
+                    getattr(getattr(client, "io", None), "failed", True) is False
+                # A typed boundary cancellation followed by a clean CLOSE is
+                # normal shutdown. An ambiguous reply or failed CLOSE still
+                # reports the transport error and retains its recovery mark.
+                if not cancelled:
+                    faults.note("Scout GPIO transport")
+                # The failed exchange contributes no record. Earlier complete,
+                # acknowledged records still belong to their original drive.
+                # Deliver them before closed() removes this link and its plan;
+                # the callback gate and generation check fence a concurrent stop.
+                for source in (self, *self.riders):
+                    try:
+                        source._flush()
+                    except Exception:
+                        faults.note("Scout accepted records")
+            self._close((self._ending or "") if cancelled else UNPLUGGED)
             return False
         now = self.clock()
+        if self.closed:
+            return False
+        if generation != getattr(self.listener, "recording_generation", None):
+            # A whole read may span Stop + save and a subsequent recording.
+            # Never deliver that old operation to the new recording's sink.
+            return True
         if data:
-            self._take(data, now)
+            self._take(data, now, metadata)
         if self._batch_at is not None and now - self._batch_at >= BATCH_SECONDS:
             self._flush()
         for rider in self.riders:
@@ -324,7 +460,10 @@ class NodeLink:
             self.send("HELLO")
         return True
 
-    def _take(self, data, now):
+    def _take(self, data, now, metadata=None):
+        if metadata is not None and (self._buffer or not data.endswith(b"\n") or data.count(b"\n") != 1):
+            self._close(SILENT)
+            return
         buffer = self._buffer + data
         if b"\n" not in data:
             self._buffer = buffer if len(buffer) <= 4096 else b""
@@ -333,45 +472,98 @@ class NodeLink:
         self._buffer = lines.pop()
         for line in lines:
             try:
-                self._line(line, now)
+                self._line(line, now, metadata)
             except Exception:
                 faults.note("A node line")
 
-    def _line(self, line, now):
+    def _line(self, line, now, metadata=None):
         fields = parse(line)
         if fields is None:
+            self._identity_next = None
             if self.hello is None:
                 self.text.append(line[:dragon_link.MAX_LINE])
             return
         self.heard = now
         if fields is False:
+            self._identity_next = None
             if not (line.startswith(b"@R,") and self.listener is not None and self.listener.garbled(self, line[3:15])):
                 self.bad += 1
             return
         if fields[0] == "R":
+            self._identity_next = None
             if self.ready and self.listener is not None and len(fields) > 3 and fields[2][:1] == "@":
-                self.listener.relayed(self, fields, now)
+                if metadata is None:
+                    self.listener.relayed(self, fields, now)
+                else:
+                    self.listener.relayed(self, fields, now, metadata=metadata)
             return
-        self._fields(fields, now)
+        self._fields(fields, now, metadata)
 
-    def _fields(self, fields, now):
+    def _fields(self, fields, now, metadata=None):
         kind = fields[0]
+        priority = (metadata is not None and metadata.get("native_priority_order") is True and
+                    self.transport.startswith("scout-gpio-") and metadata.get("transport") == self.transport)
+        stamp = metadata.get("native_serialized_uptime_ms") if priority else None
+        stamp = stamp if type(stamp) is int and 0 <= stamp <= 0xffffffff else None
+        if kind == "I":
+            self._identity_next = identity_record(fields)
+            if self._identity_next is None:
+                self.bad += 1
+            return
         if kind == "H":
             hello = hello_record(fields)
+            verify = getattr(self.port, "verify_hello", None)
+            if verify is not None and not verify(hello):
+                self._close(IDENTITY_REVIEW)
+                return
+            identity, self._identity_next = self._identity_next, None
+            if priority and not self.AIR and stamp is not None and self._priority_control_uptime is not None and \
+                    (stamp - self._priority_control_uptime) & 0xffffffff >= 0x80000000:
+                return
             if hello is None:
                 self.bad += 1
             else:
-                self.hello = hello
-                if self.listener is not None:
-                    self.listener.heard(self, hello["plan"], hello["state"])
+                identity = identity if identity and identity["factory"] == hello["id"] else None
+                if self.listener is not None and hasattr(self.listener, "greeting"):
+                    self.listener.greeting(self, hello, identity)
+                else:
+                    self.identity, self.hello = identity, hello
+                    if self.listener is not None:
+                        self.listener.heard(self, hello["plan"], hello["state"])
             return
+        self._identity_next = None
         if kind not in SEQUENCED:
             return
         if len(fields) < 2 or not fields[1].isdigit():
             self.bad += 1
             return
         seq = int(fields[1])
-        if self.seq is not None:
+        if not 0 <= seq <= 0xffffffff:
+            self.bad += 1
+            return
+        if priority:
+            accept, lost, ambiguous = self._scout_sequences.take(seq)
+            if ambiguous:
+                (self.hub if self.AIR else self)._close("Scout sequence is ambiguous; reconnect the C5")
+                return
+            if not accept:
+                return
+            self.lost += lost
+            state_key = (kind, fields[2]) if kind == "A" and len(fields) == 5 else (kind, "")
+            if kind in ("A", "S", "C", "N", "J"):
+                previous = self._priority_states.get(state_key)
+                barrier = self._priority_control_seq if kind != "A" else None
+                if any(value is not None and (seq - value) & 0xffffffff >= 0x80000000
+                       for value in (previous, barrier)):
+                    return
+                if state_key not in self._priority_states and len(self._priority_states) >= 32:
+                    self._priority_states.pop(next(iter(self._priority_states)))
+                self._priority_states[state_key] = seq
+                if kind == "A" and (self._priority_control_seq is None or
+                                    (seq - self._priority_control_seq) & 0xffffffff < 0x80000000):
+                    self._priority_control_seq = seq
+                    self._priority_control_uptime = stamp
+        elif self.seq is not None:
             gap = (seq - self.seq - 1) & 0xFFFFFFFF
             if gap < 0x80000000:
                 self.lost += gap
@@ -384,7 +576,7 @@ class NodeLink:
                 self.listener.answered(self, fields[2], fields[3] == "ok", fields[4])
         if not self.ready:
             return
-        self.seq = seq
+        self.seq = self._scout_sequences.high if priority else seq
         if kind == "W" or kind == "B":
             record = wifi_record(fields) if kind == "W" else ble_record(fields)
             if record is None:
@@ -393,7 +585,24 @@ class NodeLink:
             if self.LATE_MS is not None and record["age_ms"] > self.LATE_MS:
                 self.late += 1
                 return
+            if metadata is not None:
+                record.update(metadata)
+                record["transport_source"] = self.node_id
+                record["transport_hub"] = self.hub.node_id if self.AIR else self.node_id
+                uncertainty = metadata.get("observation_uncertainty_ms")
+                age_at = metadata.get("observation_age_at_monotonic", now)
+                if not metadata.get("position_unknown") and type(uncertainty) is int and 0 <= uncertainty <= 1000 and \
+                        type(age_at) in (int, float) and 0 <= now - age_at <= 1:
+                    oldest = age_at - record["age_ms"] / 1000.0
+                    record["observation_oldest_monotonic"] = oldest
+                    record["observation_latest_monotonic"] = oldest + uncertainty / 1000.0
+                else:
+                    record["position_unknown"] = True
             record["heard"], record["air"] = now - record["age_ms"] / 1000.0, self.AIR
+            generation = getattr(self.listener, "recording_generation", None)
+            if generation != self._batch_generation:
+                self._wifi, self._ble, self._batch_at = [], [], None
+                self._batch_generation = generation
             (self._wifi if kind == "W" else self._ble).append(record)
             if self._batch_at is None:
                 self._batch_at = now
@@ -420,7 +629,10 @@ class NodeLink:
         for record in wifi + ble:
             record["lag"] = max(0.0, now - record.pop("heard"))
         if self.listener is not None and (wifi or ble):
-            self.listener.sightings(self, wifi, ble)
+            if self._batch_generation is None:
+                self.listener.sightings(self, wifi, ble)
+            else:
+                self.listener.sightings(self, wifi, ble, generation=self._batch_generation)
 
     def _close(self, error):
         if self.closed:
@@ -451,6 +663,7 @@ class AirLink(NodeLink):
         self.link = "new"
         self.frames = self.resent = 0
         self.via, self.hops = None, 1
+        self.additive, self.transport = hub.additive, hub.transport
 
     @property
     def node_id(self):
@@ -462,7 +675,8 @@ class AirLink(NodeLink):
 
     def send(self, name, *args):
         if name in REMOTE and not self.hub.closed:
-            self.hub.send("TO", self.id, name, *args)
+            return self.hub.send("TO", self.id, name, *args)
+        return False
 
     def pump(self):
         return False
@@ -473,11 +687,12 @@ class AirLink(NodeLink):
     def stop(self, error=""):
         pass
 
-    def _fields(self, fields, now):
+    def _fields(self, fields, now, metadata=None):
         if fields[0] == "H" and (len(fields) < 3 or fields[2].lower() != self.id):
+            self._identity_next = None
             self.bad += 1
             return
-        super()._fields(fields, now)
+        super()._fields(fields, now, metadata)
 
 
 class NodeManager:
@@ -487,8 +702,16 @@ class NodeManager:
     their share of the channels, and what they hear goes to the sinks given to attach()."""
 
     def __init__(self, cfg=None, serial_factory=None, sys_tty=hardware.SYS_TTY, dev=Path("/dev"),
-                 by_id=hardware.BY_ID, clock=time.monotonic, threads=True, on_change=None, bridge_wait=BRIDGE_SECONDS):
+                 by_id=hardware.BY_ID, clock=time.monotonic, threads=True, on_change=None, bridge_wait=BRIDGE_SECONDS,
+                 rails=None, top_port=hardware.top_port, top_reserved=False, allow_scout=False):
         cfg = cfg or {}
+        self.allow_scout = allow_scout is True
+        self.rails, self.top_port = rails, top_port
+        self.top_reserved = top_reserved
+        self.top_baud, self.top_power, self.top_protocol = TOP_BAUD, True, False
+        self.top_error = ""
+        self.top_on = cfg.get("top_port") == "node" and not top_reserved
+        self.top_real = None
         self.factory = serial_factory
         self.no_serial = False
         self.bridge_wait = bridge_wait
@@ -497,10 +720,15 @@ class NodeManager:
         self.clock = clock
         self.threads = threads
         self.on_change = on_change
+        self.on_identity = None
+        self.identity_updates, self.identity_errors = {}, {}
         self.country = cfg.get("country", "US")
         self.configured = node_entries(cfg.get("nodes", []))
         self.error = ""
         self.lock = threading.RLock()
+        self._callback_gate = threading.RLock()
+        self.recording_generation = 0
+        self._recording_started = None
         self.links = {}
         self.twins = {}
         self.ports = {}
@@ -529,6 +757,103 @@ class NodeManager:
         self._stop = threading.Event()
         self._wake = threading.Event()
         self._thread = None
+        self._scout_generation = 0
+        self._scout_connecting = False
+
+    def connect_scout(self, connector):
+        """Explicit worker-only connection through an accepted experimental profile.
+
+        Ordinary USB discovery never calls this or opens the Scout GPIO port.
+        The connector owns the existing hardware lease and verified serial open.
+        """
+        if not self.allow_scout:
+            raise ValueError(SCOUT_PLATFORM)
+        from quartermaster.nodes.scout_managed import ScoutConnector, TRANSPORT
+        from quartermaster.nodes.scout_gpio import PORT
+
+        with self.lock:
+            if not self.allow_scout or not isinstance(connector, ScoutConnector) or not connector.available():
+                raise ValueError("Scout experimental transport is not enabled and accepted")
+            if self._scout_connecting or any(link.transport == TRANSPORT for link in self.links.values()):
+                raise ValueError("Scout experimental connection is already open")
+            if connector.recovery and self.owner is not None:
+                raise ValueError("Stop and save the current activity before recovering Scout")
+            self._scout_generation += 1
+            generation = self._scout_generation
+            self._scout_connecting = True
+        link = None
+        try:
+            port = connector.open()
+            link = NodeLink(PORT, port, None, self.clock)
+            link.hello = hello_record(port.verified_hello)
+            link.identity = identity_record(port.verified_identity)
+            if link.hello is None or link.identity is None or link.identity["factory"] != link.node_id:
+                raise ValueError("Scout experimental identity is incomplete")
+            link.ready, link.additive, link.transport = True, True, TRANSPORT
+            with self.lock:
+                if generation != self._scout_generation or not self.allow_scout or self._stop.is_set():
+                    raise ValueError("Scout connection was cancelled")
+                if link.node_id in self.links or len(self.links) >= MAX_NODES:
+                    raise ValueError("This node is already connected or the node limit is reached")
+                link.listener = self
+                self.links[link.node_id] = link
+                link.scout_scan_band = "auto" if connector.scan_band == "all" else connector.scan_band
+                self.last.pop(link.node_id, None)
+                self.given.pop(link.node_id, None)
+                self.started.discard(link.node_id)
+                request = self._identity_request(link)
+                entry = self._entry(link.node_id)
+                saved = None
+                if request is None and entry is not None and not entry.get("wireless") and \
+                        entry.get("board") != "scout-c5":
+                    entry["board"] = "scout-c5"
+                    saved = [dict(item) for item in self.configured]
+                self._key = None
+                self._replan()
+            self._save(saved)
+            if request is not None and self.on_identity is not None:
+                self.on_identity(request)
+            if self.threads:
+                link.start()
+            return link.node_id
+        except Exception:
+            if link is not None:
+                link.stop("")
+            raise
+        finally:
+            with self.lock:
+                if generation == self._scout_generation:
+                    self._scout_connecting = False
+
+    def disconnect_scout(self):
+        """Fence pending opens and close only the experimental GPIO connection."""
+        with self.lock:
+            self._scout_generation += 1
+            self._scout_connecting = False
+            links = [link for link in self.links.values() if link.transport.startswith("scout-gpio-")]
+        for link in links:
+            link.stop("")
+
+    def scout_platform(self, enabled):
+        """The host supplies this once before discovery; configuration files cannot enable another platform."""
+        with self.lock:
+            self.allow_scout = enabled is True
+            self._key = None
+            self._replan()
+        if not self.allow_scout:
+            self.disconnect_scout()
+
+    def supported(self, node_id):
+        link = self._link(node_id)
+        hello = link.hello if link is not None and link.hello else (self.last.get(node_id) or {}).get("hello")
+        return self.allow_scout or not hello or hello.get("board") != "scout-c5"
+
+    def use_adapter(self, board):
+        """Set once, before starting discovery. The adapter owns power; the legacy Stamp setting is retained."""
+        self.top_reserved = not board.node_enabled
+        self.top_on = board.node_enabled
+        self.top_port = board.node_port
+        self.top_baud, self.top_power, self.top_protocol = BAUD, False, True
 
     def start(self):
         if self._thread is None:
@@ -539,6 +864,7 @@ class NodeManager:
     def stop(self):
         """Stop looking for nodes and close every port."""
         self._stop.set()
+        self.disconnect_scout()
         self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout=5)
@@ -586,9 +912,50 @@ class NodeManager:
             present[real] = (name, links.get(real, str(self.dev / name)))
         return present
 
+    def set_top_port(self, on):
+        """A Stamp C5 on the top port's TX, RX, 5 V and GND is looked for, or no longer: the GPS may have the UART."""
+        with self.lock:
+            self.top_on = bool(on) and not self.top_reserved
+        self._wake.set()
+
+    def _top(self):
+        """The top port's UART while it is set for a node, held for the nodes and with its 5 V on. None otherwise."""
+        real = self.top_port() if self.top_on and not self.top_reserved and self.top_port is not None else None
+        if real is not None:
+            real = os.path.realpath(real)
+        if real != self.top_real:
+            self._top_off()
+            if real is not None:
+                hardware.mark_port(real, "node")
+                if self.rails is not None and self.top_power:
+                    self.rails.on("node", [hardware.TOP_PORT_POWER])
+            self.top_real = real
+        return real
+
+    def _top_off(self):
+        real = self.top_real
+        if real is None:
+            return
+        self.top_real = None
+        with self.lock:
+            links = [link for link in self.links.values() if link.real == real]
+        for link in links:
+            link.send("STOP")
+            link.stop("")
+        self.ports.pop(real, None)
+        self.tries.pop(real, None)
+        self.twins.pop(real, None)
+        hardware.let_go_port(real, "node")
+        hardware.mark_port(real, None)
+        if self.rails is not None and self.top_power:
+            self.rails.restore("node")
+
     def scan(self):
         """One look at the USB serial ports: ask each new one that may be a node whether it is."""
         present = self._present()
+        top = self._top()
+        if top is not None:
+            present[top] = ("top", top)
         now = self.clock()
         gone = [real for real in self.ports if real not in present]
         for real in gone:
@@ -602,7 +969,8 @@ class NodeManager:
             self.twins.pop(real, None)
         for real, (name, path) in present.items():
             if real not in self.ports or self.ports[real]["path"] != path:
-                self.ports[real] = {"path": path, "usb_id": hardware.usb_id_of(name, self.sys_tty), "seen": now}
+                usb_id = hardware.NODE_GPIO if real == top else hardware.usb_id_of(name, self.sys_tty)
+                self.ports[real] = {"path": path, "usb_id": usb_id, "seen": now}
         gps = os.path.realpath(self.gps_source) if self.gps_source.startswith("/") else None
         with self.lock:
             for real, port in self.ports.items():
@@ -616,11 +984,12 @@ class NodeManager:
             busy = {link.real for link in self.links.values()} | set(self.away) | set(self.twins) | set(self.dragons)
         for real, port in sorted(self.ports.items(), key=lambda item: item[1]["usb_id"] != hardware.NODE_NATIVE):
             native = port["usb_id"] == hardware.NODE_NATIVE
+            wired = port["usb_id"] == hardware.NODE_GPIO
             if self._stop.is_set():
                 return
-            if real in busy or not (native or port["usb_id"] in hardware.NODE_BRIDGES):
+            if real in busy or not (native or wired or port["usb_id"] in hardware.NODE_BRIDGES):
                 continue
-            if hardware.port_holder(real) is not None or not native and self._gps_port(real, port, gps):
+            if hardware.port_holder(real) is not None or not (native or wired) and self._gps_port(real, port, gps):
                 continue
             count, after = self.tries.get(real, (0, now))
             if now < after or count >= len(RETRIES) and hardware.port_mark(real) != "node":
@@ -628,7 +997,7 @@ class NodeManager:
             if self._factory() is None:
                 return
             self.error = ""
-            if not self._probe(real, port["path"]):
+            if not self._probe(real, port["path"], wired):
                 retry = RETRIES[min(count + 1, len(RETRIES) - 1)]
                 if hardware.port_mark(real) == "node":
                     retry = NODE_RETRY_SECONDS
@@ -641,22 +1010,33 @@ class NodeManager:
             return True
         return mark not in ("node", "checked") and self.clock() - port["seen"] < self.bridge_wait
 
-    def _probe(self, real, path):
+    def _probe(self, real, path, top=False):
         if not hardware.hold_port(real, "node"):
             return False
         try:
-            port = open_port(path, self.factory)
+            port = open_port(path, self.factory, top, self.top_baud)
         except (OSError, ValueError):
+            if top and self.top_protocol:
+                self.top_error = "Cannot open adapter UART"
             hardware.let_go_port(real, "node")
             return False
         link = NodeLink(path, port, None, self.clock)
         link.send("HELLO")
         if not link.wait_hello(PROBE_SECONDS):
-            if dragon_link.recognized(link.text):
+            if top and self.top_protocol:
+                self.top_error = "No Quartermaster Node reply"
+            elif dragon_link.recognized(link.text):
                 return self._dragon(real, path, link)
             link.stop("")
             hardware.let_go_port(real, "node")
             return False
+        if top and self.top_protocol:
+            if link.hello["protocol"] != PROTOCOL:
+                self.top_error = "Unsupported Node protocol"
+                link.stop("")
+                hardware.let_go_port(real, "node")
+                return False
+            self.top_error = ""
         hardware.mark_port(real, "node")
         self.tries.pop(real, None)
         with self.lock:
@@ -671,10 +1051,13 @@ class NodeManager:
             self.last.pop(link.node_id, None)
             self.given.pop(link.node_id, None)
             self.started.discard(link.node_id)
+            request = self._identity_request(link)
             entry = self._entry(link.node_id)
-            if entry is not None and entry.get("led"):
+            if entry is not None and entry.get("led") and self.supported(link.node_id):
                 link.send("LED", *entry["led"].split(","))
             self._replan()
+        if request is not None and self.on_identity is not None:
+            self.on_identity(request)
         if self.threads:
             link.start()
         return True
@@ -721,14 +1104,16 @@ class NodeManager:
         """The nodes in use: in the settings, plugged in or heard through the hub, and speaking this protocol. The
         hub is not one: it scans nothing."""
         usb = [node_id for node_id, link in self.links.items() if self._entry(node_id) is not None
-               and not self._entry(node_id).get("hub") and link.hello and link.hello["protocol"] == PROTOCOL]
+               and not self._entry(node_id).get("hub") and link.hello and link.hello["protocol"] == PROTOCOL
+               and self.supported(node_id)]
         return sorted(usb + self._air_members(self.clock()))
 
     def _air_members(self, now):
         if self.hub_link is None or not self.hub_ok:
             return []
         return [node_id for node_id, air in self.air.items() if node_id not in self.links and air.up(now)
-                and air.hello and air.hello["protocol"] == PROTOCOL and (self._entry(node_id) or {}).get("wireless")]
+                and air.hello and air.hello["protocol"] == PROTOCOL and (self._entry(node_id) or {}).get("wireless")
+                and self.supported(node_id)]
 
     def _hub_id(self):
         return next((entry["id"] for entry in self.configured if entry.get("hub")), None)
@@ -738,7 +1123,7 @@ class NodeManager:
         lock."""
         node_id = self._hub_id()
         hub = self.links.get(node_id) if node_id is not None else None
-        if hub is not None and not (hub.hello and hub.hello["protocol"] == PROTOCOL):
+        if hub is not None and not (hub.hello and hub.hello["protocol"] == PROTOCOL and self.supported(node_id)):
             hub = None
         if hub is self.hub_link:
             return
@@ -809,9 +1194,10 @@ class NodeManager:
         members = self._members()
         air = frozenset(node_id for node_id in members if node_id not in self.links)
         relayed = frozenset(node_id for node_id in air if self.air[node_id].hops > 1)
-        nodes = tuple((node_id, tuple(self._link(node_id).hello["capabilities"]),
+        nodes = tuple((node_id, self.scan_capabilities(node_id),
                        self._entry(node_id)["ble"] and self.ble) for node_id in members)
-        key = (self.country, nodes, self.bands, air, relayed)
+        additive = frozenset(node_id for node_id in members if self._link(node_id).additive)
+        key = (self.country, nodes, self.bands, air, relayed, additive)
         if key == self._key:
             return
         self._key = key
@@ -819,8 +1205,15 @@ class NodeManager:
             for node_id in set(self.plans) - set(members):
                 if node_id in self.air and node_id not in self.links:
                     self.left[node_id] = AWAY
-        plans = planner.make(self.country, nodes, self.plans, self.version + 1, bands=self.bands, slow=air,
-                             relayed=relayed)
+        # Experimental top-connector nodes add coverage. They never take a
+        # channel share away from ordinary USB nodes or advertise replacement
+        # coverage to the external USB Wi-Fi planner.
+        plans = {}
+        groups = (nodes,) if not additive else tuple(
+            tuple(node for node in nodes if (node[0] in additive) is extra) for extra in (False, True))
+        for group in groups:
+            plans.update(planner.make(self.country, group, self.plans, self.version + 1,
+                                      bands=self.bands, slow=air, relayed=relayed))
         if any(plan.version == self.version + 1 for plan in plans.values()):
             self.version += 1
         self.plans = plans
@@ -844,6 +1237,28 @@ class NodeManager:
                 self.started.add(node_id)
             self.nudged[node_id] = now
         self._run_hub(True)
+
+    def greeting(self, link, hello, identity):
+        """Serialize identity changes with settings saves. A replaced USB board needs a fresh probe."""
+        request = None
+        with self.lock:
+            if link.closed:
+                return
+            previous = link.hello
+            changed = previous and (previous["id"] != hello["id"] or previous["board"] != hello["board"])
+            if changed and not link.AIR:
+                # Close using the original ID so dictionary keys, plans and port ownership stay consistent.
+                link._close(IDENTITY_REVIEW)
+                return
+            link.hello, link.identity = hello, identity
+            if not link.AIR:
+                request = self._identity_request(link)
+            if changed:
+                self._key = None
+                self._replan()
+            self.heard(link, hello["plan"], hello["state"])
+        if request is not None and self.on_identity is not None:
+            self.on_identity(request)
 
     def heard(self, link, plan_version, state):
         """A node said which plan it scans with and whether it runs: bring it back in line when it is not."""
@@ -951,7 +1366,7 @@ class NodeManager:
         self._replan()
         return entries
 
-    def relayed(self, hub, fields, now):
+    def relayed(self, hub, fields, now, metadata=None):
         """An @R line: one line of a wireless node, read as its own link reads it."""
         if hub is not self.hub_link:
             return
@@ -969,7 +1384,7 @@ class NodeManager:
         inner[0] = inner[0][1:]
         fresh = air.hello is None or not air.up(now)
         air.heard = now
-        air._fields(inner, now)
+        air._fields(inner, now, metadata)
         if fresh:
             with self.lock:
                 self._replan()
@@ -1036,16 +1451,28 @@ class NodeManager:
             entry["wireless"] = True
         return self._changed()
 
-    def sightings(self, link, wifi, ble):
-        with self.lock:
-            sinks = self.sinks
-            if sinks is None or link.node_id not in self.plans or self._link(link.node_id) is not link:
-                return
-            adapter = self._adapter(link.node_id) if wifi else None
-        if wifi:
-            sinks[0](wifi, adapter)
-        if ble and sinks[1] is not None:
-            sinks[1](ble)
+    def sightings(self, link, wifi, ble, generation=None):
+        # Lock order is callback gate -> manager lock. The sink runs without
+        # the manager lock, and detach waits outside any engine sink lock.
+        with self._callback_gate:
+            with self.lock:
+                sinks = self.sinks
+                if sinks is None or link.node_id not in self.plans or self._link(link.node_id) is not link or \
+                        generation is not None and generation != self.recording_generation:
+                    return
+                if link.additive and self._recording_started is not None:
+                    def current(record):
+                        latest = record.get("observation_latest_monotonic")
+                        return latest is None or latest >= self._recording_started
+                    wifi, ble = list(filter(current, wifi)), list(filter(current, ble))
+                adapter = self._adapter(link.node_id) if wifi else None
+            if wifi:
+                sinks[0](wifi, adapter)
+            # A callback may itself detach. Recheck before the second sink.
+            with self.lock:
+                same = self.sinks is sinks
+            if same and ble and sinks[1] is not None:
+                sinks[1](ble)
 
     def closed(self, link):
         with self.lock:
@@ -1060,6 +1487,7 @@ class NodeManager:
                 for real in [real for real, other in self.twins.items() if other == node_id]:
                     del self.twins[real]
                     self.tries[real] = (0, self.clock())
+                self._prune_identity_errors()
                 self._replan()
             if link.real not in self.away:
                 hardware.let_go_port(link.real, "node")
@@ -1068,13 +1496,19 @@ class NodeManager:
 
     @staticmethod
     def _last_of(link):
-        return {"hello": link.hello, "status": link.status, "error": link.error, "heard": link.heard,
+        last = {"hello": link.hello, "status": link.status, "error": link.error, "heard": link.heard,
                 "lost": link.lost, "bad": link.bad, "late": link.late, "rssi": getattr(link, "rssi", None)}
+        if link.transport == "scout-gpio-poll-v2":
+            snapshot = getattr(link.port, "status_snapshot", None)
+            last.update(transport=link.transport, transport_status=snapshot() if snapshot is not None else None)
+        return last
 
     def attach(self, owner, wifi_sink, ble_sink=None, ble=True, bands=None):
         """A wardrive or Recon starts: the nodes in use get their plans and start. Bluetooth only with ble, Wi-Fi
         only on the bands kept (None: all)."""
-        with self.lock:
+        with self._callback_gate, self.lock:
+            self.recording_generation += 1
+            self._recording_started = self.clock()
             self.owner, self.sinks, self.ble = owner, (wifi_sink, ble_sink), bool(ble)
             self.bands = None if bands is None else frozenset(bands)
             self.given, self.started, self.refused, self.nudged, self.left = {}, set(), {}, {}, {}
@@ -1082,9 +1516,11 @@ class NodeManager:
             self._replan()
 
     def detach(self, owner):
-        with self.lock:
+        with self._callback_gate, self.lock:
             if self.owner is not owner:
                 return
+            self.recording_generation += 1
+            self._recording_started = None
             for node_id in self.started:
                 link = self.links.get(node_id)
                 if link is not None:
@@ -1106,9 +1542,23 @@ class NodeManager:
             found = set()
             for node_id in self._members():
                 link = self._link(node_id)
-                if link is not None and link.hello:
-                    found |= {cap for cap in link.hello["capabilities"] if cap in ("wifi24", "wifi5")}
+                if link is not None and link.hello and not link.additive:
+                    found |= {cap for cap in self.scan_capabilities(node_id) if cap in ("wifi24", "wifi5")}
             return tuple(sorted(found))
+
+    def scan_capabilities(self, node_id):
+        """Intersect a node's reported capabilities with its saved band choice and physical chip limits."""
+        link = self._link(node_id)
+        hello = link.hello if link is not None and link.hello else (self.last.get(node_id) or {}).get("hello")
+        if not hello:
+            return ()
+        caps = set(hello["capabilities"])
+        band = (self._entry(node_id) or {}).get("wifi_band", "auto")
+        if chip_of(hello.get("board")) != "c5" or band == "2.4":
+            caps.discard("wifi5")
+        if band == "5":
+            caps.discard("wifi24")
+        return tuple(sorted(caps))
 
     def adapters(self):
         """Each node of the running wardrive or Recon as an adapter, for the screens that list them."""
@@ -1118,6 +1568,29 @@ class NodeManager:
             ids = sorted(set(self.plans) | set(self.left))
             return [self._adapter(node_id) for node_id in ids if self._entry(node_id) is not None]
 
+    def active_count(self, owner):
+        """Scanners confirmed running this owner's current plan, counted once.
+
+        A configured node, a sent START, or a connected bridge alone is not a
+        running scanner. This is a cached status read and sends no commands.
+        """
+        with self.lock:
+            if owner is None or self.owner is not owner:
+                return 0
+            count = 0
+            for node_id in set(self._members()):
+                plan, link = self.plans.get(node_id), self._link(node_id)
+                if plan is None or link is None or getattr(link, "closed", False) or \
+                        node_id in self.identity_errors or node_id in self.lent.values() or \
+                        self.refused.get(node_id) == plan.version or (self._entry(node_id) or {}).get("hub"):
+                    continue
+                reported = link.status or link.hello or {}
+                if reported.get("state") != "run" or reported.get("plan") != plan.version:
+                    continue
+                if planner.share_of(plan) or plan.ble and "ble" in self.scan_capabilities(node_id):
+                    count += 1
+            return count
+
     def _adapter(self, node_id):
         link = self._link(node_id)
         status = link.status if link is not None else None
@@ -1125,6 +1598,8 @@ class NodeManager:
         bands = sorted({band for band, _ in planner.share_of(plan)}, key=("2.4", "5").index) if plan else []
         label = "Node %s" % self._name(node_id)
         return {"interface": label, "label": label, "method": "node", "node": node_id,
+                "transport": link.transport if link is not None else "",
+                "additive": link.additive if link is not None else False,
                 "sweeps": status["sweeps"] if status else 0,
                 "sweep_seconds": status["sweep_ms"] / 1000 if status and status["sweeps"] else None,
                 "error": self._error(node_id), "bands": bands}
@@ -1134,6 +1609,10 @@ class NodeManager:
         return entry["name"] if entry is not None and entry["name"] else node_id[-4:].upper()
 
     def _error(self, node_id):
+        if not self.supported(node_id):
+            return SCOUT_PLATFORM
+        if node_id in self.identity_errors:
+            return self.identity_errors[node_id]
         link, entry = self.links.get(node_id), self._entry(node_id)
         if link is None and node_id in self.lent.values():
             return UPDATING
@@ -1176,13 +1655,22 @@ class NodeManager:
             share = planner.share_of(plan) if plan else []
             state = (status or hello)["state"] if connected and (status or hello) else ""
             info = dict.fromkeys(("board", "firmware", "chip", "flash_mb", "psram_mb"))
+            if self.allow_scout and not hello and entry and entry.get("board") == "scout-c5":
+                info["board"] = "scout-c5"
             info.update((key, hello[key]) for key in info if hello)
             hub = bool(entry and entry.get("hub"))
+            transport_port = (air.hub.port if air is not None else link.port if link is not None else None)
+            snapshot = getattr(transport_port, "status_snapshot", None)
             info.update({
                 "id": node_id, "name": self._name(node_id), "configured": entry is not None,
                 "connected": connected, "port": link.path if link is not None else "", "state": state,
+                "top_port": link is not None and (link.real == self.top_real or link.transport.startswith("scout-gpio-")),
+                "transport": live.transport if live is not None else last.get("transport", "") if self.allow_scout else "",
+                "additive": live.additive if live is not None else False,
+                "transport_status": snapshot() if snapshot is not None else last.get("transport_status") if self.allow_scout else None,
                 "capabilities": list(hello["capabilities"]) if hello else [],
                 "ble": bool(entry and entry["ble"]), "led": entry.get("led", "") if entry else "",
+                "wifi_band": entry.get("wifi_band", "auto") if entry else "auto",
                 "wireless": bool(entry and entry.get("wireless")), "hub": hub,
                 "hub_ready": hub and link is not None and link is self.hub_link and self.hub_ok,
                 "wireless_nodes": sum(1 for other in self.air.values() if other.up(now)) if hub else 0,
@@ -1211,6 +1699,10 @@ class NodeManager:
 
     def found(self):
         """Nodes plugged in that are not in the settings yet."""
+        return [node for node in self.detected() if self.supported(node["id"])]
+
+    def detected(self):
+        """Include unsupported identities so flashing cannot mistake them for blank generic boards."""
         with self.lock:
             ids = sorted(node_id for node_id in self.links if self._entry(node_id) is None)
         return [self.node(node_id) for node_id in ids]
@@ -1242,6 +1734,7 @@ class NodeManager:
     def _changed(self):
         """Call with the lock, then give what it returns to _save() without it."""
         self._key = None
+        self._prune_identity_errors()
         self._replan()
         return [dict(entry) for entry in self.configured]
 
@@ -1257,10 +1750,13 @@ class NodeManager:
             self.gps_source = cfg.get("gps_source", self.gps_source)
             self.key = cluster_key(cfg.get("cluster_key")) or self.key
             self._key = None
+            self._prune_identity_errors()
             self._replan()
 
     def add(self, node_id, name=""):
         """Put a node in the settings. Raises ValueError with words for the screen when there is no room."""
+        if not self.supported(node_id):
+            raise ValueError(SCOUT_PLATFORM)
         entry = node_entries([{"id": str(node_id), "name": name}])
         if not entry:
             raise ValueError(NOT_A_NODE)
@@ -1271,6 +1767,11 @@ class NodeManager:
                 raise ValueError(FULL)
             if sum(1 for other in self.configured if not other.get("wireless")) >= MAX_NODES:
                 raise ValueError(FULL_USB)
+            link = self.links.get(node_id)
+            if self.allow_scout and link is not None and link.hello and link.hello.get("board") == "scout-c5":
+                entry[0]["board"] = "scout-c5"
+            if link is not None and link.transport == "scout-gpio-poll-v2":
+                entry[0]["wifi_band"] = link.scout_scan_band
             self.configured.append(entry[0])
             entries = self._changed()
         self._save(entries)
@@ -1299,6 +1800,8 @@ class NodeManager:
         kept in the settings. Raises ValueError with words for the screen when the node cannot be a hub."""
         key = entries = None
         with self.lock:
+            if on and not self.supported(node_id):
+                raise ValueError(SCOUT_PLATFORM)
             entry = self._entry(node_id)
             if entry is None or bool(entry.get("hub")) == bool(on):
                 return
@@ -1382,12 +1885,27 @@ class NodeManager:
     def set_ble(self, node_id, on):
         self._set(node_id, "ble", bool(on))
 
+    def set_wifi_band(self, node_id, band):
+        if band not in ("auto", "2.4", "5"):
+            raise ValueError("Choose a supported Wi-Fi band")
+        with self.lock:
+            node = self.node(node_id)
+            if band == "5" and (chip_of(node["board"]) != "c5" or "wifi5" not in node["capabilities"]):
+                raise ValueError("5 GHz only needs an ESP32-C5 with 5 GHz support")
+            if band == "2.4" and "wifi24" not in node["capabilities"]:
+                raise ValueError("This node does not report 2.4 GHz support")
+            if node["hub"]:
+                raise ValueError("A hub relays wireless nodes; it does not scan")
+        self._set(node_id, "wifi_band", band)
+
     def set_led(self, node_id, led):
         """led: the #LED arguments, such as "gpio,27,1", "ws2812,27" or "none". The node keeps it."""
         if not node_entries([{"id": node_id, "led": led}])[0].get("led"):
             raise ValueError("That is not an LED this node can use")
         with self.lock:
             live = self._link(node_id)
+            if live is not None and live.additive:
+                raise ValueError("Experimental Scout link supports scan and hub controls only")
             hello = live.hello if live is not None and live.hello else (self.last.get(node_id) or {}).get("hello")
         if not led_ok(led, hello["board"] if hello else ""):
             raise ValueError("That is not an LED this node can use")
@@ -1421,7 +1939,172 @@ class NodeManager:
                 if air is None or not self.hub_ok or not air.up(self.clock()):
                     return False
                 link = air
-            link.send("IDENT", str(int(seconds)))
+            return link.send("IDENT", str(int(seconds)))
+
+    def identity_update(self, node_id):
+        """Capture a live native-USB identity before an app-only update, never from an alias alone.
+
+        Bridge serial numbers identify the bridge, not its attached module. A bare tty path can be reused.
+        Neither is sufficient evidence to rename saved settings automatically."""
+        with self.lock:
+            link, entry = self.links.get(node_id), self._entry(node_id)
+            if link is None or entry is None or entry.get("wireless") or self.owner is not None:
+                return None
+            if self.key is None and (entry.get("hub") or entry.get("last_hub")):
+                return None
+            hello = link.hello or {}
+            if (hello.get("board") not in ("c5-8mb", "stamp-c5", "c5", "c6", "scout-c5") or
+                    hello.get("protocol") != PROTOCOL or link.closed):
+                return None
+            route = self._native_route(link)
+            if route is None or node_id in self.twins.values() or not self.supported(node_id):
+                return None
+            return {"old": node_id, "route": route, "entry": dict(entry), "hello": dict(hello),
+                    "key": self.key, "at": self.clock()}
+
+    def _native_route(self, link):
+        path = Path(link.path)
+        port = self.ports.get(link.real, {})
+        if (path.parent != Path(self.by_id) or not path.name.startswith("usb-") or
+                port.get("usb_id") != hardware.NODE_NATIVE or port.get("path") != link.path or
+                os.path.realpath(link.path) != link.real):
+            return None
+        return str(path)
+
+    def verified_identity_update(self, ticket, firmware):
+        """Called only after the flasher verified the image; reset failure is allowed, write failure is not.
+
+        This deliberately remains a live transaction. After an application crash or an external flash, saved
+        entries are retained for explicit review instead of guessing which truncated identity they belonged to."""
+        if ticket is None or not isinstance(firmware, str) or not firmware:
+            return
+        with self.lock:
+            if self._entry(ticket["old"]) != ticket["entry"] or self.key != ticket["key"]:
+                return
+            self.identity_updates[ticket["route"]] = dict(ticket, firmware=firmware)
+
+    def _identity_matches(self, link, ticket):
+        identity, hello = link.identity, link.hello or {}
+        old = ticket["old"]
+        return (identity is not None and identity["factory"] == link.node_id and identity["legacy"] == old and
+                link.node_id != old and self._native_route(link) == ticket["route"] and
+                0 <= self.clock() - ticket["at"] <= 900 and self.owner is None and
+                self._entry(old) == ticket["entry"] and self._entry(link.node_id) is None and
+                not ticket["entry"].get("wireless") and self.key == ticket["key"] and
+                old not in self.links and old not in self.twins.values() and
+                link.node_id not in self.twins.values() and
+                not any(other is not link and other.identity and other.identity.get("legacy") == old
+                        for other in self.links.values()) and
+                hello.get("board") == ticket["hello"].get("board") and
+                hello.get("chip") == ticket["hello"].get("chip") and
+                hello.get("flash_mb") == ticket["hello"].get("flash_mb") and
+                hello.get("firmware") == ticket["firmware"] and hello.get("protocol") == PROTOCOL and
+                self.supported(link.node_id))
+
+    def _prune_identity_errors(self):
+        """Review belongs to a current USB/saved-entry mismatch, not permanently to either ID."""
+        self.identity_updates = {route: ticket for route, ticket in self.identity_updates.items()
+                                 if self._entry(ticket["old"]) is not None}
+        needed = set()
+        for link in self.links.values():
+            ticket, identity = self.identity_updates.get(link.path), link.identity
+            old = ticket["old"] if ticket else identity["legacy"] if identity else None
+            entry = self._entry(old) if old is not None else None
+            if entry is not None and not entry.get("wireless") and old != link.node_id:
+                needed.update((old, link.node_id))
+        self.identity_errors = {node_id: error for node_id, error in self.identity_errors.items() if node_id in needed}
+
+    def _identity_request(self, link):
+        """Called before planning a discovered USB link. Wireless entries and RF addresses never migrate."""
+        self._prune_identity_errors()
+        ticket = self.identity_updates.get(link.path)
+        identity = link.identity
+        if ticket is not None and link.node_id == ticket["old"]:
+            self.identity_updates.pop(link.path, None)
+            return None
+        old = ticket["old"] if ticket else identity["legacy"] if identity else None
+        entry = self._entry(old) if old is not None else None
+        if old is None or old == link.node_id or entry is None or entry.get("wireless"):
+            return None
+        if ticket is None or not self._identity_matches(link, ticket):
+            self.identity_errors[old] = self.identity_errors[link.node_id] = IDENTITY_REVIEW
+            return None
+        if ticket.get("requested") is link:
+            return None
+        ticket["requested"] = link
+        self.identity_errors[old] = self.identity_errors[link.node_id] = IDENTITY_SAVING
+        return {"ticket": ticket, "link": link}
+
+    def identity_repair(self, node_id):
+        """A proposed repair for explicit user confirmation, never an automatic alias-based rename."""
+        with self.lock:
+            link = self.links.get(node_id)
+            identity = link.identity if link is not None else None
+            port = self.ports.get(link.real, {}) if link is not None else {}
+            if (identity is None or identity["factory"] != node_id or identity["legacy"] == node_id or
+                    not self.supported(node_id) or link.real == self.top_real or self.owner is not None or
+                    port.get("usb_id") not in (hardware.NODE_NATIVE, *hardware.NODE_BRIDGES) or
+                    port.get("path") != link.path or os.path.realpath(link.path) != link.real or
+                    self._entry(node_id) is not None or link.closed or
+                    link.hello.get("board") not in ("c5", "c5-8mb", "stamp-c5", "c6", "scout-c5") or
+                    link.hello.get("protocol") != PROTOCOL):
+                return None
+            old = identity["legacy"]
+            entry = self._entry(old)
+            if (entry is None or entry.get("wireless") or old in self.links or old in self.twins.values() or
+                    node_id in self.twins.values() or any(other is not link and other.identity and
+                    other.identity.get("legacy") == old for other in self.links.values())):
+                return None
+            if self.key is None and (entry.get("hub") or entry.get("last_hub")):
+                return None
+            return {"manual": True, "link": link,
+                    "ticket": {"old": old, "route": link.path, "real": link.real, "entry": dict(entry),
+                               "hello": dict(link.hello), "key": self.key, "at": self.clock()}}
+
+    def _repair_matches(self, request):
+        current = self.identity_repair(request["link"].node_id)
+        if current is None or current["link"] is not request["link"]:
+            return False
+        ticket = request["ticket"]
+        return (0 <= self.clock() - ticket["at"] <= 900 and
+                all(current["ticket"][key] == ticket[key] for key in
+                    ("old", "route", "real", "entry", "hello", "key")))
+
+    def commit_identity(self, request, save):
+        """On the UI thread, save the proposed settings before changing any live entry or issuing plans.
+
+        save(entries) must synchronously persist the complete config and return True. Failure leaves both the
+        old entry and the transaction available for a reconnect/retry."""
+        ticket, link = request["ticket"], request["link"]
+        with self.lock:
+            node_id = link.node_id
+            valid = self._repair_matches(request) if request.get("manual") else (
+                self.identity_updates.get(ticket["route"]) is ticket and
+                self.links.get(link.node_id) is link and self._identity_matches(link, ticket))
+            if not valid:
+                self.identity_errors[ticket["old"]] = self.identity_errors[link.node_id] = IDENTITY_REVIEW
+                self._prune_identity_errors()
+                return False
+            entries = [dict(entry, id=node_id) if entry["id"] == ticket["old"] else dict(entry)
+                       for entry in self.configured]
+            if self.allow_scout and link.hello and link.hello.get("board") == "scout-c5":
+                for item in entries:
+                    if item["id"] == node_id and not item.get("wireless"):
+                        item["board"] = "scout-c5"
+            if save(entries) is not True:
+                self.identity_errors[ticket["old"]] = self.identity_errors[link.node_id] = IDENTITY_SAVE_FAILED
+                return False
+            self.configured = entries
+            self.identity_updates.pop(ticket["route"], None)
+            self.identity_errors.pop(ticket["old"], None)
+            self.identity_errors.pop(node_id, None)
+            self.last.pop(ticket["old"], None)
+            self.left.pop(ticket["old"], None)
+            entry = self._entry(node_id)
+            if entry.get("led") and self.links.get(node_id) is link and not link.closed and self.supported(node_id):
+                link.send("LED", *entry["led"].split(","))
+            self._key = None
+            self._replan()
             return True
 
     def release(self, node_id):

@@ -1,5 +1,8 @@
 """Shared pieces of every screen: the base classes, the list behavior and the small formatting helpers."""
 
+from quartermaster.system.language import message as ui_message
+from quartermaster.system.language import count_message
+
 import time
 
 from quartermaster.ui import icons
@@ -19,7 +22,7 @@ class Screen:
     text_mode = False
 
     def hints(self, app):
-        return [("Esc", "Back")]
+        return [("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         raise NotImplementedError
@@ -83,17 +86,17 @@ def fmt_rssi(value):
 
 
 def when(epoch):
-    return time.strftime("%b %d  %H:%M", time.localtime(epoch)) if epoch else "Unknown time"
+    return time.strftime("%b %d  %H:%M", time.localtime(epoch)) if epoch else ui_message("Unknown time")
 
 
 def size_text(size):
     if size >= 1024 * 1024:
-        return "%.1f MB" % (size / 1048576)
-    return "%d KB" % max(1, size // 1024)
+        return ui_message("%.1f MB") % (size / 1048576)
+    return ui_message("%d KB") % max(1, size // 1024)
 
 
 def plural(count, word):
-    return "%d %s%s" % (count, word, "" if count == 1 else "s")
+    return count_message(count, "%d " + word, "%d " + word + "s")
 
 
 class Details(Screen, ListMixin):
@@ -109,7 +112,7 @@ class Details(Screen, ListMixin):
         return []
 
     def hints(self, app):
-        return [("F/X", "Scroll"), ("Esc", "Back")]
+        return [("F/X", ui_message("Scroll")), ("Esc", ui_message("Back"))]
 
     def layout(self, c, app):
         out = []
@@ -126,7 +129,7 @@ class Details(Screen, ListMixin):
         for i, (label, value, color) in enumerate(rows[self.top:self.top + self.VISIBLE]):
             y = TOP + i * 13
             if label:
-                c.text((8, y), label, font("ui", 9), MUTED)
+                c.ui_text((8, y), label, font("ui", 9), MUTED, width=72)
             c.text((84 if (label or label is None) else 8, y), value, font("mono", 9), color)
         self.index = self.top
         self.scrollbar(c, len(rows), self.VISIBLE)

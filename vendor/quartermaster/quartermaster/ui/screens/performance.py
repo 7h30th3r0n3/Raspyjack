@@ -1,0 +1,144 @@
+"""Drive measurements and a private-by-default support report."""
+
+import threading
+
+from quartermaster.system.language import count_message, message as ui_message
+from quartermaster.system import diagnostics, faults, performance
+from quartermaster.ui.gfx import AMBER, GOLD, MUTED
+from quartermaster.ui.screens.base import Details
+from quartermaster.ui.status_text import status_message
+
+
+def seconds(value):
+    return "%.2f s" % value if isinstance(value, (int, float)) else ui_message("Unknown")
+
+
+def drive_rows(found, *, include_monitor=True):
+    if not found:
+        return [("", ui_message("No performance report for this drive."), MUTED)]
+    rows = [(ui_message("Measured"), seconds(found.get("seconds"))),
+            (ui_message("GPS gaps"), seconds(found.get("gps_missing_seconds"))),
+            (ui_message("Longest gap"), seconds(found.get("gps_longest_gap_seconds"))),
+            (ui_message("Fix losses"), str(found.get("gps_losses", 0))),
+            (ui_message("Stop + save"), seconds(found.get("save_seconds"))),
+            (ui_message("Sync max"), seconds(found.get("sync_max_seconds")))]
+    for radio in found.get("radios", ()):
+        sweeps = radio.get("sweeps", 0)
+        name = status_message(radio.get("name", ui_message("Radio")),
+                              (ui_message("Radio %d"), ui_message("Monitor pool")))
+        rows += [("", name, GOLD),
+                 (ui_message("Driver"), radio.get("driver") or ui_message("Not reported")),
+                 (ui_message("USB ID"), radio.get("usb_id") or ui_message("None")),
+                 (ui_message("Heard"), str(radio.get("observations", 0))),
+                 (ui_message("New entries"), str(radio.get("new", 0))),
+                 (ui_message("With fix"), str(radio.get("with_fix", 0))),
+                 (ui_message("No fix"), str(radio.get("without_fix", 0))),
+                 (ui_message("Waiting"), str(radio.get("waiting", 0))),
+                 (ui_message("Filtered"), str(radio.get("filtered", 0))),
+                 (ui_message("Before fix"), str(radio.get("late", 0))),
+                 (ui_message("Read errors"), str(radio.get("errors", 0))),
+                 (ui_message("Sweeps"), str(sweeps)),
+                 (ui_message("Sweep mean"), seconds(radio.get("sweep_seconds", 0) / sweeps) if sweeps else ui_message("No sweep yet")),
+                 (ui_message("Scan errors"), str(radio.get("scan_errors", 0))),
+                 (ui_message("Processing"), seconds(radio.get("processing_seconds", 0)))]
+    if include_monitor:
+        rows += monitor_rows(found.get("monitor") or {})
+    rows += [("", ui_message("Whole drive totals, including every rotated log part. GPS gaps include the first fix wait."), MUTED),
+             ("", ui_message("New entries count the first adapter to add a tracked network. A very long drive can forget "
+              "and rediscover entries. With fix counts observations, not saved rows."), MUTED)]
+    return rows
+
+
+def monitor_rows(monitor):
+    rows = [(ui_message("USB monitor"), ui_message("Debug all USB"), GOLD)] if monitor.get("debug") else []
+    for index, item in enumerate(monitor.get("coverage") or ()):
+        rows += [("", ui_message("Monitor %d") % (index + 1), GOLD),
+                 (ui_message("Tune errors"), str(item.get("tune_failures", 0))),
+                 (ui_message("RX drops"), str(item.get("dropped", 0)))]
+        if monitor.get("debug"):
+            enabled = set(item.get("enabled_frequencies", ()))
+            planned = set(item.get("planned_frequencies", ()))
+            visited = {freq for band in item.get("bands", {}).values() for freq in band.get("frequencies", ())}
+            rows += [(ui_message("Enabled"), count_message(len(enabled), "%d channel", "%d channels")),
+                     (ui_message("Planned now"), count_message(len(planned), "%d channel", "%d channels")),
+                     (ui_message("Visited"), ui_message("%d / %d channels") % (len(visited & enabled), len(enabled))
+                      if "bands" in item else ui_message("Waiting for measurement"))]
+        for band, stats in item.get("bands", {}).items():
+            rows.append((band + " GHz", ui_message("%d channels; %d tunes") %
+                         (len(stats.get("frequencies", ())), stats.get("visits", 0))))
+            rows.append((ui_message("Oldest visit"), seconds(stats.get("oldest_seconds"))))
+    if monitor:
+        rows += [(ui_message("Sample age"), seconds(monitor.get("coverage_age"))),
+                 (ui_message("Queue drops"), str(monitor.get("queue_dropped", 0)))]
+    return rows
+
+
+class DrivePerformance(Details):
+    def __init__(self, path):
+        super().__init__(ui_message("PERFORMANCE"))
+        self.found = performance.read(path)
+
+    def rows(self, app):
+        return drive_rows(self.found)
+
+
+class Diagnostics(Details):
+    refresh = 2.0
+
+    def __init__(self):
+        super().__init__(ui_message("DIAGNOSTICS"))
+        self.busy = False
+        self.result = ""
+
+    def hints(self, app):
+        return [("E", ui_message("Export")), ("F/X", ui_message("Scroll")), ("Esc", ui_message("Back"))]
+
+    def rows(self, app):
+        found = diagnostics.collect(app.cfg, app.hw.adapters, app.drive, app.clock_health,
+                                    player=getattr(app, "player", None), recon=app.recon)
+        rows = [(ui_message("Version"), found["version"]), (ui_message("Peak RAM"), "%.1f MiB" % found["peak_process_mib"]),
+                (ui_message("Errors"), str(sum(found["error_counts"].values()))),
+                ("", self.result or ui_message("Export a report after stopping the scan. Download it through Phone setup."), MUTED),
+                ("", ui_message("No keys, SSIDs, MAC addresses, USB serial numbers, coordinates or raw error text."), MUTED)]
+        if "audio" in found:
+            audio = found["audio"]
+            rows += [("", ui_message("Alert audio"), GOLD),
+                     (ui_message("Tones waiting"), str(audio.get("pending", 0))),
+                     (ui_message("Tones started"), str(audio.get("played", 0))),
+                     (ui_message("Queue full"), str(audio.get("coalesced", 0))),
+                     (ui_message("Expired"), str(audio.get("expired", 0))),
+                     (ui_message("Recent failures"), str(audio.get("failures", 0))),
+                     ("", ui_message("Queue full counts extra tone requests. Their detections remain logged."), MUTED)]
+        if "drive" in found:
+            rows += drive_rows(found["drive"], include_monitor="usb_monitor_debug" not in found)
+        if "usb_monitor_debug" in found:
+            rows += monitor_rows(found["usb_monitor_debug"])
+        return rows
+
+    def handle(self, key, app):
+        if key != "E":
+            return super().handle(key, app)
+        if self.busy:
+            return True
+        if app.wardriving or app.recon_running or app.fox_running or app._drive_waits:
+            app.toast(ui_message("Stop the scan before exporting diagnostics"), AMBER)
+            return True
+        found = diagnostics.collect(app.cfg, app.hw.adapters, app.drive, app.clock_health,
+                                    player=getattr(app, "player", None), recon=app.recon)
+        self.busy, self.result = True, ui_message("Saving report…")
+
+        def save():
+            message = ui_message("Saved. Settings > Keys > Phone setup: Diagnostics.")
+            try:
+                folder = app.root / "logs"
+                folder.mkdir(parents=True, exist_ok=True)
+                performance.write(folder / diagnostics.FILE, found)
+            except (OSError, ValueError):
+                faults.note("Exporting diagnostics")
+                message = ui_message("Could not save diagnostics. Check free storage.")
+            app.call_soon(lambda: self.done(message))
+        threading.Thread(target=save, daemon=True, name="diagnostics-export").start()
+        return True
+
+    def done(self, message):
+        self.busy, self.result = False, message
