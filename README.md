@@ -194,15 +194,17 @@ No flashing, no SSH, no git. Updates are delivered through the store. You can st
 >
 > RaspyJack needs root, so the launcher starts it with `sudo`. Some CardputerZero factory images do **not** grant the first user passwordless sudo, so at boot `sudo` asks for a password that nobody can type, the app exits immediately, and APPLaunch drops back to the menu. It works right after install (or when you launch it once over SSH) because sudo is still authenticated, but it does not survive a reboot. The app itself is fine, this is purely a sudo-permission difference between images.
 >
-> **Fix (run once over SSH, no reboot needed):** grant passwordless sudo to the device group RaspyJack runs as. `%gpio` covers the launching user whatever its name is (`pi`, or a custom one):
+> **Symptom:** the app closes right after you tap it, with no message. Since this version the launcher first checks that sudo can run RaspyJack without a password and with `SETENV` (or `ALL`); if not, it shows "RaspyJack cannot start" on the screen for a few seconds, writes `RaspyJack needs passwordless sudo with SETENV for user '<user>'` to stderr and to `/tmp/raspyjack/sudo-check.log`, and exits with code 78. This happens on images where the user is in the `sudo` group but sudo still asks for a password (e.g. GhostOS).
+>
+> **Fix (run once over SSH, no reboot needed):** allow the launcher command without a password. Run it as the user that launches the app:
 >
 > ```bash
-> echo '%gpio ALL=(ALL) NOPASSWD: ALL' | sudo tee /etc/sudoers.d/010-raspyjack
+> echo "$USER ALL=(root) NOPASSWD:SETENV: /usr/bin/python3 /usr/share/APPLaunch/apps/raspyjack/raspyjack.py" | sudo tee /etc/sudoers.d/010-raspyjack
 > sudo chmod 0440 /etc/sudoers.d/010-raspyjack
 > sudo visudo -c   # must report "parsed OK" for every file; if it errors, delete the file above before rebooting
 > ```
 >
-> Then launch RaspyJack from the icon: it now starts every time, including after a reboot. A permanent fix that removes this manual step is coming in a store update.
+> `SETENV` is required because the launcher passes `RJ_GPIO_BACKEND`, `PYTHONPATH` and the audio variables on the sudo command line. Keep in mind that this is not a least-privilege setup: RaspyJack runs payloads and shells as root, and `SETENV` lets that user choose `PYTHONPATH`, so in practice the rule gives that user passwordless root. It only avoids the blanket `NOPASSWD: ALL`.
 
 ### 🧱 Manual install (Raspberry Pi / other boards)
 
