@@ -1,7 +1,7 @@
 # Scout Cap implementation and maintainer guide
 
 This explains the CardputerZero Scout integration submitted with Quartermaster
-1.5.8: the hardware route, transport choices, application ownership, fixes and
+1.5.9: the hardware route, transport choices, application ownership, fixes and
 acceptance evidence. Start with the [user guide](scout-cap.md) for installation
 and daily use. The [pinned source and notices](../vendor/quartermaster/PROVENANCE.md)
 identify the application and firmware being described.
@@ -239,7 +239,7 @@ An [engineering note](https://github.com/valleytechsolutions/scout-cap-firmware/
 
 ## Verification and acceptance
 
-The Quartermaster 1.5.8 integration was exercised on Debian 12 / Python 3.11
+The Quartermaster 1.5.9 integration was exercised on Debian 12 / Python 3.11
 (Pillow 9.4.0, NumPy 1.24.2) and Debian 13 / Python 3.13 (Pillow 11.1.0,
 NumPy 2.2.4): **47 tests passed on each, with no skips**. These are 29 launcher
 and Waveshare checks, 12 readiness-helper checks and 6 shared input-return

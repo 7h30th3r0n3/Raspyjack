@@ -450,7 +450,7 @@ class AdapterScanner:
 
     def _helper_sweep(self, helper):
         """A sweep the radio helper starts, when Direct scans is on. None sends the adapter back to the usual way."""
-        from quartermaster.radio.helper_client import HelperError
+        from quartermaster.radio.helper_client import HelperError, TIMEOUT
         freqs = self.adapter.get("scan_freqs")
         features = getattr(helper, "features", None)
         if freqs is not None and features is not None and "scan_freqs" not in features:
@@ -459,25 +459,55 @@ class AdapterScanner:
         args = {"iface": self.interface}
         if freqs is not None:
             args["freqs"] = list(freqs)
+        events = self.events if freqs is not None and self.events is not None and self.events.start() else None
+        deadline = self.clock() + TIMEOUT
         # NetworkManager may already have a scan in flight. Let it finish without disconnecting a network,
         # changing its ownership, or widening the selected bands. Auto retains its existing fallback.
         for attempt in range(8 if freqs is not None else 1):
+            if events is not None:
+                self._selected_scan_idle(events, deadline)
+                if self.halt.is_set():
+                    return ""
+                if self.clock() >= deadline:
+                    raise ScanUnavailable("Radio busy; retrying the selected bands")
             try:
-                text = helper.request("scan", **args)["text"]
+                options = {"timeout": max(0.01, deadline - self.clock())} if events is not None else {}
+                text = helper.request("scan", **args, **options)["text"]
             except HelperError as exc:
-                self._helper_error = self.last_error = str(exc)[:80]
+                self._helper_error = str(exc)[:80]
                 busy = "busy" in str(exc).lower() or "(-16)" in str(exc)
                 if freqs is not None and busy:
+                    self.last_error = "Radio busy; waiting for the selected bands"
                     if attempt < 7 and not self.halt.is_set():
                         self.sleep(0.25)
                         if not self.halt.is_set():
                             continue
                     raise ScanUnavailable("Radio busy; retrying the selected bands")
+                self.last_error = self._helper_error
                 if freqs is None and not busy:
                     self.adapter = dict(self.adapter, helper=None)
                 return None
+            # iw's combined scan command can finish on a different interface's scan event. The selected
+            # radio may still be sweeping its later channels. Wait for this radio, then read its fresh cache.
+            waited = events is not None and self._selected_scan_idle(events, deadline)
+            if self.halt.is_set():
+                return ""
+            if waited:
+                text = self._text(self._dump())
+            self._helper_error = self.last_error = ""
             self.method = "helper"
             return text
+
+    def _selected_scan_idle(self, events, deadline):
+        """Wait only for this interface's active sweep, with the helper's original time budget and stop signal."""
+        waited = False
+        while not self.halt.is_set() and events.alive() and events.look(self.interface)[2]:
+            remaining = deadline - self.clock()
+            if remaining <= 0:
+                raise ScanUnavailable("Radio busy; waiting for this adapter's scan to finish")
+            waited = True
+            self.sleep(min(self.event_poll, remaining))
+        return waited
 
     def _managed_sweep(self, started):
         """Ask NetworkManager for a sweep and read the kernel's results when it is over. The kernel says when that

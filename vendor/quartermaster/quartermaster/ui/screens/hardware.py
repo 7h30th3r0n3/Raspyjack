@@ -3,6 +3,8 @@
 import os
 import re
 
+from quartermaster.system.language import message as ui_message
+from quartermaster.system.language import join_messages
 from quartermaster.aircraft import adsb, hackrf
 from quartermaster.lora import mesh, sx1262
 from quartermaster.system import hardware, powerguard, radio_choices
@@ -14,16 +16,24 @@ from quartermaster.ui.screens.wardrive import gps_help, gps_text, quiet_usb_esti
 
 
 class Hardware(Screen):
-    title = "HARDWARE"
+    title = ui_message("HARDWARE")
     VISIBLE = 5
 
     def __init__(self):
         self.top = 0
 
+    def selectable_radio(self, app):
+        """Hardware shows Wi-Fi capabilities without opening a band assignment picker."""
+        cards = self.cards(app)
+        card = cards[min(self.top, len(cards) - 1)] if cards else {}
+        radio = card.get("radio")
+        return radio if radio and "interface" not in radio else None
+
     def hints(self, app):
+        hints = [("OK", ui_message("Choose"))] if self.selectable_radio(app) is not None else []
         if sky_ready(app)[0]:
-            return [("OK", "Choose"), ("A", "Aircraft"), ("F/X", "Scroll"), ("Esc", "Back")]
-        return [("OK", "Choose"), ("F/X", "Scroll"), ("Esc", "Back")]
+            hints.append(("A", ui_message("Aircraft")))
+        return hints + [("F/X", ui_message("Scroll")), ("Esc", ui_message("Back"))]
 
     def cards(self, app):
         scanning, status = {}, app.drive.status() if app.wardriving else None
@@ -61,22 +71,22 @@ class Hardware(Screen):
                     "title": "%s  %s" % (adapter["interface"], adapter["label"]), "bands": adapter["bands"],
                     "right": adapter["band_label"], "radio": adapter}
             if adapter["interface"] in parked:
-                card.update(detail="Paused to save USB power", detail_color=AMBER, right="")
+                card.update(detail=ui_message("Paused to save USB power"), detail_color=AMBER, right="")
             elif adapter["interface"] in joining:
-                card.update(detail="Starts listening in a moment", right="")
+                card.update(detail=ui_message("Starts listening in a moment"), right="")
             elif live and live.get("error"):
                 card.update(bands=(), detail=live["error"], detail_color=AMBER, right="")
             elif live:
                 card["right"] = plural(live.get("sweeps") or 0, "sweep")
             elif not adapter["bands"]:
-                card.update(detail="No usable bands reported", detail_color=AMBER, right="")
+                card.update(detail=ui_message("No usable bands reported"), detail_color=AMBER, right="")
             if deep is not None and not card.get("detail"):
                 card.update(self.deep_words(adapter, deep, monitor))
             assigned = radio_choices.choice(app.cfg, adapter)
             if assigned != "auto":
                 card["bands"] = live.get("bands", ()) if live else ()
                 if not card.get("detail"):
-                    card.update(detail=radio_choices.label(assigned) + (" · normal scans" if assigned != "off" else ""),
+                    card.update(detail=radio_choices.label(assigned) + (ui_message(" · normal scans") if assigned != "off" else ""),
                                 right="")
             cards.append(card)
         shown = {a["interface"] for a in app.hw.adapters}
@@ -96,13 +106,13 @@ class Hardware(Screen):
         known = app.nodes.known()
         blocks = getattr(app.hw, "gh0st_bt_blocks", None)
         if not app.hw.adapters and not any(node["connected"] for node in known):
-            cards.append({"tag": "WIFI", "color": AMBER, "title": "No Wi-Fi adapter found",
-                          "detail": "Plug in a USB Wi-Fi adapter any time." if blocks is not None else
-                                    "Bluetooth still scans. Plug in a USB adapter any time."})
+            cards.append({"tag": "WIFI", "color": AMBER, "title": ui_message("No Wi-Fi adapter found"),
+                          "detail": ui_message("Plug in a USB Wi-Fi adapter any time.") if blocks is not None else
+                                    ui_message("Bluetooth still scans. Plug in a USB adapter any time.")})
         cards.extend(self.node_card(node) for node in known)
         for node in app.nodes.found():
-            cards.append({"tag": "NEW", "color": GOLD, "title": "New node found  " + default_name(node),
-                          "detail": "Add it under Node > My nodes."})
+            cards.append({"tag": "NEW", "color": GOLD, "title": ui_message("New node found  ") + default_name(node),
+                          "detail": ui_message("Add it under Node > My nodes.")})
         for card in (self.aircraft_card(app, status), self.lora_card(app, status)):
             if card is not None:
                 cards.append(card)
@@ -110,15 +120,15 @@ class Hardware(Screen):
         source = fix.get("source", "none")
         plugged = [port for port in app.hw.gps_ports if port.get("kind") == "usb" and port.get("likely")]
         if app.cfg.get("gps_source") == "off":
-            title, detail = "GPS is off in Settings", "Rows cannot be logged without a position."
+            title, detail = ui_message("GPS is off in Settings"), ui_message("Rows cannot be logged without a position.")
         elif source != "none":
-            title, detail = source, gps_text(fix) if fix.get("valid") else "No fix yet. It needs a view of the sky."
+            title, detail = source, gps_text(fix) if fix.get("valid") else ui_message("No fix yet. It needs a view of the sky.")
         elif plugged:
-            title, detail = plugged[0]["label"] + " found", "Waiting for it to send a position."
+            title, detail = plugged[0]["label"] + ui_message(" found"), ui_message("Waiting for it to send a position.")
         else:
-            title, detail = "No GPS found", gps_help(app)
+            title, detail = ui_message("No GPS found"), gps_help(app)
         cards.append({"tag": "GPS", "color": GREEN if fix.get("valid") else AMBER, "title": title, "detail": detail,
-                      "right": "HDOP %.1f" % fix["hdop"] if fix.get("valid") and isinstance(
+                      "right": ui_message("HDOP %.1f") % fix["hdop"] if fix.get("valid") and isinstance(
                           fix.get("hdop"), (int, float)) else ""})
         bt_choices = radio_choices.bluetooth_options(app.cfg)
         bt_eligible = radio_choices.bluetooth_names(app.hw.bluetooth, app.cfg.get("ble_source", "auto"), bt_choices)
@@ -127,45 +137,45 @@ class Hardware(Screen):
                 cfg = dict(app.cfg, ble_source="auto") if bt_choices else app.cfg
                 cards.append(self.gh0st_bluetooth_card(radio, cfg, blocks))
             elif radio is None:
-                cards.append({"tag": "BT", "color": AMBER, "title": "No Bluetooth adapter found",
-                              "detail": "Bluetooth devices cannot be logged."})
+                cards.append({"tag": "BT", "color": AMBER, "title": ui_message("No Bluetooth adapter found"),
+                              "detail": ui_message("Bluetooth devices cannot be logged.")})
             else:
                 cards.append({"tag": "BT", "color": CYAN, "title": "%s  %s" % (radio["name"], radio["label"]),
-                              "detail": "Bluetooth scanning is enabled" if app.cfg.get("ble", True)
-                              else "Bluetooth scan is off in Settings"})
+                              "detail": ui_message("Bluetooth scanning is enabled") if app.cfg.get("ble", True)
+                              else ui_message("Bluetooth scan is off in Settings")})
             if radio is not None:
                 cards[-1]["radio"] = radio
                 assigned = radio_choices.choice(app.cfg, radio)
                 if bt_choices and app.cfg.get("ble", True) and radio["name"] not in (blocks or {}):
                     if assigned == "off":
-                        cards[-1].update(detail="Disabled for wardrive and Recon", color=MUTED)
+                        cards[-1].update(detail=ui_message("Disabled for wardrive and Recon"), color=MUTED)
                     elif radio["name"] not in bt_eligible:
-                        cards[-1].update(detail="Not selected in Radio assignments", color=MUTED)
+                        cards[-1].update(detail=ui_message("Not selected in Radio assignments"), color=MUTED)
                     elif assigned == "selected":
-                        cards[-1]["detail"] = "Selected for wardrive and Recon"
+                        cards[-1]["detail"] = ui_message("Selected for wardrive and Recon")
         return cards
 
     @staticmethod
     def gh0st_bluetooth_card(radio, cfg, blocks):
         """Distinguish the app preference from Gh0st OS radio blocks without changing either."""
         if radio is None:
-            return {"tag": "BT", "title": "No Bluetooth adapter found", "color": AMBER,
-                    "detail": "Check Gh0st OS > Settings > Bluetooth"}
+            return {"tag": "BT", "title": ui_message("No Bluetooth adapter found"), "color": AMBER,
+                    "detail": ui_message("Check Gh0st OS > Settings > Bluetooth")}
         name, external = radio["name"], radio["external"]
         source = cfg.get("ble_source", "auto")
         card = {"tag": "BT", "title": "%s  %s" % (name, radio["label"]), "color": MUTED}
         if not cfg.get("ble", True):
-            card["detail"] = "Bluetooth scan is off in Quartermaster"
+            card["detail"] = ui_message("Bluetooth scan is off in Quartermaster")
         elif source == "external" and not external:
-            card["detail"] = "Not selected. Bluetooth radio is USB only"
+            card["detail"] = ui_message("Not selected. Bluetooth radio is USB only")
         elif source == "internal" and external:
-            card["detail"] = "Not selected. Bluetooth radio is Built-in only"
+            card["detail"] = ui_message("Not selected. Bluetooth radio is Built-in only")
         elif name in blocks:
-            detail = ("Bluetooth blocked by hardware" if blocks[name] == "hard"
-                      else "Off in Gh0st OS. Check Settings > Bluetooth")
+            detail = (ui_message("Bluetooth blocked by hardware") if blocks[name] == "hard"
+                      else ui_message("Off in Gh0st OS. Check Settings > Bluetooth"))
             card.update(color=AMBER, detail_color=AMBER, detail=detail)
         else:
-            card.update(color=CYAN, detail="Enabled in Quartermaster settings")
+            card.update(color=CYAN, detail=ui_message("Enabled in Quartermaster settings"))
         return card
 
     @staticmethod
@@ -174,13 +184,13 @@ class Hardware(Screen):
         cards = []
         if guard.get("line"):
             cards.append({"tag": "USB", "color": MUTED, "title": guard["line"],
-                          "detail": "Estimate. Listening adapters draw less."})
+                          "detail": ui_message("Estimate. Listening adapters draw less.")})
         load = guard.get("load") or getattr(app.hw, "power", None)
         rows = powerguard.load_cards(load, diy=bool(getattr(app, "square", None)))
         if rows and quiet_usb_estimate(app, load):
             # The first row is the total estimate. Keep each hub's separate warning below it.
-            rows[0] = ("Estimated USB load {:,} mA".format(load["ma"]),
-                       "Above the 1,000 mA guide. Warning above 1,500 mA.", False)
+            rows[0] = (ui_message("Estimated USB load {:,} mA").format(load["ma"]),
+                       ui_message("Above the 1,000 mA guide. Warning above 1,500 mA."), False)
         for title, detail, problem in rows:
             card = {"tag": "PWR", "color": AMBER if problem else MUTED, "title": title, "detail": detail}
             if problem:
@@ -188,28 +198,28 @@ class Hardware(Screen):
             cards.append(card)
         if guard.get("troubles"):
             if guard.get("parked"):
-                title = "USB power ran short: %s paused" % plural(len(guard["parked"]), "adapter")
+                title = ui_message("USB power ran short: %s paused") % plural(len(guard["parked"]), "adapter")
             elif guard.get("eased"):
-                title = "USB power ran short: adapters eased"
+                title = ui_message("USB power ran short: adapters eased")
             else:
-                title = "USB power ran short"
+                title = ui_message("USB power ran short")
             reason = guard.get("reason") or ""
-            detail = reason if guard.get("eased") else ("%s. Use a powered USB hub." % reason if reason else
-                                                        "Use a powered USB hub.")
+            detail = reason if guard.get("eased") else (ui_message("%s. Use a powered USB hub.") % reason if reason else
+                                                        ui_message("Use a powered USB hub."))
             cards.append({"tag": "PWR", "color": AMBER, "edge": AMBER, "title": title, "detail": detail,
                           "detail_color": AMBER})
         if guard.get("usb_limit"):
-            cards.append({"tag": "USB", "color": AMBER, "edge": AMBER, "title": "USB port at its limit",
-                          "detail": "%s. Extra adapters eased." % (guard.get("limit_reason") or "USB errors"),
+            cards.append({"tag": "USB", "color": AMBER, "edge": AMBER, "title": ui_message("USB port at its limit"),
+                          "detail": ui_message("%s. Extra adapters eased.") % (guard.get("limit_reason") or ui_message("USB errors")),
                           "detail_color": AMBER})
         for state in (guard.get("revive") or {}).values():
             if state.get("needs_power"):
-                cards.append({"tag": "!", "color": AMBER, "edge": AMBER, "title": "%s needs power" % state["label"],
-                              "detail": "Reset %d times, still off. Use a powered USB hub." % state["tries"],
+                cards.append({"tag": "!", "color": AMBER, "edge": AMBER, "title": ui_message("%s needs power") % state["label"],
+                              "detail": ui_message("Reset %d times, still off. Use a powered USB hub.") % state["tries"],
                               "detail_color": AMBER})
             elif state.get("tries"):
                 cards.append({"tag": "!", "color": AMBER, "title": state["label"],
-                              "detail": "Dropped out. USB reset %d of %d." % (state["tries"], powerguard.RESET_TRIES),
+                              "detail": ui_message("Dropped out. USB reset %d of %d.") % (state["tries"], powerguard.RESET_TRIES),
                               "detail_color": AMBER})
         return cards
 
@@ -217,31 +227,31 @@ class Hardware(Screen):
     def listen_card(item):
         """A second or further adapter listening with All adapters listen."""
         return {"tag": "MON", "color": GOLD, "title": "%s  %s" % (item["interface"], item.get("label", "")),
-                "detail": ("Debug full sweep: " if item.get("debug") else "Listens on its own ") +
+                "detail": (ui_message("Debug full sweep: ") if item.get("debug") else ui_message("Listens on its own ")) +
                           plural(item.get("channels") or 0, "channel"),
                 "right": item.get("original", "")}
 
     @staticmethod
     def monitor_card(monitor, deep, live):
         stats = deep.get("stats") or {}
-        heard = "ch 11·6·1 + 2.4 GHz" if deep.get("plan") == "flock" else "ch 11·6·1 + 2.4 + 5 GHz busy"
+        heard = ui_message("ch 11·6·1 + 2.4 GHz") if deep.get("plan") == "flock" else ui_message("ch 11·6·1 + 2.4 + 5 GHz busy")
         listeners = deep.get("listeners") or ()
         mine = next((item for item in listeners if item["interface"] == monitor.get("interface")), None)
         if len(listeners) > 1 and mine is not None:
-            heard = "ch 11·6·1 + %d more, %d listen" % (max(0, mine["channels"] - 3), len(listeners))
-        parts = ["Deep scan: " + heard]
+            heard = ui_message("ch 11·6·1 + %d more, %d listen") % (max(0, mine["channels"] - 3), len(listeners))
+        parts = [ui_message("Deep scan: ") + heard]
         if deep.get("debug"):
             bands = " + ".join(monitor.get("bands") or ())
-            parts = ["Debug: %s GHz; %s planned" % (bands, (mine or {}).get("channels", 0))]
+            parts = [ui_message("Debug: %s GHz; %s planned") % (bands, (mine or {}).get("channels", 0))]
         if stats.get("frames_per_s") is not None:
-            parts.append("{:,} fr/s".format(int(stats["frames_per_s"])))
-            parts.append("%.1f%% dropped" % (stats.get("dropped_share") or 0.0))
+            parts.append(ui_message("{:,} fr/s").format(int(stats["frames_per_s"])))
+            parts.append(ui_message("%.1f%% dropped") % (stats.get("dropped_share") or 0.0))
         counts = deep.get("counts") or {}
-        right = "%d Flock" % counts.get("flock", 0)
+        right = ui_message("%d Flock") % counts.get("flock", 0)
         if deep.get("level", 0) >= 3 and not deep.get("debug"):
-            parts = ["Busy CPU: Flock channels only"]
+            parts = [ui_message("Busy CPU: Flock channels only")]
         card = {"tag": "MON", "color": GOLD, "title": "%s  %s" % (monitor.get("interface"), monitor.get("label", "")),
-                "detail": "  ·  ".join(parts), "right": right}
+                "detail": join_messages("  ·  ", parts), "right": right}
         if live and live.get("error"):
             card.update(detail=live["error"], detail_color=AMBER)
         return card
@@ -252,21 +262,21 @@ class Hardware(Screen):
         words = {}
         reason = (deep.get("reasons") or {}).get(adapter["interface"])
         if monitor is not None and "6" in adapter.get("bands", ()):
-            words = {"detail": "Keeps 6 GHz"}
+            words = {"detail": ui_message("Keeps 6 GHz")}
         elif reason:
-            problem = reason.startswith(("No monitor", "Connected", "Only 6"))
+            problem = reason.startswith((ui_message("No monitor"), ui_message("Connected"), ui_message("Only 6")))
             words = {"detail": reason, "detail_color": AMBER if problem else FAINT}
         tuning = (deep.get("tuning") or {}).get(adapter["interface"])
         if tuning and tuning.get("eased"):
             words = {"detail": (words["detail"] + "  ·  " if words.get("detail") else "") +
-                     "Tuning undone to save USB power", "detail_color": AMBER}
+                     ui_message("Tuning undone to save USB power"), "detail_color": AMBER}
         elif tuning and not tuning.get("error"):
             tx = tuning.get("txpower")
             limit = tuning.get("limit")
-            line = "Power save off · tx %s dBm%s" % ("%g" % tx if tx is not None else "?",
-                                                     " (limit %g)" % limit if limit is not None else "")
+            line = ui_message("Power save off · tx %s dBm%s") % ("%g" % tx if tx is not None else "?",
+                                                     ui_message(" (limit %g)") % limit if limit is not None else "")
             if adapter.get("autosuspend") in ("on", "auto"):
-                line += " · autosuspend %s" % ("off" if adapter["autosuspend"] == "on" else "on")
+                line += ui_message(" · autosuspend %s") % ("off" if adapter["autosuspend"] == "on" else "on")
             words = {"detail": (words["detail"] + "  ·  " if words.get("detail") else "") + line,
                      "detail_color": words.get("detail_color", MUTED)}
         return words
@@ -277,14 +287,14 @@ class Hardware(Screen):
         from quartermaster.radio import helper_client
         if not app.cfg.get("deep_scan"):
             return None
-        title = "USB monitor debug" if app.cfg.get("deep_scan") == "debug" else "Deep scan"
+        title = ui_message("USB monitor debug") if app.cfg.get("deep_scan") == "debug" else ui_message("Deep scan")
         diy = bool(getattr(app, "square", None))
         if deep is None:
             if not os.path.exists(helper_client.SOCKET):
                 return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": title,
                         "detail": helper_client.words("missing", diy=diy), "detail_color": AMBER}
             return {"tag": "DEEP", "color": MUTED, "title": title,
-                    "detail": "Starts with the next wardrive or Recon."}
+                    "detail": ui_message("Starts with the next wardrive or Recon.")}
         if deep.get("state") != "ready":
             return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": title,
                     "detail": helper_client.words(deep.get("state"), deep.get("detail", ""), diy=diy),
@@ -293,11 +303,11 @@ class Hardware(Screen):
             return {"tag": "DEEP", "color": AMBER, "edge": AMBER, "title": title, "detail": deep["error"],
                     "detail_color": AMBER}
         if deep.get("unavailable"):
-            return {"tag": "DEEP", "color": AMBER, "title": title + " unavailable", "detail": deep["unavailable"],
+            return {"tag": "DEEP", "color": AMBER, "title": title + ui_message(" unavailable"), "detail": deep["unavailable"],
                     "detail_color": AMBER}
         if deep.get("debug"):
-            return {"tag": "DEBUG", "color": AMBER, "title": "USB monitor debug active",
-                    "detail": "Each radio sweeps all enabled bands. See Diagnostics for visited channels."}
+            return {"tag": ui_message("DEBUG"), "color": AMBER, "title": ui_message("USB monitor debug active"),
+                    "detail": ui_message("Each radio sweeps all enabled bands. See Diagnostics for visited channels.")}
         return None
 
     @staticmethod
@@ -310,8 +320,8 @@ class Hardware(Screen):
         live = status.get("adsb") if status is not None else None
         if not selected_hackrf and not plugged and (on is False or on == "auto" and live is None):
             return None
-        card = {"tag": "SDR", "color": GOLD, "title": "Aircraft (HackRF experimental)" if selected_hackrf else
-                "Radio for aircraft (RTL-SDR)"}
+        card = {"tag": "SDR", "color": GOLD, "title": ui_message("Aircraft (HackRF experimental)") if selected_hackrf else
+                ui_message("Radio for aircraft (RTL-SDR)")}
         detail = ""
         if on is False:
             state = adsb.OFF
@@ -322,7 +332,7 @@ class Hardware(Screen):
             ready, detail = hackrf_ready(app)
             state = adsb.READY if ready else adsb.NO_TOOLS if plugged else adsb.NO_DONGLE
             if ready:
-                detail = "Ready: 1090 MHz, 2.4 MS/s. Extra CPU and USB load."
+                detail = ui_message("Ready: 1090 MHz, 2.4 MS/s. Extra CPU and USB load.")
         elif not plugged:
             state = adsb.NO_DONGLE
         elif getattr(app.hw, "sky_use", "") == adsb.SYSTEM:
@@ -332,10 +342,10 @@ class Hardware(Screen):
         else:
             state = getattr(app.hw, "sky_use", "") or adsb.READY
         card["detail"] = detail or (adsb.PI_WORDS if app.square else adsb.WORDS)[state]
-        view = ("K3: Aircraft" if app.square else "A: viewer") if sky_ready(app)[0] else ""
+        view = (ui_message("K3: Aircraft") if app.square else ui_message("A: viewer")) if sky_ready(app)[0] else ""
         if state in (adsb.RUNNING, adsb.SYSTEM):
-            count = "%d aircraft" % live["aircraft"] if live is not None else ""
-            card.update(detail_color=GREEN, right=" · ".join(part for part in (count, view) if part))
+            count = ui_message("%d aircraft") % live["aircraft"] if live is not None else ""
+            card.update(detail_color=GREEN, right=join_messages(" · ", (part for part in (count, view) if part)))
         elif state == adsb.OFF:
             card.update(color=FAINT, detail_color=FAINT, right=view)
         elif state != adsb.READY:
@@ -354,8 +364,8 @@ class Hardware(Screen):
         if live is None and not cap.found and on is not True:
             return None
         country = app.cfg.get("country", "US")
-        title = "%s for mesh nodes" % cap.label if getattr(cap, "kind", "cap") == "stick" else \
-            "Cap LoRa-1262 for mesh nodes"
+        title = ui_message("%s for mesh nodes") % cap.label if getattr(cap, "kind", "cap") == "stick" else \
+            ui_message("Cap LoRa-1262 for mesh nodes")
         card = {"tag": "LORA", "color": GOLD, "title": title,
                 "right": sx1262.region_name(country)}
         if on is False:
@@ -367,9 +377,9 @@ class Hardware(Screen):
         elif not sx1262.plan(country):
             state = mesh.NO_BAND
         elif cap.found and not app.cfg.get("country_set"):
-            return dict(card, detail="Set your country in Settings.", detail_color=AMBER)
+            return dict(card, detail=ui_message("Set your country in Settings."), detail_color=AMBER)
         elif cap.found:
-            return dict(card, detail="Ready. It listens in the next wardrive.")
+            return dict(card, detail=ui_message("Ready. It listens in the next wardrive."))
         else:
             state = cap.state
         card.update(detail=mesh.WORDS.get(state, mesh.WORDS[mesh.FAILED]), right="")
@@ -383,26 +393,26 @@ class Hardware(Screen):
             return Hardware.wireless_card(node)
         card = {"tag": "NODE", "color": GOLD, "title": "%s  %s" % (node["name"], board_name(node))}
         if node["hub"] and node["connected"] and not node["error"] and not node["updating"]:
-            count = plural(node["wireless_nodes"], "wireless node")
-            card.update(tag="HUB", detail="Hub for %s. It does not scan." % count, right="firmware " + node["firmware"])
+            count = plural(node["wireless_nodes"], ui_message("wireless node"))
+            card.update(tag="HUB", detail=ui_message("Hub for %s. It does not scan.") % count, right=ui_message("firmware ") + node["firmware"])
             return card
         if node["updating"]:
-            card.update(detail="Being updated", detail_color=GOLD)
+            card.update(detail=ui_message("Being updated"), detail_color=GOLD)
         elif not node["connected"]:
-            card.update(color=FAINT, detail="Not plugged in", detail_color=FAINT)
+            card.update(color=FAINT, detail=ui_message("Not plugged in"), detail_color=FAINT)
         elif node["error"]:
             card.update(color=AMBER, edge=AMBER, detail=node["error"], detail_color=AMBER)
         elif node["in_use"]:
             card.update(bands=node["plan_bands"], detail=channels_text(node), right=plural(node["sweeps"], "sweep"))
         elif old_firmware(node):
-            card.update(detail="Old firmware. Update it under Node > My nodes.", detail_color=AMBER)
+            card.update(detail=ui_message("Old firmware. Update it under Node > My nodes."), detail_color=AMBER)
         else:
-            card.update(detail="Ready. It scans in the next wardrive or Recon.", right="firmware " + node["firmware"])
+            card.update(detail=ui_message("Ready. It scans in the next wardrive or Recon."), right=ui_message("firmware ") + node["firmware"])
         return card
 
     @staticmethod
     def wireless_card(node):
-        card = {"tag": "NODE", "color": GOLD, "title": "%s  wireless" % node["name"],
+        card = {"tag": "NODE", "color": GOLD, "title": ui_message("%s  wireless") % node["name"],
                 "right": "" if node["error"] else link_text(node)}
         if not node["connected"]:
             card.update(color=FAINT, detail=node["error"], detail_color=FAINT)
@@ -411,7 +421,7 @@ class Hardware(Screen):
         elif node["in_use"]:
             card.update(bands=node["plan_bands"], detail=channels_text(node))
         else:
-            card.update(detail="Ready. It scans in the next wardrive or Recon.")
+            card.update(detail=ui_message("Ready. It scans in the next wardrive or Recon."))
         return card
 
     def render(self, c, app):
@@ -447,13 +457,10 @@ class Hardware(Screen):
             self.top = max(0, min(len(self.cards(app)) - 1, self.top + (1 if key == "DOWN" else -1)))
             return True
         if key.name in ("ENTER", "SPACE") and not key.repeat:
-            cards = self.cards(app)
-            card = cards[min(self.top, len(cards) - 1)] if cards else {}
-            from quartermaster.ui.screens.radio_assignments import RadioAssignments, choose_radio
-            if card.get("radio"):
-                choose_radio(app, card["radio"])
-            else:
-                app.push(RadioAssignments())
+            radio = self.selectable_radio(app)
+            if radio is not None:
+                from quartermaster.ui.screens.radio_assignments import choose_radio
+                choose_radio(app, radio)
             return True
         if key == "A" and not key.repeat:
             ready, why = sky_ready(app)
@@ -473,9 +480,9 @@ def hackrf_ready(app):
     except (hackrf.Unavailable, ValueError) as exc:
         return False, str(exc)
     if not getattr(app.hw, "hackrf_tools", None):
-        return False, "Install hackrf and compatible dump1090-fa tools; put PortaPack in HRF mode"
+        return False, ui_message("Install hackrf and compatible dump1090-fa tools; put PortaPack in HRF mode")
     if getattr(getattr(app, "sticks", None), "holder", ""):
-        return False, "Close the active SDR tool first"
+        return False, ui_message("Close the active SDR tool first")
     return True, ""
 
 
@@ -485,7 +492,7 @@ def sky_ready(app):
     if app.wardriving:
         live = app.drive.aircraft
         if live is None:
-            return False, "This wardrive does not listen for aircraft"
+            return False, ui_message("This wardrive does not listen for aircraft")
         status = live.status()
         state = status["state"]
         detail = status.get("detail") if app.cfg.get("adsb_source") == "hackrf" else ""
@@ -497,12 +504,12 @@ def sky_ready(app):
     if use == adsb.SYSTEM:
         return True, ""
     if not getattr(app.hw, "sdr", []):
-        return False, "No RTL-SDR stick is plugged in"
+        return False, ui_message("No RTL-SDR stick is plugged in")
     if use == adsb.BUSY:
         return False, adsb.WORDS[adsb.BUSY]
     if getattr(getattr(app, "sticks", None), "holder", ""):
         # A check of the stick ends with its screen, and the stick rests for a moment before the next reader.
-        return False, "One moment. The stick is still being let go"
+        return False, ui_message("One moment. The stick is still being let go")
     if "rtl_adsb" not in os.path.basename(getattr(app.hw, "decoder", "") or ""):
         return False, adsb.WORDS[adsb.NO_TOOLS]
     return True, ""

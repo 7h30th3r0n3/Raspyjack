@@ -71,6 +71,11 @@ antenna power stay off. The decoder uses CRC checks without two-bit error correc
 its existing valid-frame admission rules. A missing, incompatible, busy or disconnected receiver is shown
 explicitly; selecting HackRF does not silently switch to an unrelated RTL receiver or system feed.
 
+An increasing raw-frame count alone does not establish an aircraft sighting. The viewer and wardrive retain
+the existing CRC and two-valid-frame checks. Wardrive records also retain the normal GPS and counting rules;
+opening the viewer does not bypass them. **Stop + save** includes the final complete decoded frames still
+waiting in the receiver before it finishes the AIR log.
+
 The 2.4 MS/s profile follows the working low-rate integration, but HackRF's hardware documentation recommends
 at least 8 MS/s because of ADC and analog-filter behavior. It is not a claim of maximum sensitivity.
 Higher-rate sampling with filtered decimation would add load and is not part of this profile.
@@ -83,9 +88,18 @@ GPS. Software tests do not establish RF reception, power stability or wardrive t
 responsiveness and network collection before relying on it. Switch **Aircraft source** back to **Default** to
 return to the existing receiver path. Optional tools do not become mandatory dependencies for regular users.
 
-Hackberry Lite needs a build pinned to a core that includes this backend; Desktop has a separate Linux adapter.
-The CardputerZero package alone does not update either application. Their own development guides identify the
-matching integration and test status. Native Windows reception is not provided by this Linux backend.
+For a host acceptance check, first confirm that **Radio > Aircraft** shows aircraft with the selected HackRF.
+Then start a wardrive with a valid GPS fix, reopen the viewer, and confirm that aircraft also enter the wardrive
+count. Close the viewer and check that counting continues. **Stop + save** should leave an aircraft log under
+**Upload logs** when an aircraft was admitted. Finally, remove and reconnect the selected receiver during a
+new session: reception should resume for that serial without changing the session or selecting another device.
+Record the host, tool versions, antenna and power arrangement alongside the result; a pass on one host does
+not establish reception or scanning performance on the others.
+
+Hackberry Pi needs a Quartermaster Lite build containing its native HackRF adapter; Quartermaster Desktop
+has its own Linux adapter. The CardputerZero package alone does not update either application. Their own
+development guides identify the matching integration and test status. Native Windows reception is not
+provided by this Linux backend.
 
 ## Aircraft viewer
 
@@ -130,7 +144,7 @@ Good to know:
 
 ### The viewer and a wardrive
 
-One stick has one reader. During a wardrive that listens for aircraft, the viewer reads the same frames the wardrive hears and starts nothing, so the wardrive is not slowed and loses no aircraft. A wardrive with **Aircraft (ADS-B)** set to Off does not listen, and the viewer says "This wardrive does not listen for aircraft". Starting a wardrive closes the viewer first, so the wardrive gets the stick.
+One stick has one reader. During a wardrive that listens for aircraft, the viewer reuses the existing receiver and reads the same frames. Reception remains subject to host load and radio conditions. A wardrive with **Aircraft (ADS-B)** set to Off does not listen, and the viewer says "This wardrive does not listen for aircraft". Starting a wardrive closes the viewer first, so the wardrive gets the stick.
 
 ## Listen
 

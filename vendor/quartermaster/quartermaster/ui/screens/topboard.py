@@ -1,5 +1,7 @@
 """The selected top connector adapter, its shared pins and deliberate power control."""
 
+
+from quartermaster.system.language import message as ui_message
 from quartermaster.system.topboard import BOARDS, MODULES
 from quartermaster.ui.gfx import AMBER, GOLD, MUTED, RED, TEXT, W, font
 from quartermaster.ui.screens.base import TOP, Screen
@@ -12,8 +14,8 @@ class TopBoardStatus(Screen):
 
     def hints(self, app):
         if not app.top_board.active:
-            return [("Esc", "Back")]
-        return [("P", "Power"), ("R", "Retry setup"), ("Esc", "Back")]
+            return [("Esc", ui_message("Back"))]
+        return [("P", "Power"), ("R", "Retry setup"), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         board = app.top_board
@@ -34,7 +36,7 @@ class TopBoardStatus(Screen):
             elif board.node_enabled:
                 nodes = app.nodes.known() + app.nodes.found()
                 connected = any(node.get("top_port") and node.get("connected") for node in nodes)
-                state = "Power off" if status["power"] == "Off" else "Connected" if connected else "Waiting for reply"
+                state = "Power off" if status["power"] == "Off" else ui_message("Connected") if connected else "Waiting for reply"
                 data = "C5 Node 921600: " + state
             else:
                 data = "Module data: not enabled"

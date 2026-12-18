@@ -1,13 +1,38 @@
 """CardputerZero Scout status pages. Checks run only after an explicit action."""
 
+
 from dataclasses import dataclass
 import re
 import threading
 import time
 
+from quartermaster.system.language import message as ui_message
 from quartermaster.nodes import scout_gpio
 from quartermaster.ui.gfx import AMBER, GOLD, GREEN, MUTED, TEXT, W, font
 from quartermaster.ui.screens.base import TOP, ListMixin, Screen, empty_state
+from quartermaster.ui.status_text import status_message
+
+
+def scout_error(value):
+    """Display fixed Scout guidance while retaining raw diagnostic identity."""
+    return status_message(value, (
+        ui_message('Scout GPIO link is not configured.'),
+        ui_message('Check Cap and Grove power in Settings.'),
+        ui_message('GPIO clock check failed. Leave the GPS setup unchanged.'),
+        ui_message('Could not verify factory firmware over GPIO.'),
+        ui_message('GPIO connection changed. Try again.'),
+        ui_message('Returning the Scout to idle was not confirmed.'),
+        ui_message('Check cancelled'),
+        ui_message('Check unavailable'),
+        ui_message('Port in use'),
+        ui_message('USB device changed'),
+        ui_message('Port busy. Try again shortly.'),
+        ui_message('Serial support unavailable'),
+        ui_message('Check the USB connection'),
+        ui_message('Could not verify the Scout Cap firmware. Check its USB connection and try again.'),
+        ui_message('C5 recovery failed. Save and quit, then switch the Cardputer fully off before reseating.'),
+        ui_message('Scout experimental connection failed; existing radios are unchanged'),
+    ))
 
 
 def supported(app):
@@ -99,17 +124,17 @@ def recovery_required(app, node=None):
 def last_check_word(app):
     from quartermaster.ui.scout_link import available
     if recovery_required(app):
-        return "Interrupted", AMBER
+        return ui_message("Interrupted"), AMBER
     if available(app):
-        return "Connect C5", GOLD
+        return ui_message("Connect C5"), GOLD
     if scan_snapshot(app).get("scanning") is True:
-        return "Scanning", GREEN
+        return ui_message("Scanning"), GREEN
     checked = getattr(app, "_scout_gpio_last_check", None)
     if checked is not None and checked.status is not None:
-        return "Last verified", MUTED
+        return ui_message("Last verified"), MUTED
     if checked is not None and checked.error:
-        return "Check again", AMBER
-    return "Check", GOLD
+        return ui_message("Check again"), AMBER
+    return ui_message("Check"), GOLD
 
 
 def scan_snapshot(app):
@@ -132,16 +157,16 @@ def band_label(app):
 def active_band_label(status):
     bands = set(status.get("active_bands", ()))
     return "2.4 + 5 GHz" if bands == {"2.4", "5"} else \
-        "2.4 GHz" if bands == {"2.4"} else "5 GHz" if bands == {"5"} else "Bands pending"
+        "2.4 GHz" if bands == {"2.4"} else "5 GHz" if bands == {"5"} else ui_message("Bands pending")
 
 
 def scan_word(app):
     status = scan_snapshot(app)
     if status.get("scanning") is True:
-        return "Scanning", GREEN
+        return ui_message("Scanning"), GREEN
     if status.get("state") == "ready":
-        return "Ready", GOLD
-    return "Unavailable", AMBER
+        return ui_message("Ready"), GOLD
+    return ui_message("Unavailable"), AMBER
 
 
 def hardware_card(app):
@@ -153,11 +178,11 @@ def hardware_card(app):
     checked = getattr(app, "_scout_gpio_last_check", None)
     identified = checked is not None and checked.status is not None
     active = status.get("scanning") is True
-    detail = ("%s · %d observations" % (active_band_label(status), status.get("received", 0)) if active else
-              "%s selected · Scan link unavailable" % band_label(app) if identified else
-              "%s selected · Check the C5 in My nodes" % band_label(app))
+    detail = (ui_message("%s · %d observations") % (active_band_label(status), status.get("received", 0)) if active else
+              ui_message("%s selected · Scan link unavailable") % band_label(app) if identified else
+              ui_message("%s selected · Check the C5 in My nodes") % band_label(app))
     return {"tag": "SCOUT", "color": color, "title": "Scout Cap · ESP32-C5",
-            "right": word if active else "Not scanning", "detail": detail,
+            "right": word if active else ui_message("Not scanning"), "detail": detail,
             "bands": tuple(status.get("active_bands", ())) if active else ()}
 
 
@@ -204,30 +229,30 @@ def open_gpio(app):
 
 def blocked(app, own_worker=None, *, recovery=False):
     if not supported(app):
-        return "CardputerZero only"
+        return ui_message("CardputerZero only")
     if any(worker is not own_worker for worker, _ in active_checks(app)):
-        return "Finishing the previous Scout check"
+        return ui_message("Finishing the previous Scout check")
     from quartermaster.nodes.scout_managed import RECOVERY_MARK
     from quartermaster.system import hardware
     if hardware.port_mark(scout_gpio.PORT) == RECOVERY_MARK and not recovery:
-        return "Scout link needs recovery before reconnecting."
-    return app.flash_blocked() or ("Wait for flashing to finish" if app.flashing() else "")
+        return ui_message("Scout link needs recovery before reconnecting.")
+    return app.flash_blocked() or (ui_message("Wait for flashing to finish") if app.flashing() else "")
 
 
 def gps_status(app):
     """Use the existing receiver's snapshot; do not open, configure or restart it."""
     fix = app.gps.snapshot()
     if app.cfg.get("gps_source") == "off":
-        return "Off in Settings", MUTED
+        return ui_message("Off in Settings"), MUTED
     if fix.get("valid"):
-        return "Locked", GREEN
-    return ("Acquiring", GOLD) if fix.get("source", "none") != "none" else ("Not detected", MUTED)
+        return ui_message("Locked"), GREEN
+    return (ui_message("Acquiring"), GOLD) if fix.get("source", "none") != "none" else (ui_message("Not detected"), MUTED)
 
 
 class ScoutMenu(Screen, ListMixin):
-    title = "SCOUT CAP"
-    ENTRIES = (("gpio", "Top connector", "Check factory firmware while the cap is seated."),
-               ("usb", "USB connection", "Check a detached Scout on USB power alone."))
+    title = ui_message("SCOUT CAP")
+    ENTRIES = (("gpio", ui_message("Top connector"), ui_message("Check factory firmware while the cap is seated.")),
+               ("usb", ui_message("USB connection"), ui_message("Check a detached Scout on USB power alone.")))
 
     def __init__(self):
         self.index = self.top = 0
@@ -235,7 +260,7 @@ class ScoutMenu(Screen, ListMixin):
     def hints(self, app):
         if not supported(app):
             return super().hints(app)
-        return [("OK", "Open"), ("F/X", "Move"), ("Esc", "Back")]
+        return [("OK", ui_message("Open")), ("F/X", ui_message("Move")), ("Esc", ui_message("Back"))]
 
     def handle(self, key, app):
         if not supported(app):
@@ -253,19 +278,19 @@ class ScoutMenu(Screen, ListMixin):
 
     def render(self, c, app):
         if not supported(app):
-            return empty_state(c, "chip", "Scout check unavailable", "CardputerZero only")
-        c.text((10, TOP + 2), "Choose the Scout connection", font("bold", 12), TEXT)
+            return empty_state(c, "chip", ui_message("Scout check unavailable"), ui_message("CardputerZero only"))
+        c.text((10, TOP + 2), ui_message("Choose the Scout connection"), font("bold", 12), TEXT)
         for index, (_, title, description) in enumerate(self.ENTRIES):
             y = TOP + 28 + index * 36
             if self.index == index:
                 c.select(y - 2, 33)
             c.text((12, y), title, font("bold", 12), TEXT)
             c.text((12, y + 17), description, font("ui", 9), MUTED, width=W - 24)
-        c.text((10, TOP + 112), "Status checks keep the installed firmware.", font("ui", 10), MUTED)
+        c.text((10, TOP + 112), ui_message("Status checks keep the installed firmware."), font("ui", 10), MUTED)
 
 
 class ScoutGPIO(Screen):
-    title = "SCOUT CAP"
+    title = ui_message("SCOUT CAP")
     refresh = 0.5
 
     def __init__(self, *, checker=None, clock=time.monotonic):
@@ -288,20 +313,20 @@ class ScoutGPIO(Screen):
     def hints(self, app):
         self._restore(app)
         if self.worker:
-            return [("Esc", "Cancel")]
+            return [("Esc", ui_message("Cancel"))]
         if blocked(app):
             return super().hints(app)
-        return [("OK", "Check again" if self.checked_at is not None else "Check"),
-                ("B", "Bands"), ("Esc", "Back")]
+        return [("OK", ui_message("Check again") if self.checked_at is not None else ui_message("Check")),
+                ("B", ui_message("Bands")), ("Esc", ui_message("Back"))]
 
     def handle(self, key, app):
         if key == "B" and not key.repeat and supported(app) and not self.worker:
             if app.wardriving or app.recon_running or app.flashing():
-                app.toast("Stop scanning and flashing before changing Scout bands", AMBER, 5)
+                app.toast(ui_message("Stop scanning and flashing before changing Scout bands"), AMBER, 5)
                 return True
             from quartermaster.system.config import SCOUT_SCAN_SETTING
             from quartermaster.ui.screens.dialogs import Picker
-            app.push(Picker("SCOUT SCAN BANDS", [(value, label, "") for value, label in SCOUT_SCAN_SETTING[2]],
+            app.push(Picker(ui_message("SCOUT SCAN BANDS"), [(value, label, "") for value, label in SCOUT_SCAN_SETTING[2]],
                             app.cfg.get("scout_scan_band", "5"),
                             lambda value: app.change("scout_scan_band", value)))
             return True
@@ -338,7 +363,7 @@ class ScoutGPIO(Screen):
             except scout_gpio.CheckError as exc:
                 error = str(exc)
             except Exception:
-                error = "Could not complete the Scout check"
+                error = ui_message("Could not complete the Scout check")
             if not self.cancel.is_set():
                 app.call_soon(lambda: finish(status, error))
 
@@ -354,40 +379,40 @@ class ScoutGPIO(Screen):
 
     def render(self, c, app):
         if not supported(app):
-            return empty_state(c, "chip", "Scout check unavailable", "CardputerZero only")
+            return empty_state(c, "chip", ui_message("Scout check unavailable"), ui_message("CardputerZero only"))
         self._restore(app)
-        c.text((10, TOP + 2), "Scout Cap · ESP32-C5 · Top connector", font("bold", 12), TEXT)
+        c.text((10, TOP + 2), ui_message("Scout Cap · ESP32-C5 · Top connector"), font("bold", 12), TEXT)
         if self.worker:
-            link, color = "Checking…", GOLD
+            link, color = ui_message("Checking…"), GOLD
         elif self.error:
-            link, color = "Not verified", AMBER
+            link, color = ui_message("Not verified"), AMBER
         elif self.status is not None:
-            link, color = "Verified at last check", MUTED
+            link, color = ui_message("Verified at last check"), MUTED
         else:
-            link, color = "Not checked", MUTED
+            link, color = ui_message("Not checked"), MUTED
         gps, gps_color = gps_status(app)
         firmware = "Pingequa " + self.status.version if self.status is not None else "—"
         scan, scan_color = scan_word(app)
         live = scan_snapshot(app)
         scan_bands = active_band_label(live) if live.get("scanning") is True else band_label(app)
-        rows = (("C5 link", link, color), ("Firmware", firmware, TEXT), ("Host GPS", gps, gps_color),
-                ("Local scan", scan_bands + " · " + scan, scan_color))
+        rows = ((ui_message("C5 link"), link, color), (ui_message("Firmware"), firmware, TEXT), (ui_message("Host GPS"), gps, gps_color),
+                (ui_message("Local scan"), scan_bands + " · " + scan, scan_color))
         for index, (label, value, color) in enumerate(rows):
             y = TOP + 24 + index * 17
             c.text((10, y), label, font("ui", 10), MUTED)
             c.text((89, y), value, font("bold", 10), color, width=W - 99)
         reason = blocked(app, self.worker)
         if self.worker:
-            detail = "Reading factory status. GPS keeps running."
+            detail = ui_message("Reading factory status. GPS keeps running.")
         elif reason:
             detail = reason
         elif self.error:
-            detail = self.error
+            detail = scout_error(self.error)
         elif self.checked_at is not None:
             age = max(0, int(self.clock() - self.checked_at))
-            detail = "Last checked %d s ago. Press OK to check again." % age
+            detail = ui_message("Last checked %d s ago. Press OK to check again.") % age
         else:
-            detail = "Press OK to check the seated Scout."
+            detail = ui_message("Press OK to check the seated Scout.")
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:2]):
             c.text((10, TOP + 92 + index * 12), line, font("ui", 9), AMBER if self.error or reason else MUTED)
-        c.text((10, TOP + 117), "Factory firmware: hub unavailable.", font("ui", 9), GOLD)
+        c.text((10, TOP + 117), ui_message("Factory firmware: hub unavailable."), font("ui", 9), GOLD)

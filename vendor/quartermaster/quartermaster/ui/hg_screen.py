@@ -1,5 +1,7 @@
 """HG board status on the two Waveshare displays."""
 
+
+from quartermaster.system.language import message as ui_message
 from quartermaster.ui.gfx import AMBER, MUTED
 from quartermaster.ui.screens.base import ListMixin, Screen
 
@@ -20,8 +22,8 @@ class HGStatus(Screen, ListMixin):
         sample = state["reading"]
         if sample:
             rows.extend(["Battery: %d%%" % sample["percent"], "Cell: %.3f V" % sample["voltage"],
-                         "Charging: " + ("Yes" if sample["charging"] else "No"),
-                         "External power: " + ("Yes" if sample["adapter_present"] else "No"),
+                         "Charging: " + (ui_message("Yes") if sample["charging"] else ui_message("No")),
+                         "External power: " + (ui_message("Yes") if sample["adapter_present"] else ui_message("No")),
                          "USB: " + sample["usb_mode"]])
         rows.append("RTC: " + (state["rtc"] or "Not configured"))
         fix = app.gps.snapshot()

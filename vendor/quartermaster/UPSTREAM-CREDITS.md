@@ -37,9 +37,9 @@ Quartermaster builds on this work and research:
 ## Made by Valleytech Solutions
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/valleytechsolutions/Quartermaster/v1.5.8/assets/brand/vts-logo-tile.png" width="140" alt="Valleytech Solutions logo">
+  <img src="https://raw.githubusercontent.com/valleytechsolutions/Quartermaster/v1.5.9/assets/brand/vts-logo-tile.png" width="140" alt="Valleytech Solutions logo">
   &nbsp;&nbsp;&nbsp;
-  <img src="https://raw.githubusercontent.com/valleytechsolutions/Quartermaster/v1.5.8/assets/brand/bwm-logo-tile.png" width="140" alt="BWM logo">
+  <img src="https://raw.githubusercontent.com/valleytechsolutions/Quartermaster/v1.5.9/assets/brand/bwm-logo-tile.png" width="140" alt="BWM logo">
 </p>
 
 <p align="center">
@@ -57,6 +57,6 @@ Quartermaster is licensed under the GNU General Public License version 3 (GPL-3.
 
 Copyright (c) 2026 Valleytech Custom Solutions (Your Pal Kal).
 
-The Inter and JetBrains Mono fonts are included under the SIL Open Font License. Their license files are next to the fonts.
+The Inter and JetBrains Mono fonts and the Noto-derived Quartermaster UI script fonts are included under the SIL Open Font License. Their copyright and license notices are retained next to the fonts. [Script font sources and modifications](quartermaster/assets/fonts/LANGUAGE-FONTS.md).
 
 The Quartermaster Node firmware images include ESP-IDF and other open source parts. Their licenses are in [quartermaster/assets/node-firmware-notices.txt](quartermaster/assets/node-firmware-notices.txt).

@@ -5,10 +5,14 @@ import time
 
 from PIL import Image
 
+from quartermaster.system.language import current as current_language, message as ui_message
+from quartermaster.system.language import join_messages
 from quartermaster import __version__
 from quartermaster.alerts import recon
 from quartermaster.online import accounts, qr
 from quartermaster.ui import icons, recon_screens, screens, sky_screens, splash
+from quartermaster.ui.control_text import control_words, footer_words
+from quartermaster.ui.recon_text import category_label
 from quartermaster.ui.biscuit_screen import BiscuitNode
 from quartermaster.ui.gfx import (AMBER, BG, CYAN, FAINT, FOOTER_H, GOLD, GOLD_INK, GREEN, H, LINE, MUTED, RED,
                                   STATUS_H, SURFACE, SURFACE_2, TEXT, W, Canvas, ago as gfx_ago, clock, font,
@@ -73,13 +77,16 @@ class SquareUI:
         c.line((0, self.top - 1, self.size - 1, self.top - 1))
 
     def footer(self, c, text):
+        if not self.handheld and isinstance(self.screen, screens.Home) and not self.mode and current_language() != "en":
+            self.home_controls(c)
+            return
         c.rect((0, self.bottom, self.size - 1, self.size - 1), fill=SURFACE)
         c.line((0, self.bottom, self.size - 1, self.bottom))
         if not self.handheld and isinstance(self.screen, screens.Home) and not self.mode:
-            labels = ("Open", "Quit", "Actions") if self.large else ("Go", "Quit", "")
+            labels = (ui_message("Open"), ui_message("Quit"), ui_message("Actions")) if self.large else (ui_message("Go"), ui_message("Quit"), "")
             x = 5 if self.large else 2
             center = (self.bottom + self.size) // 2
-            for key, action in zip(("OK", "K2", "Hold K3"), labels):
+            for key, action in zip(("OK", "K2", ui_message("Hold %s") % "K3"), labels):
                 width = int(c.text_width(key, self.small)) + (7 if self.large else 3)
                 half = self.small.size // 2 + 1
                 c.rect((x, center - half, x + width, center + half), fill=LINE, radius=2)
@@ -89,12 +96,28 @@ class SquareUI:
                     c.put((x, center), action, self.small, MUTED, "lm")
                 x += int(c.text_width(action, self.small)) + (6 if self.large else 5)
             return
-        c.text((3, self.bottom + 1), self.control_words(text), self.small, MUTED, width=self.size - 6)
+        c.text((3, self.bottom + 1), footer_words(text, handheld=self.handheld), self.small, MUTED,
+               width=self.size - 6)
+
+    def home_controls(self, c):
+        """Keep all three physical controls visible with longer translated words."""
+        top = self.bottom - (2 if self.large else 10)
+        c.rect((0, top, self.size - 1, self.size - 1), fill=SURFACE)
+        c.line((0, top, self.size - 1, top))
+        key_face = font("ui", 9)
+        action_face = font("ui", 10 if self.large else 9)
+        controls = (("OK", ui_message("Open") if self.large else ui_message("Go")),
+                    ("K2", ui_message("Quit") if self.large else ui_message("Exit")),
+                    (ui_message("Hold %s") % "K3", ui_message("Actions")) if self.large else
+                    ("K3", ui_message("Hold %s") % ""))
+        for index, (key, action) in enumerate(controls):
+            left, right = index * self.size // 3, (index + 1) * self.size // 3
+            center = (left + right) // 2
+            c.put((center, top + 1), c.fit(key, right - left - 4, key_face), key_face, TEXT, "mt")
+            c.put((center, top + 12), c.fit(action, right - left - 4, action_face), action_face, MUTED, "mt")
 
     def control_words(self, text):
-        if self.handheld:
-            return text.replace("OK ", "A ").replace("K1", "A").replace("K2", "B").replace("K3", "X")
-        return text.replace("K3 actions", "Hold K3")
+        return control_words(text, handheld=self.handheld)
 
     def rows(self, c, entries, selected, start=None, bottom=None):
         y = self.top + 2 if start is None else start
@@ -160,23 +183,26 @@ class SquareUI:
                 continue
             name = {"Space": "SPACE", "Tab": "TAB", "Del": "BACKSPACE"}.get(key, key.upper())
             if isinstance(screen, screens.Wardrive) and name == "TAB":
-                label = "Filter: " + label
+                label = ui_message("Filter: %s") % label
             if self.handheld and isinstance(screen, recon_screens.Recon) and app.recon_running:
                 order = screen.SORTS[(screen.sort + 1) % len(screen.SORTS)]
-                label = {"SPACE": "Stop Recon", "A": "Show flagged only" if screen.show_all else "Show all devices",
-                         "S": "Sort by " + order}.get(name, label)
+                order = {"threat": ui_message("Threat"), "signal": ui_message("Signal"),
+                         "recent": ui_message("Recent")}[order]
+                label = {"SPACE": ui_message("Stop Recon"),
+                         "A": ui_message("Show flagged only") if screen.show_all else ui_message("Show all devices"),
+                         "S": ui_message("Sort by %s") % order.lower()}.get(name, label)
             actions.append((label, name))
         if not self.handheld and isinstance(screen, screens.Home):
-            actions.append(("Check controls", "controls"))
+            actions.append((ui_message("Check controls"), "controls"))
         if app.banners():
-            actions.append(("Dismiss alert", "dismiss"))
+            actions.append((ui_message("Dismiss alert"), "dismiss"))
             if "drive" in app.banners() and not any(key == "Q" for _, key in actions):
-                actions.append(("Quiet 10 min", "quiet"))
+                actions.append((ui_message("Quiet 10 min"), "quiet"))
         if isinstance(screen, screens.PhoneSetup):
-            actions.append(("Address and PIN", "address"))
+            actions.append((ui_message("Address and PIN"), "address"))
         if not isinstance(screen, (screens.Home, screens.Splash, screens.TextInput)) and not (
                 self.handheld and isinstance(screen, HANDHELD_RECON)):
-            actions.append(("Pan details", "pan"))
+            actions.append((ui_message("Pan details"), "pan"))
         return actions
 
     def handle(self, key, app):
@@ -186,7 +212,7 @@ class SquareUI:
         if not self.handheld and name == "HAT_HOME":
             if not key.repeat and not isinstance(screen, screens.Splash):
                 if app.flashing():
-                    app.toast("Wait until the board is flashed", AMBER)
+                    app.toast(ui_message("Wait until the board is flashed"), AMBER)
                 else:
                     self.mode = ""
                     app.home()
@@ -308,7 +334,7 @@ class SquareUI:
 
     def controls(self, c):
         """A local input check. Each logical direction stays marked once received."""
-        self.heading(c, "Check controls")
+        self.heading(c, ui_message("Check controls"))
         cx, cy = self.size // 2, (self.top + self.bottom) // 2
         step = self.size // 3
         height = (self.bottom - self.top) // 3
@@ -330,9 +356,9 @@ class SquareUI:
         c.text((7, y + 1), field + "|", self.body, TEXT)
         y += self.row + 4
         if self.mode != "type":
-            hint = "Use X to enter text." if self.handheld else "Hold K3 to enter text."
+            hint = ui_message("Use X to enter text.") if self.handheld else ui_message("Hold K3 to enter text.")
             self.paragraph(c, screen.hint or hint, y, MUTED, face=self.small)
-            return ("OK %s · K3 keyboard" if self.handheld else "OK %s · Hold K3") % screen.ok.lower()
+            return join_messages(" · ", ("OK " + screen.ok.lower(), "K3 keyboard" if self.handheld else "Hold K3"))
         chars = self.characters()
         first = self.cell // 32 * 32
         step = max(12, (self.bottom - y) // 4)
@@ -355,6 +381,7 @@ class SquareUI:
         band = self.row + 2
         self.rows(c, labels, screen.index, bottom=self.bottom - band)
         if detail:
+            detail = str(detail)
             c.text((5, self.bottom - band + 3), detail[:1].upper() + detail[1:], self.small, MUTED,
                    width=self.size - 10)
 
@@ -375,17 +402,18 @@ class SquareUI:
         gap, edge, icon = (4, 5, 20) if self.large else (2, 2, 11)
         rows = (len(screen.TILES) + 1) // 2
         top = self.top
-        status = self.bottom - (30 if self.large else 16)
+        bottom = self.bottom - ((2 if self.large else 10) if current_language() != "en" else 0)
+        status = bottom - (30 if self.large else 16)
         message, color, at_top = self.notice_text(app, banners)
         if message:
             lines = c.wrap(message, self.size - 10, self.small)[:3]
             height = len(lines) * (self.small.size + 3) + 4
             if at_top:
                 top = max(top, height)
-                status = self.bottom
+                status = bottom
                 self.notice_box(c, lines, color, 0)
             else:
-                status = self.bottom - height
+                status = bottom - height
                 self.notice_box(c, lines, color, status)
             if not self.large and len(lines) == 3:
                 gap = 1
@@ -414,7 +442,7 @@ class SquareUI:
             return
         detail, color = screen.subtitle(screen.TILES[screen.index][1], app)
         c.line((edge, status, self.size - edge - 1, status))
-        c.put((self.size // 2, (status + self.bottom) // 2), c.fit(detail, self.size - 8, self.small),
+        c.put((self.size // 2, (status + bottom) // 2), c.fit(detail, self.size - 8, self.small),
               self.small, color, "mm")
 
     def wardrive(self, c, app, screen, banners=()):
@@ -438,12 +466,12 @@ class SquareUI:
                     bottom -= height + 1
                     self.notice_box(c, lines, color, bottom + 1)
         if s["waiting_for_fix"]:
-            y = self.paragraph(c, "Waiting for GPS fix", y, AMBER, end=bottom)
-            self.paragraph(c, " ".join(screens.gps_wait(app, s)), y + 2, MUTED, end=bottom, face=self.small)
+            y = self.paragraph(c, ui_message("Waiting for GPS fix"), y, AMBER, end=bottom)
+            self.paragraph(c, join_messages(" ", screens.gps_wait(app, s)), y + 2, MUTED, end=bottom, face=self.small)
             return
         extras = []
         if s.get("aircraft") is not None:
-            extras.append("Aircraft %d" % s["aircraft"])
+            extras.append(ui_message("Aircraft %d") % s["aircraft"])
         nodes = sum(1 for adapter in s["adapters"] if adapter.get("method") == "node")
         if nodes:
             extras.append(screens.plural(nodes, "node"))
@@ -453,9 +481,9 @@ class SquareUI:
         face = self.small if row < 16 else self.body
         c.text((5, y), clock(s["elapsed"]), face, GOLD)
         fix = s["gps"].get("valid")
-        c.text_right(self.size - 5, y, "GPS fix" if fix else "No fix", self.small, GREEN if fix else AMBER)
+        c.text_right(self.size - 5, y, ui_message("GPS fix") if fix else ui_message("No fix"), self.small, GREEN if fix else AMBER)
         y += row
-        counts = [("Wi-Fi", s["wifi"], GOLD), ("Bluetooth", s["ble"], CYAN), ("Rows", s["rows"], GREEN)]
+        counts = [("Wi-Fi", s["wifi"], GOLD), (ui_message("Bluetooth"), s["ble"], CYAN), (ui_message("Rows"), s["rows"], GREEN)]
         for label, value, color in counts:
             if self.handheld:
                 c.text((5, y), label, self.body, MUTED)
@@ -478,7 +506,7 @@ class SquareUI:
             self.paragraph(c, warning[0], y, warning[1], end=bottom, face=self.small)
             return
         if extras:
-            y = self.paragraph(c, " · ".join(extras), y, GOLD, end=bottom, face=self.small)
+            y = self.paragraph(c, join_messages(" · ", extras), y, GOLD, end=bottom, face=self.small)
         limit = (bottom - y) // (self.small.size + 3)
         if limit > 0:
             for device in app.drive.tracker.recent(limit, screen.KINDS[screen.filter]):
@@ -498,7 +526,7 @@ class SquareUI:
             c.rect((2, y1, self.size - 3, self.bottom - 3), fill=fill, radius=3)
             c.text((5, y1 + 1), "‹ " + action + " ›", self.body, GOLD_INK, width=self.size - 10)
             return
-        for i, label in enumerate(("Cancel", screen.action)):
+        for i, label in enumerate((ui_message("Cancel"), screen.action)):
             x = i * self.size // 2 + 2
             selected = i == screen.choice
             fill = RED if selected and i and screen.danger else GOLD if selected else SURFACE_2
@@ -536,8 +564,8 @@ class SquareUI:
         if time.monotonic() - screen.checked > 3:
             screen.check(app)
         if screen.error or not screen.server or not screen.addresses:
-            instruction = ("Connect the R36MAX and phone to the same network." if self.handheld else
-                           "Connect the Pi and phone to the same network.")
+            instruction = (ui_message("Connect the R36MAX and phone to the same network.") if self.handheld else
+                           ui_message("Connect the Pi and phone to the same network."))
             self.paragraph(c, screen.error or instruction, self.top + 6)
             return
         url = "http://%s:%d" % (screen.addresses[0], screen.server.port)
@@ -551,11 +579,11 @@ class SquareUI:
                 tile = None
             self.phone_qr = link, tile
         tile = self.phone_qr[1]
-        status = "PIN " + screen.server.pin
+        status = ui_message("PIN %s") % screen.server.pin
         if screen.server.locked:
-            status = "Locked. Reopen setup."
+            status = ui_message("Locked. Reopen setup.")
         elif screen.server.saves:
-            status = "Keys saved"
+            status = ui_message("Keys saved")
         if tile and self.mode != "address":
             c.paste(tile, ((self.size - tile.width) // 2, self.top + 1))
             c.text_center(self.size // 2, self.top + tile.height + 2, status, self.small, GOLD)
@@ -569,12 +597,12 @@ class SquareUI:
         list: up and down move through them, so nothing takes the whole screen."""
         screen.skip_headers(1)
         key, _, _, detail = screen.items[screen.index]
-        self.heading(c, "Settings", app.hw.battery)
+        self.heading(c, ui_message("Settings"), app.hw.battery)
         color = MUTED
         if locked := screen.locked(app, key):
-            detail, color = "Stop %s to change this." % locked, AMBER
+            detail, color = ui_message("Stop %s to change this.") % locked, AMBER
         elif helper := screen.helper_words(app, key):
-            detail, color = "Helper: " + helper, AMBER
+            detail, color = ui_message("Helper: ") + helper, AMBER
         if self.handheld and key == "auto_upload":
             detail = detail.replace("the Pi", "the R36MAX")
         detail = self.control_words(detail)
@@ -610,7 +638,7 @@ class SquareUI:
                              GOLD if selected else MUTED)
                 room -= int(c.text_width(value, self.small)) + 5
             tint = FAINT if screen.locked(app, item_key) else TEXT if selected else MUTED
-            c.text((6, y + (row - face.size) // 2 - 1), item_label, face, tint, width=room)
+            c.ui_text((6, y + (row - face.size) // 2 - 1), item_label, face, tint, width=room)
             y += row
         top = self.bottom - band
         c.line((0, top, self.size - 1, top), fill=LINE)
@@ -632,24 +660,24 @@ class SquareUI:
         if not active["active"]:
             marks = app.uploader.marks(active["name"], app.accounts()).values()
             if "rejected" in marks:
-                c.text((x, y), "refused", self.small, RED)
+                c.text((x, y), ui_message("refused"), self.small, RED)
             elif "waiting" in marks:
-                c.text((x, y), "waiting", self.small, AMBER)
+                c.text((x, y), ui_message("waiting"), self.small, AMBER)
 
     def keys(self, c, app, screen):
         """The keys, and under them whether the chosen one is saved and what its last test said."""
         line = self.small.size + 3
         y = self.bottom - 3 * line
-        self.rows(c, ["Phone / PC setup"] + [label for _, label, _ in accounts.FIELDS], screen.index, bottom=y)
+        self.rows(c, [ui_message("Phone / PC setup")] + [label for _, label, _ in accounts.FIELDS], screen.index, bottom=y)
         c.line((0, y - 2, self.size - 1, y - 2))
         if screen.index == 0:
-            self.paragraph(c, "Scan a QR code, then paste all your keys in a web page.", y, MUTED, face=self.small)
+            self.paragraph(c, ui_message("Scan a QR code, then paste all your keys in a web page."), y, MUTED, face=self.small)
             return
         field = accounts.FIELDS[screen.index - 1][0]
         value = app.accounts().get(field, "")
-        c.text((5, y), accounts.masked(value) if value else "Not set", self.small, GREEN if value else MUTED)
+        c.text((5, y), accounts.masked(value) if value else ui_message("Not set"), self.small, GREEN if value else MUTED)
         test = screens.test_line(app, screens.FIELD_SERVICE[field])
-        text, color = test or (self.control_words("Hold K3 and choose Test to check it."), MUTED)
+        text, color = test or (self.control_words(ui_message("Hold K3 and choose Test to check it.")), MUTED)
         self.paragraph(c, text, y + line, color, face=self.small)
 
     def hardware(self, c, app, screen):
@@ -698,7 +726,7 @@ class SquareUI:
         """Labelled values as wide as the screen, each row in its own color."""
         wrapped = []
         for label, value, *rest in screen.rows(app):
-            line = "%s: %s" % (label, value) if label else str(value)
+            line = ui_message("%s: %s") % (label, value) if label else value
             wrapped += [(part, rest[0] if rest else TEXT) for part in c.wrap(line, self.size - 10, self.small)]
         height = self.small.size + 3
         visible = max(1, (self.bottom - self.top - 4) // height)
@@ -736,22 +764,22 @@ class SquareUI:
                                        stale)
         if points:
             sky_screens.route_legend(c, 4, self.bottom - line * 2, self.small)
-            receiver = "no GPS" if here is None else "+ You" if layout["receiver"] is not None else "You off map"
-            words = "%s ago · %s" % (gfx_ago(age), receiver)
+            receiver = ui_message("no GPS") if here is None else ui_message("+ You") if layout["receiver"] is not None else ui_message("You off map")
+            words = ui_message("%s ago · %s") % (gfx_ago(age), receiver)
         else:
-            words = "No position heard yet"
+            words = ui_message("No position heard yet")
         c.text((4, self.bottom - line - 1), words, self.small, AMBER if stale else MUTED, width=self.size - 8)
-        return "↓ positions · K2 back" if points else "K2 back"
+        return "↓ positions · K2 back" if points else ui_message("K2 back")
 
     def captures(self, c, app, screen):
         entries = screen.entries()
         if not entries:
-            y = self.paragraph(c, "No captures saved yet", self.top + 4, face=self.small)
-            self.paragraph(c, "Local track/frame files.\nWardrive uploads:\nHold K3 > Upload logs.", y + 4,
+            y = self.paragraph(c, ui_message("No captures saved yet"), self.top + 4, face=self.small)
+            self.paragraph(c, ui_message("Local track/frame files.\nWardrive uploads:\nHold K3 > Upload logs."), y + 4,
                            MUTED, face=self.small)
             return
         screen.clamp(len(entries), screen.VISIBLE)
-        c.text((5, self.top + 2), "Hold K3: Upload logs", self.small, MUTED, width=self.size - 10)
+        c.text((5, self.top + 2), ui_message("Hold K3: Upload logs"), self.small, MUTED, width=self.size - 10)
         self.rows(c, [screens.when(entry["epoch"]) for entry in entries], screen.index,
                   start=self.top + self.small.size + 6, bottom=self.bottom - self.row)
         entry = entries[screen.index]
@@ -763,11 +791,11 @@ class SquareUI:
         then a bar and the last 30 s when there is room."""
         device = app.recon.device(*screen.key)
         if device is None:
-            self.empty_state(c, "Device lost", "It has not been heard for a while.")
+            self.empty_state(c, ui_message("Device lost"), ui_message("It has not been heard for a while."))
             return
         now, rssi, history, (trend, tint), estimate = screen.reading(app, device)
         if self.handheld and rssi is None:
-            trend, tint = "Signal stale" if device.get("rssi") is not None else "Waiting for signal", MUTED
+            trend, tint = ui_message("Signal stale") if device.get("rssi") is not None else ui_message("Waiting for signal"), MUTED
         y = self.top + 2
         c.text((5, y), recon_screens.device_title(device), self.bold, TEXT, width=self.size - 10)
         y += self.bold.size + 4
@@ -780,8 +808,8 @@ class SquareUI:
         y = baseline + 4
         c.text((5, y), trend, self.bold, tint)
         y += self.bold.size + 4
-        for text, shade in (("peak %s dBm" % screens.fmt_rssi(screen.peak), MUTED),
-                            ("≈ %s (rough)" % human_distance(estimate) if estimate is not None else "", FAINT)):
+        for text, shade in ((ui_message("peak %s dBm") % screens.fmt_rssi(screen.peak), MUTED),
+                            (ui_message("≈ %s (rough)") % human_distance(estimate) if estimate is not None else "", FAINT)):
             if text:
                 c.text((5, y), text, self.small, shade, width=self.size - 10)
                 y += self.small.size + 3
@@ -793,7 +821,7 @@ class SquareUI:
             box = (5, y, self.size - 5, self.bottom - 3)
             c.rect(box, fill=SURFACE, radius=3)
             if self.handheld:
-                c.text((9, y + 1), "Last 30 s", self.small, MUTED)
+                c.text((9, y + 1), ui_message("Last 30 s"), self.small, MUTED)
                 box = (box[0], y + self.small.size + 4, box[2], box[3])
             screen.trace(c, box, history, now)
 
@@ -846,7 +874,7 @@ class SquareUI:
             self.controls(c)
             foot = "K2 back · K3 home"
         elif self.mode == "actions":
-            self.heading(c, "Actions", app.hw.battery)
+            self.heading(c, ui_message("Actions"), app.hw.battery)
             self.rows(c, [label for label, _ in self.actions], self.index)
             foot = "OK select · K2 back" if self.handheld else "K2 back · K3 home"
         elif self.mode == "pan":
@@ -860,11 +888,11 @@ class SquareUI:
             self.wardrive(c, app, screen, banners)
             foot = "OK stop · K3 actions"
             if not self.handheld and not screen.lora_only and screen.filter != "all":
-                foot = "↔ %s · OK stop" % screen.LABEL[screen.filter]
+                foot = "↔ " + screen.LABEL[screen.filter] + " · OK " + ui_message("Stop").lower()
         elif isinstance(screen, screens.Confirm):
             c.rect((0, 0, self.size, self.bottom), fill=BG)
             self.confirm(c, screen)
-            foot = "↔ choose · OK confirm"
+            foot = "↔ " + ui_message("Choose").lower() + " · OK " + ui_message("Confirm").lower()
         elif isinstance(screen, screens.Picker):
             self.picker(c, screen)
         elif isinstance(screen, screens.TextInput):
@@ -874,18 +902,20 @@ class SquareUI:
             foot = "K2 back · K3 actions"
         elif isinstance(screen, screens.Settings):
             self.settings(c, app, screen)
-            foot = "↕ setting · OK %s" % ("open" if screen.items[screen.index][2] is None else "change")
+            action = ui_message("Open") if screen.items[screen.index][2] is None else ui_message("Change")
+            foot = "↕ " + ui_message("Move").lower() + " · OK " + action.lower()
         elif isinstance(screen, screens.Hardware):
             self.hardware(c, app, screen)
-            foot = "↕ device · OK choose" if self.handheld else "↔ device · OK choose"
+            foot = "↕ device" if self.handheld else "↔ device"
+            foot += " · OK choose" if screen.selectable_radio(app) is not None else " · K2 back"
         elif isinstance(screen, screens.Keys):
             self.keys(c, app, screen)
         elif isinstance(screen, screens.Logs):
             self.logs(c, app, screen)
         elif isinstance(screen, screens.Updates):
             state, text = app.update_state()
-            y = self.paragraph(c, "Version " + __version__, self.top + 3, GOLD)
-            self.paragraph(c, "Checking…" if state in ("busy", "") else text, y + 3, face=self.small)
+            y = self.paragraph(c, ui_message("Version %s") % __version__, self.top + 3, GOLD)
+            self.paragraph(c, ui_message("Checking…") if state in ("busy", "") else text, y + 3, face=self.small)
             foot = "OK check · K2 back"
         elif isinstance(screen, sky_screens.AircraftList):
             self.aircraft(c, app, screen)
@@ -909,7 +939,7 @@ class SquareUI:
         elif isinstance(screen, screens.Details):
             self.details(c, app, screen)
             ok = next((label for key, label in screen.hints(app) if key == "OK"), "")
-            foot = "↕ scroll · OK " + ok.lower() if ok else "↕ scroll · K3 actions" if any(
+            foot = "↕ " + ui_message("Scroll").lower() + " · OK " + ok.lower() if ok else "↕ scroll · K3 actions" if any(
                 name != "pan" for _, name in self.options(app)) else "↕ scroll · K2 back"
         elif isinstance(screen, sky_screens.Captures):
             self.captures(c, app, screen)
@@ -924,7 +954,7 @@ class SquareUI:
             y = self.paragraph(c, "Quartermaster " + __version__, self.top + 3, GOLD)
             y = self.paragraph(c, "R36MAX" if self.handheld else "Raspberry Pi DIY", y + 2)
             if "~" in __version__:
-                y = self.paragraph(c, "Local test preview", y + 2, MUTED, face=self.small)
+                y = self.paragraph(c, ui_message("Local test preview"), y + 2, MUTED, face=self.small)
             if self.handheld:
                 y = self.paragraph(c, "dag nazty", y + 2, MUTED, face=self.small)
             y = self.paragraph(c, "Valleytech Solutions", y + 2, MUTED, face=self.small)
@@ -957,11 +987,12 @@ class SquareUI:
         if "drive" in banners:
             view = recon_screens.drive_alert(app)
             if view:
-                message = view["alert"].get("label") or "Drive alert"
+                alert = view["alert"]
+                message = category_label(alert.get("category"), alert.get("label") or ui_message("Drive alert"))
         elif "recon" in banners:
             alert = recon_screens.fresh_alert(app)
             if alert:
-                message = alert["label"]
+                message = category_label(alert.get("category"), alert["label"])
                 if self.handheld:
                     device = alert.get("name") or alert["address"]
                     message += "\n" + device

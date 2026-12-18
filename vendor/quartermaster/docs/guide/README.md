@@ -1,6 +1,6 @@
 # Quartermaster user guide
 
-This guide covers Quartermaster 1.5.8 on the M5Stack CardputerZero and the shared application features.
+This guide covers Quartermaster 1.5.9 on the M5Stack CardputerZero and the shared application features. Interface translations and the native HackRF receiver are optional previews with their own acceptance limits.
 It includes upload recovery, Scout recovery and optional radio-assignment fixes. Saved settings are retained, and USB monitor mode remains Off by default.
 Its screenshots use rendered sample data. The installation pages link to the platform-specific downloads.
 CardputerZero and Waveshare DIY have separate packages and downloads. The DIY images remain marked
@@ -26,6 +26,7 @@ A few words used everywhere in this guide:
 ## Everything else
 
 - [Settings](settings.md): every setting, what it does and its default, and the four themes.
+- [Languages](languages.md): separate packs, regional Chinese variants, text rendering, English fallback and translation review.
 - [Wi-Fi adapters](wifi-adapters.md): which ones work, 6 GHz, "driver CD" adapters and firmware.
 - [Power and USB hubs](power.md): how much power radios need, signs of trouble, Power guard.
 - [Valleytech top-port USB board](top-port-usb.md): wiring, the 10 µF capacitor and how Quartermaster enables the extra socket.
@@ -59,8 +60,8 @@ Both versions are Quartermaster, made from the same code. They run on different 
 | Device | The M5Stack CardputerZero, with its 320×170 screen and its keyboard | A Raspberry Pi Zero W or WH, Zero 2 W or WH, 3B, 3B+ or 4B, with a Waveshare 1.44inch LCD HAT (128×128) or a Waveshare 1.3inch LCD HAT (240×240) |
 | Controls | The keys of the Cardputer | The joystick and the buttons **K1**, **K2** and **K3** on the HAT, or a USB keyboard |
 | How to install | From the CardputerZero AppStore (share code **WARD**), or with the one command in [Install and update](install.md) | With a ready SD card image for your HAT, or with the Pi package. See [Install and update](install.md#on-a-diy-raspberry-pi). |
-| Package | `quartermaster`, downloaded as `quartermaster.deb` | `quartermaster-pi`, downloaded as `quartermaster-pi_1.5.8_all.deb` |
-| Releases on GitHub | Stable tags start with `v`. The newest stable build has GitHub's **Latest** badge. Previews are marked **Pre-release**. | Their tags start with `pi-v`, such as [pi-v1.5.8](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.8), and their names end in "for Raspberry Pi". They never have the **Latest** badge. |
+| Package | `quartermaster`, downloaded as `quartermaster.deb` | `quartermaster-pi`, downloaded as `quartermaster-pi_1.5.9_all.deb` |
+| Releases on GitHub | Stable tags start with `v`. The newest stable build has GitHub's **Latest** badge. Previews are marked **Pre-release**. | Their tags start with `pi-v`, such as [pi-v1.5.9](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.9), and their names end in "for Raspberry Pi". They never have the **Latest** badge. |
 | Cap LoRa-1262 (Meshtastic, MeshCore and LoRaWAN) and a Grove GPS | Yes | No |
 | The **About** screen says | "for the CardputerZero" | "Raspberry Pi DIY" |
 

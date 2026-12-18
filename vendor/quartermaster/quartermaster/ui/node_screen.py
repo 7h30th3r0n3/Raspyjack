@@ -1,6 +1,8 @@
 """Node, in the menu: Quartermaster's own ESP32 nodes and their flasher, and the two modes in which Quartermaster is
 itself a 6 GHz node, for a Biscuit or for justcallmekoko's Dual Band Wardriver."""
 
+
+from quartermaster.system.language import message as ui_message
 from quartermaster.nodes import biscuit
 from quartermaster.ui import icons
 from quartermaster.ui.biscuit_screen import BiscuitNode, summary
@@ -9,16 +11,16 @@ from quartermaster.ui.jcmk_screen import JcmkNode, mode_summary
 from quartermaster.ui.screens import TOP, FlashTargets, ListMixin, Screen, plural
 
 ENTRIES = (
-    ("nodes", "My nodes", "chip", "ESP32 boards that scan for Quartermaster"),
-    ("flash", "Flash a node", "bolt", "Node firmware for an ESP32-C5, C3, C6 or S3"),
-    ("biscuit", "Biscuit node", "biscuit", "A 6 GHz node for a Biscuit"),
-    ("jcmk", "JCMK node", "jcmk", "A 6 GHz node for a Dual Band Wardriver"),
+    ("nodes", ui_message("My nodes"), "chip", ui_message("ESP32 boards that scan for Quartermaster")),
+    ("flash", ui_message("Flash a node"), "bolt", ui_message("Node firmware for an ESP32-C5, C3, C6 or S3")),
+    ("biscuit", ui_message("Biscuit node"), "biscuit", ui_message("A 6 GHz node for a Biscuit")),
+    ("jcmk", ui_message("JCMK node"), "jcmk", ui_message("A 6 GHz node for a Dual Band Wardriver")),
 )
 HELP = {
-    "nodes": "Add, name, update or remove nodes, on USB or wireless.",
-    "flash": "Put the node firmware on a board, then add it under My nodes.",
-    "biscuit": "Quartermaster joins a Biscuit as a Pager and scans 6 GHz for it.",
-    "jcmk": "Quartermaster joins a Dual Band Wardriver and scans 6 GHz for it.",
+    "nodes": ui_message("Add, name, update or remove nodes, on USB or wireless."),
+    "flash": ui_message("Put the node firmware on a board, then add it under My nodes."),
+    "biscuit": ui_message("Quartermaster joins a Biscuit as a Pager and scans 6 GHz for it."),
+    "jcmk": ui_message("Quartermaster joins a Dual Band Wardriver and scans 6 GHz for it."),
 }
 ROW = 27
 IDLE = "ESP32 · 6 GHz"
@@ -41,10 +43,10 @@ def value(app, key):
         if devices:
             return plural(devices, "device"), MUTED
         found = len(app.nodes.found())
-        text = plural(len(app.cfg.get("nodes", ())), "node") + (", %d new" % found if found else "")
+        text = plural(len(app.cfg.get("nodes", ())), "node") + (ui_message(", %d new") % found if found else "")
         return text, GOLD if found else MUTED
     if key == "flash":
-        return ("Flashing", GOLD) if app.flashing() else ("", MUTED)
+        return (ui_message("Flashing"), GOLD) if app.flashing() else ("", MUTED)
     if key == "biscuit":
         return summary(app)
     return mode_summary(app)
@@ -64,7 +66,7 @@ def tile(app):
         return ("Scout Cap" if devices == 1 else plural(devices, "device")), MUTED
     found = len(app.nodes.found())
     if found:
-        return "%d new" % found, GOLD
+        return ui_message("%d new") % found, GOLD
     count = len(app.cfg.get("nodes", ()))
     return (plural(count, "node") if count else IDLE), MUTED
 
@@ -81,7 +83,7 @@ def open_entry(app, key):
 
 
 class NodeMenu(Screen, ListMixin):
-    title = "NODE"
+    title = ui_message("NODE")
     refresh = 0.5
 
     def __init__(self):
@@ -89,7 +91,7 @@ class NodeMenu(Screen, ListMixin):
 
     def hints(self, app):
         scout = [("S", "Scout Cap")] if getattr(app, "cardputer", False) is True else []
-        return [("OK", "Open"), ("F/X", "Move"), *scout, ("Esc", "Back")]
+        return [("OK", ui_message("Open")), ("F/X", ui_message("Move")), *scout, ("Esc", ui_message("Back"))]
 
     def handle(self, key, app):
         if key == "S" and not key.repeat and getattr(app, "cardputer", False) is True:
@@ -112,7 +114,7 @@ class NodeMenu(Screen, ListMixin):
                 c.select(y, ROW - 2)
             icons.draw(c, icon, 12, y + (ROW - 2 - size) // 2, size, GOLD if selected else TEXT)
             if key == "nodes" and scout_devices(app):
-                line = "Scout Cap connection and ESP32 nodes"
+                line = ui_message("Scout Cap connection and ESP32 nodes")
             text, color = value(app, key)
             face = font("mono", 9)
             right = W - 22 - (c.text_width(text, face) + 8 if text else 0)
@@ -124,7 +126,7 @@ class NodeMenu(Screen, ListMixin):
         y = TOP + 1 + len(ENTRIES) * ROW + 2
         c.line((8, y, W - 8, y))
         key = ENTRIES[self.index][0]
-        help_line = "Check Scout Cap status or manage ESP32 nodes." if key == "nodes" and scout_devices(app) else HELP[key]
+        help_line = ui_message("Check Scout Cap status or manage ESP32 nodes.") if key == "nodes" and scout_devices(app) else HELP[key]
         c.text((10, y + 5), help_line, font("ui", 9), MUTED, width=W - 20)
 
     def square(self, ui, c, app):
@@ -136,4 +138,4 @@ class NodeMenu(Screen, ListMixin):
         y = ui.bottom - band
         icons.draw(c, icon, 5, y + 1, ui.row - 4, color if text else MUTED)
         c.text((ui.row + 5, y + 1), text or line, ui.small, color if text else MUTED, width=ui.size - ui.row - 10)
-        return "OK open · K2 back"
+        return ui_message("OK open · K2 back")

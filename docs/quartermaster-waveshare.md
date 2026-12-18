@@ -20,6 +20,10 @@ Press the joystick or K1 to select, K2 to go back, tap K3 for Home, and hold K3 
 
 The account is the sudo caller, the sole regular login on a service installation, or the user explicitly selected by `RJ_QUARTERMASTER_USER`. Quartermaster records under `~/quartermaster/logs/` in that account. Do not run a second Quartermaster process alongside the payload.
 
+## Language previews
+
+Quartermaster 1.5.9 starts in English and offers twelve separate non-English previews under **Settings > Screen > Language**. The selected language is saved under the same login account and applies to the applicable core, node, Recon and radio screens. It does not change RaspyJack menus, input mapping, recordings, radio settings or platform availability. The translations remain drafts; both native HAT displays still need reading checks, including stop/save/discard and power instructions. [Language coverage and review](../vendor/quartermaster/docs/guide/languages.md).
+
 ## Repair an incomplete Pi installation
 
 The Waveshare menu no longer silently falls back to opening GPIO and SPI from a second application. An old or incomplete Pi package must be updated or repaired before launch.

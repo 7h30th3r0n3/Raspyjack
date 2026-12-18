@@ -6,6 +6,7 @@ import re
 import threading
 import time
 
+from quartermaster.system.language import message as ui_message
 from quartermaster.aircraft import adsb
 from quartermaster.logbook import wigle
 from quartermaster.lora import mesh
@@ -21,9 +22,9 @@ from quartermaster.ui.screens.uploads import Uploads, open_clock, upload_line
 STAMP = re.compile(r"quartermaster_(\d{8})-(\d{6})")
 
 
-SITE_SHORT = {"wigle": "WiGLE", "wdgwars": "WDG", "wardrift": "DRIFT"}
+SITE_SHORT = {"wigle": "WiGLE", "wdgwars": "WDG", "wardrift": ui_message("DRIFT")}
 LOG_TYPES = ("all", "wifi", "aircraft", "mesh")
-TYPE_NAMES = {"all": "All", "wifi": "Wi-Fi / BT", "aircraft": "Aircraft", "mesh": "Mesh"}
+TYPE_NAMES = {"all": ui_message("All"), "wifi": ui_message("Wi-Fi / BT"), "aircraft": ui_message("Aircraft"), "mesh": ui_message("Mesh")}
 COUNT_CACHE_SIZE = 32
 _counts = {}
 _counting = threading.Lock()
@@ -33,13 +34,13 @@ def upload_entry(app, entry):
     """Upload a saved file only when it has a configured destination and still needs sending."""
     ready = accounts.ready(app.accounts())
     if ready and entry["path"] == app.active_log():
-        return app.toast("Still recording. It is sent after the wardrive stops.", AMBER)
+        return app.toast(ui_message("Still recording. It is sent after the wardrive stops."), AMBER)
     relevant = set(ready).intersection(uploads.sites(entry["name"]))
     if not relevant and (entry.get("aircraft") or entry.get("mesh")):
-        return app.toast("Add a WDGWars or Wardrift key under Settings > Keys", AMBER, 5)
+        return app.toast(ui_message("Add a WDGWars or Wardrift key under Settings > Keys"), AMBER, 5)
     marks = app.uploader.marks(entry["name"], app.accounts())
     if relevant and not any(marks[site] in ("waiting", "rejected") for site in relevant):
-        return app.toast("Nothing to send for this log", AMBER)
+        return app.toast(ui_message("Nothing to send for this log"), AMBER)
     app.upload_now(entry["name"])
 
 
@@ -83,7 +84,7 @@ def upload_mark(c, x, y, mark):
 class Logs(Screen, ListMixin):
     """Every log with where it went, under one line on how the uploads stand. S opens the upload sites."""
 
-    title = "LOGS"
+    title = ui_message("Logs").upper()
     VISIBLE = 6
     refresh = 2.0
     COLUMNS = (222, 256, 290)
@@ -92,7 +93,7 @@ class Logs(Screen, ListMixin):
     def __init__(self, kind="all"):
         self.index = self.top = 0
         self.kind = kind if kind in LOG_TYPES else "all"
-        self.title = "LOGS" if self.kind == "all" else TYPE_NAMES[self.kind].upper() + " LOGS"
+        self.title = ui_message("Logs").upper() if self.kind == "all" else TYPE_NAMES[self.kind].upper() + ui_message(" LOGS")
 
     def files(self, app):
         files = app.log_files()
@@ -104,20 +105,20 @@ class Logs(Screen, ListMixin):
 
     def empty_words(self):
         if self.kind == "aircraft":
-            return ("No aircraft wardrive logs", "Record a wardrive with GPS and aircraft, then Stop + save. "
-                    "Viewer captures are separate local files.")
+            return (ui_message("No aircraft wardrive logs"), ui_message("Record a wardrive with GPS and aircraft, then Stop + save. "
+                    "Viewer captures are separate local files."))
         if self.kind == "mesh":
-            return ("No mesh wardrive logs", "Record a wardrive or LoRa wardrive with GPS and decoded nodes, "
-                    "then Stop + save. Packet and chat views are not upload logs.")
+            return (ui_message("No mesh wardrive logs"), ui_message("Record a wardrive or LoRa wardrive with GPS and decoded nodes, "
+                    "then Stop + save. Packet and chat views are not upload logs."))
         if self.kind == "wifi":
-            return "No Wi-Fi / BT logs yet", "Record a wardrive with GPS, then Stop + save."
-        return ("No wardrives saved yet",
-                "Start a wardrive from the menu. Each one is saved as a WiGLE file in quartermaster/logs.")
+            return ui_message("No Wi-Fi / BT logs yet"), ui_message("Record a wardrive with GPS, then Stop + save.")
+        return (ui_message("No wardrives saved yet"),
+                ui_message("Start a wardrive from the menu. Each one is saved as a WiGLE file in quartermaster/logs."))
 
     def hints(self, app):
         if not self.files(app):
-            return [("Tab", "Type"), ("S", "Sites"), ("Esc", "Back")]
-        return [("OK", "Details"), ("U", "Upload now"), ("Tab", "Type"), ("S", "Sites"), ("Esc", "Back")]
+            return [("Tab", ui_message("Type")), ("S", ui_message("Sites")), ("Esc", ui_message("Back"))]
+        return [("OK", ui_message("Details")), ("U", ui_message("Upload now")), ("Tab", ui_message("Type")), ("S", ui_message("Sites")), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         files = self.files(app)
@@ -128,11 +129,11 @@ class Logs(Screen, ListMixin):
             empty_state(c, "folder", *self.empty_words())
             return
         if self.kind == "all":
-            upload_line(c, app, status, "" if app.square else "Press U to send")
+            upload_line(c, app, status, "" if app.square else ui_message("Press U to send"))
         else:
-            sites = "WiGLE + WDGWars + Wardrift" if self.kind == "wifi" else "WDGWars + Wardrift"
+            sites = ui_message("WiGLE + WDGWars + Wardrift") if self.kind == "wifi" else ui_message("WDGWars + Wardrift")
             c.text((8, TOP - 2), sites, font("bold", 10), MUTED, width=W - 100)
-            c.text_right(W - 8, TOP - 1, "Automatic" if status["auto"] else "Manual", font("ui", 9), MUTED)
+            c.text_right(W - 8, TOP - 1, ui_message("Automatic") if status["auto"] else ui_message("Manual"), font("ui", 9), MUTED)
         c.line((8, TOP + 11, W - 8, TOP + 11))
         c.text((11, TOP + 14), plural(len(files), "log"), font("bold", 7), FAINT)
         c.text((116, TOP + 14), TYPE_NAMES[self.kind], font("bold", 7), GOLD)
@@ -185,7 +186,7 @@ class Logs(Screen, ListMixin):
 
 class LogDetail(Details):
     def __init__(self, entry):
-        super().__init__("AIRCRAFT LOG" if entry.get("aircraft") else "MESH LOG" if entry.get("mesh") else "LOG")
+        super().__init__(ui_message("AIRCRAFT LOG") if entry.get("aircraft") else ui_message("MESH LOG") if entry.get("mesh") else "LOG")
         self.entry = entry
         self.counts = None
         self.worker = None
@@ -207,12 +208,12 @@ class LogDetail(Details):
             self.counts = _counts[key]
             return
         if app.wardriving or app.recon_running:
-            self.count_note = "Counts are read after the scan stops."
+            self.count_note = ui_message("Counts are read after the scan stops.")
             return
         if not _counting.acquire(blocking=False):
-            self.count_note = "Waiting to count this log…"
+            self.count_note = ui_message("Waiting to count this log…")
             return
-        self.count_note = "Counting saved records…"
+        self.count_note = ui_message("Counting saved records…")
 
         def cancelled():
             return self.gone or app.wardriving or app.recon_running
@@ -241,7 +242,7 @@ class LogDetail(Details):
         except RuntimeError:
             self.worker = None
             _counting.release()
-            self.count_note = "Counts are temporarily unavailable."
+            self.count_note = ui_message("Counts are temporarily unavailable.")
 
     def counted(self, key, found):
         self.worker = None
@@ -261,67 +262,67 @@ class LogDetail(Details):
         return not (self.entry.get("aircraft") or self.entry.get("mesh"))
 
     def hints(self, app):
-        report = [("R", "Report"), ("P", "Performance")] if self.wardrive else []
-        return report + [("U", "Upload again"), ("D", "Delete"), ("Esc", "Back")]
+        report = [("R", ui_message("Report")), ("P", ui_message("Performance"))] if self.wardrive else []
+        return report + [("U", ui_message("Upload again")), ("D", ui_message("Delete")), ("Esc", ui_message("Back"))]
 
     def rows(self, app):
         entry = self.entry
         path, aircraft, heard = entry["path"], entry.get("aircraft"), entry.get("mesh")
         self.load_counts(app)
-        rows = [("Recorded", when(entry["epoch"])), ("File", entry["name"]), ("Size", size_text(entry["size"]))]
+        rows = [(ui_message("Recorded"), when(entry["epoch"])), (ui_message("File"), entry["name"]), (ui_message("Size"), size_text(entry["size"]))]
         if self.counts is None:
             rows.append(("", self.count_note, MUTED))
         elif self.counts[0] is not None:
-            rows.append(("Rows", "{:,}".format(self.counts[0])))
+            rows.append((ui_message("Rows"), "{:,}".format(self.counts[0])))
         if self.counts is not None and self.counts[1] is not None:
-            rows.append(("Aircraft" if aircraft else "Mesh nodes" if heard else "Devices",
+            rows.append((ui_message("Aircraft") if aircraft else ui_message("Mesh nodes") if heard else ui_message("Devices"),
                          "{:,}".format(self.counts[1])))
         if path == app.active_log():
-            rows.append(("", "Still recording. It is sent after the wardrive stops.", AMBER))
+            rows.append(("", ui_message("Still recording. It is sent after the wardrive stops."), AMBER))
             return rows
         marks = app.uploader.marks(entry["name"], app.accounts())
         for service in uploads.SERVICES:
             record = app.uploader.ledger.entry(entry["name"], service)
             name = accounts.SERVICE_NAMES[service]
             if marks[service] == "done":
-                rows.append((name, record.get("detail") or "Sent", GREEN))
+                rows.append((name, record.get("detail") or ui_message("Sent"), GREEN))
             elif marks[service] == "rejected":
-                rows.append((name, record.get("detail") or "Refused", RED))
+                rows.append((name, record.get("detail") or ui_message("Refused"), RED))
             elif marks[service] == "waiting":
-                rows.append((name, record.get("detail") or "Waiting to be sent", AMBER))
+                rows.append((name, record.get("detail") or ui_message("Waiting to be sent"), AMBER))
             elif marks[service] == "none":
-                rows.append((name, record.get("detail") or "Not for %s" % name, FAINT))
+                rows.append((name, record.get("detail") or ui_message("Not for %s") % name, FAINT))
             else:
-                rows.append((name, "No key saved", FAINT))
+                rows.append((name, ui_message("No key saved"), FAINT))
         if aircraft:
-            rows.append(("", "Aircraft go to WDGWars and Wardrift only.", FAINT))
+            rows.append(("", ui_message("Aircraft go to WDGWars and Wardrift only."), FAINT))
         elif heard:
-            rows.append(("", "Mesh nodes go to WDGWars and Wardrift only.", FAINT))
-            rows.append(("", "WDGWars needs each node's own advertised position.", FAINT))
+            rows.append(("", ui_message("Mesh nodes go to WDGWars and Wardrift only."), FAINT))
+            rows.append(("", ui_message("WDGWars needs each node's own advertised position."), FAINT))
         else:
-            rows.append(("", "Download it from Settings > Keys > Phone setup.", FAINT))
+            rows.append(("", ui_message("Download it from Settings > Keys > Phone setup."), FAINT))
         return rows
 
     def handle(self, key, app):
         if key == "P" and self.wardrive:
             if self.entry["path"] == app.active_log():
-                app.toast("Performance is saved when the wardrive stops", AMBER)
+                app.toast(ui_message("Performance is saved when the wardrive stops"), AMBER)
             else:
                 from quartermaster.ui.screens.performance import DrivePerformance
                 app.push(DrivePerformance(self.entry["path"]))
         elif key == "R" and self.wardrive:
             if self.entry["path"] == app.active_log():
-                app.toast("Still recording. The report is ready after the wardrive stops.", AMBER)
+                app.toast(ui_message("Still recording. The report is ready after the wardrive stops."), AMBER)
             else:
                 app.push(LogReport(self.entry))
         elif key == "U":
             upload_entry(app, self.entry)
         elif key == "D":
             if self.entry["path"] == app.active_log():
-                app.toast("Stop the wardrive before deleting its log", AMBER)
+                app.toast(ui_message("Stop the wardrive before deleting its log"), AMBER)
             else:
-                app.confirm("Delete this log?", "The file is removed from this device. Sites that already have "
-                            "it keep their copy.", "Delete", lambda: app.delete_log(self.entry), danger=True)
+                app.confirm(ui_message("Delete this log?"), ui_message("The file is removed from this device. Sites that already have "
+                            "it keep their copy."), ui_message("Delete"), lambda: app.delete_log(self.entry), danger=True)
         else:
             return super().handle(key, app)
         return True

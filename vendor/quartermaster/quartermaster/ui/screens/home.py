@@ -2,6 +2,7 @@
 
 import time
 
+from quartermaster.system.language import message as ui_message
 from quartermaster.system import faults
 from quartermaster.ui import icons, splash
 from quartermaster.ui.gfx import (AMBER, FAINT, GOLD, GREEN, LINE, MUTED, RED, SURFACE, SURFACE_2,
@@ -51,9 +52,9 @@ class Splash(Screen):
 
 class Home(Screen):
     title = "QUARTERMASTER"
-    TILES = [("W", "Wardrive", "wifi"), ("R", "Recon", "eye"), ("L", "Logs", "folder"), ("A", "Radio", "tower"),
-             ("H", "Hardware", "chip"), ("S", "Settings", "sliders"), ("T", "Stats", "podium"),
-             ("N", "Node", "node")]
+    TILES = [("W", ui_message("Wardrive"), "wifi"), ("R", ui_message("Recon"), "eye"), ("L", ui_message("Logs"), "folder"), ("A", ui_message("Radio"), "tower"),
+             ("H", ui_message("Hardware"), "chip"), ("S", ui_message("Settings"), "sliders"), ("T", ui_message("Stats"), "podium"),
+             ("N", ui_message("Node"), "node")]
     COLUMNS = 4
     ICON, LOGO = 18, 26
 
@@ -61,43 +62,43 @@ class Home(Screen):
         self.index = 0
 
     def hints(self, app):
-        return [("OK", "Open"), ("Space", "Stop wardrive" if app.wardriving else "Start wardrive"), ("Letter", "Jump")]
+        return [("OK", ui_message("Open")), ("Space", ui_message("Stop wardrive") if app.wardriving else ui_message("Start wardrive")), (ui_message("Letter"), ui_message("Jump"))]
 
     def subtitle(self, label, app):
         if label == "Wardrive":
             if app.wardriving:
                 if app.drive.waiting:
-                    return "No fix yet", AMBER
-                return "REC " + clock(app.drive.elapsed()), RED
+                    return ui_message("No fix yet"), AMBER
+                return ui_message("REC ") + clock(app.drive.elapsed()), RED
             radios = len(app.hw.adapters) + len(app.nodes.in_use())
-            return (plural(radios, "radio") if radios else "BLE only"), MUTED
+            return (plural(radios, "radio") if radios else ui_message("BLE only")), MUTED
         if label == "Recon":
             if app.recon_running:
                 summary = app.recon.summary()
                 if summary["flagged"]:
-                    return "%d flagged" % summary["flagged"], RED if summary["strong"] else AMBER
-                return "Watching", GREEN
-            return "Surveillance", MUTED
+                    return ui_message("%d flagged") % summary["flagged"], RED if summary["strong"] else AMBER
+                return ui_message("Watching"), GREEN
+            return ui_message("Surveillance"), MUTED
         if label == "Logs":
             # Logs holds the uploads too, so its tile says when one is going out or waiting.
             status, count = app.upload_status(), len(app.log_files())
             if status["uploading"]:
-                return "Sending", GOLD
+                return ui_message("Sending"), GOLD
             if status["keys"] and status["waiting"]:
-                return "%d waiting" % status["waiting"], AMBER
-            return ("%d saved" % count if count else "None yet"), MUTED
+                return ui_message("%d waiting") % status["waiting"], AMBER
+            return (ui_message("%d saved") % count if count else ui_message("None yet")), MUTED
         if label == "Radio":
             from quartermaster.ui.radio_screens import tile
             return tile(app)
         if label == "Hardware":
             if app.hw.stalled:
-                return "Check adapter", AMBER
+                return ui_message("Check adapter"), AMBER
             fix = app.gps.snapshot()
             if fix.get("valid"):
-                return "GPS fix", GREEN
-            return ("No GPS", AMBER) if fix.get("source", "none") == "none" else ("GPS searching", AMBER)
+                return ui_message("GPS fix"), GREEN
+            return (ui_message("No GPS"), AMBER) if fix.get("source", "none") == "none" else (ui_message("GPS searching"), AMBER)
         if label == "Settings":
-            return "Scan and log", MUTED
+            return ui_message("Scan and log"), MUTED
         if label == "Stats":
             from quartermaster.ui.stats_screen import tile
             return tile(app)
@@ -125,8 +126,8 @@ class Home(Screen):
             face = font("bold", 11)
             if c.text_width(label, face) > tw - 10:
                 face = font("bold", 10)
-            c.text((x + 7, y + 32), label, face, TEXT, width=tw - 10)
-            c.text((x + 7, y + 48), text, font("mono", 8), color, width=tw - 10)
+            c.ui_text((x + 7, y + 32), label, face, TEXT, width=tw - 10)
+            c.ui_text((x + 7, y + 48), text, font("mono", 8), color, width=tw - 10)
 
     def handle(self, key, app):
         count = len(self.TILES)

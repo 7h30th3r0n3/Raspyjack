@@ -7,15 +7,16 @@ from quartermaster.alerts import tones
 from quartermaster.logbook import wigle
 from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.system import faults
+from quartermaster.system.language import message as ui_message
 from quartermaster.ui.gfx import ALARM_FILL, AMBER, GREEN, RED, SURFACE, TEXT, font
 
 MIB = 1024 * 1024
 LOW_SPACE, SPACE_CLEAR = 128 * MIB, 160 * MIB
 LOST_SECONDS, RESTORED_SECONDS = 15, 3
 ERRORS = {
-    "readonly": ("READ-ONLY STORAGE", "New records may not be saved."),
-    "full": ("STORAGE FULL", "New records may not be saved."),
-    "failed": ("LOG WRITE FAILED", "The log may be incomplete."),
+    "readonly": (ui_message("READ-ONLY STORAGE"), ui_message("New records may not be saved.")),
+    "full": (ui_message("STORAGE FULL"), ui_message("New records may not be saved.")),
+    "failed": (ui_message("LOG WRITE FAILED"), ui_message("The log may be incomplete.")),
 }
 
 
@@ -82,8 +83,8 @@ class RecordingAlerts:
                 self.low = False
             elif free < LOW_SPACE and not self.low and not readonly and not self.fault:
                 self.low = True
-                detail = "%d MiB free." % (free // MIB) if free >= MIB else "Less than 1 MiB free."
-                self._show(app, "space", "LOW STORAGE", detail, AMBER, 8)
+                detail = ui_message("%d MiB free.") % (free // MIB) if free >= MIB else ui_message("Less than 1 MiB free.")
+                self._show(app, "space", ui_message("LOW STORAGE"), detail, AMBER, 8)
 
         # Initial acquisition is not a loss. Match the writer's age, clock and accuracy requirements.
         if app.drive.waiting:
@@ -101,9 +102,9 @@ class RecordingAlerts:
             self.gps_ok = usable
             self.changed_at = None
             if usable:
-                self._show(app, "gps_restored", "GPS FIX RESTORED", "Location available.", GREEN, 4)
+                self._show(app, "gps_restored", ui_message("GPS FIX RESTORED"), ui_message("Location available."), GREEN, 4)
             else:
-                self._show(app, "gps_lost", "GPS FIX LOST", "Logging paused.", AMBER, 7)
+                self._show(app, "gps_lost", ui_message("GPS FIX LOST"), ui_message("Logging paused."), AMBER, 7)
 
     def draw(self, c, top):
         """Keep keys and the footer available. The small HAT wraps the second line."""
@@ -117,6 +118,6 @@ class RecordingAlerts:
         height = heading.size + 12 + len(lines) * (body.size + 3)
         c.rect((2, y, width - 3, y + height), fill=ALARM_FILL if color == RED else SURFACE,
                outline=color, radius=5, width=2)
-        c.text_center(width // 2, y + 4, title, heading, color)
+        c.text((width // 2, y + 4), title, heading, color, width=width - 16, anchor="ma")
         for i, line in enumerate(lines):
             c.text_center(width // 2, y + 8 + heading.size + i * (body.size + 3), line, body, TEXT)

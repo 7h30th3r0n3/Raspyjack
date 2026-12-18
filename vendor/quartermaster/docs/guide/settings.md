@@ -17,7 +17,7 @@ Defaults are shown in **bold**.
 | Setting | Choices | What it does |
 | --- | --- | --- |
 | Wi-Fi adapters | **All**, USB only, Built-in only | Which Wi-Fi radios scan. All uses every adapter at once. |
-| Radio assignments | Select a hardware radio, then **Auto**, supported Wi-Fi bands, a Bluetooth selection, or Disabled | Optional per-device assignments for wardriving and Recon. Auto keeps the current behavior. [Choose bands for each radio](wifi-adapters.md#choose-bands-for-each-radio). |
+| Radio assignments | Wi-Fi: **Auto** or **Disabled**. Bluetooth: **Auto**, **Use this radio**, or **Disabled** | Wi-Fi scans supported bands automatically. Bluetooth controller selection remains separate. [Automatic Wi-Fi and radio choices](wifi-adapters.md#automatic-wi-fi-and-radio-choices). |
 | Wi-Fi bands kept | **All**, 2.4 GHz, 5 GHz, 6 GHz, 5 + 6 GHz | Networks on other bands are left out of the log. |
 | Pause between sweeps | **None**, 1 s, 3 s, 10 s | A rest between scans. None finds the most. A pause saves battery. |
 | Power guard | **On**, Off | Starts USB radios one by one and eases extra adapters when USB power runs short, so the GPS keeps going. See [Power](power.md). |
@@ -138,6 +138,7 @@ On CardputerZero, the 5% battery alarm and save-and-stop protection remain activ
 | Setting | Choices | What it does |
 | --- | --- | --- |
 | Theme | **Dark**, Light, BWM, WDGWars | The colors of every screen. Dark is the classic black and gold. See [Themes](#themes). |
+| Language | **English** and separate translation preview packs | Changes interface text. Recordings, radio choices, GPS and upload data keep their original values. Press **L** anywhere in Settings to open the language list. See [Languages](languages.md). |
 | Live list shows | **Wi-Fi + BLE**, Wi-Fi, Bluetooth | What scrolls on the wardrive screen. |
 | Start wardrive on launch | **No**, Yes | Skip the menu and start scanning. |
 | Boot animation | **On**, Off | Show the ship at launch. |

@@ -1,5 +1,7 @@
 """Settings > My alert sounds: your own sounds, played as alert tones."""
 
+
+from quartermaster.system.language import message as ui_message
 from quartermaster.alerts import drive_watch, tones
 from quartermaster.ui.gfx import CONTENT_BOTTOM, FAINT, GOLD, MUTED, TEXT, W, font
 from quartermaster.ui.screens.base import TOP, ListMixin, Screen, empty_state
@@ -36,8 +38,8 @@ class MySounds(Screen, ListMixin):
 
     def hints(self, app):
         if not self.sounds():
-            return [("OK", "Add from phone"), ("Esc", "Back")]
-        return [("OK", "Play"), ("A", "Add"), ("D", "Delete"), ("Esc", "Back")]
+            return [("OK", "Add from phone"), ("Esc", ui_message("Back"))]
+        return [("OK", "Play"), ("A", ui_message("Add")), ("D", ui_message("Delete")), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         sounds = self.sounds()
@@ -82,7 +84,7 @@ class MySounds(Screen, ListMixin):
             app.preview(sounds[self.index])
         elif key == "D" and sounds:
             tone = sounds[self.index]
-            app.confirm("Delete %s?" % tones.name(tone), "Kinds that play it go back to their own tone.", "Delete",
+            app.confirm("Delete %s?" % tones.name(tone), "Kinds that play it go back to their own tone.", ui_message("Delete"),
                         lambda: self.delete(app, tone), danger=True)
         else:
             return super().handle(key, app)

@@ -8,3 +8,8 @@ firmware/quartermaster-node/reference/*.elf.xz binary
 quartermaster/ui/sky_screens.py whitespace=-blank-at-eof
 firmware/quartermaster-node/reference/README.md whitespace=-blank-at-eof
 tools/check_scout_gpio_equivalence.py whitespace=-blank-at-eof
+# Retain the exact upstream OFL notices, including their original whitespace.
+quartermaster/assets/fonts/NotoSans-OFL.txt whitespace=-blank-at-eol
+quartermaster/assets/fonts/NotoSansArabic-OFL.txt whitespace=-blank-at-eol
+quartermaster/assets/fonts/NotoSansBengali-OFL.txt whitespace=-blank-at-eol
+quartermaster/assets/fonts/NotoSansDevanagari-OFL.txt whitespace=-blank-at-eol

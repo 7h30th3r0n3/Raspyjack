@@ -1,5 +1,7 @@
 """Settings > Home Wi-Fi: join a network with the built-in Wi-Fi so logs can upload."""
 
+
+from quartermaster.system.language import message as ui_message
 from quartermaster.online import homewifi
 from quartermaster.ui.gfx import AMBER, CONTENT_BOTTOM, FAINT, GOLD, GREEN, MUTED, RED, TEXT, W, font
 from quartermaster.ui.screens.base import TOP, ListMixin, Screen
@@ -51,7 +53,7 @@ def row_words(kind, network, saved, status):
     """The words on the right of a row, and their color."""
     joined = status and status["state"] == "connected" and network and status["ssid"] == network["ssid"]
     if joined:
-        return "Joined", GREEN
+        return ui_message("Joined"), GREEN
     if kind == HIDDEN:
         return "", MUTED
     if network is None:
@@ -79,10 +81,10 @@ class HomeWifi(Screen, ListMixin):
         listed = rows(self.service(app).view)
         self.clamp(len(listed), self.VISIBLE)
         kind, _, _, saved = listed[self.index]
-        hints = [("OK", "Add" if kind == HIDDEN else "Join")]
+        hints = [("OK", ui_message("Add") if kind == HIDDEN else "Join")]
         if saved is not None and saved["ours"]:
             hints.append(("D", "Forget"))
-        return hints + [("F/X", "Move"), ("Esc", "Back")]
+        return hints + [("F/X", ui_message("Move")), ("Esc", ui_message("Back"))]
 
     def why_not(self, app):
         """Why nothing can be joined now, or ""."""

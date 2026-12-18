@@ -2,6 +2,7 @@
 
 import time
 
+from quartermaster.system.language import message as ui_message
 from quartermaster.ui.gfx import (BG, FAINT, GOLD, GOLD_DIM, GOLD_INK, LINE, MUTED, RED, SURFACE,
                                   SURFACE_2, TEXT, W, font)
 from quartermaster.ui.screens.base import WHITE, ListMixin, Modal
@@ -10,16 +11,17 @@ from quartermaster.ui.screens.base import WHITE, ListMixin, Modal
 class Picker(Modal, ListMixin):
     VISIBLE = 6
 
-    def __init__(self, title, options, current=None, on_select=None):
+    def __init__(self, title, options, current=None, on_select=None, *, native_languages=False):
         self.title = title
         self.options = options
         self.on_select = on_select
+        self.native_languages = native_languages
         self.index = next((i for i, option in enumerate(options) if option[0] == current), 0)
         self.top = 0
         self.clamp(len(options), self.VISIBLE)
 
     def hints(self, app):
-        return [("OK", "Select"), ("Esc", "Cancel")]
+        return [("OK", ui_message("Select")), ("Esc", ui_message("Cancel"))]
 
     def render(self, c, app):
         x0, y0, x1 = 34, 20, W - 34
@@ -31,8 +33,11 @@ class Picker(Modal, ListMixin):
             selected = self.top + row == self.index
             if selected:
                 c.rect((x0 + 4, y, x1 - 4, y + 15), fill=GOLD, radius=4)
-            wide = c.text((x0 + 10, y + 2), label, font("ui", 10), GOLD_INK if selected else TEXT,
-                          width=x1 - x0 - 24)
+            available = x1 - x0 - 24
+            if detail:
+                available -= min(84, c.text_width(detail, font("mono", 8))) + 4
+            wide = c.text((x0 + 10, y + 2), label, font("ui", 11 if self.native_languages else 10), GOLD_INK if selected else TEXT,
+                          width=available)
             if detail:
                 # What is beside a label never runs over it: it is cut to the room that is left.
                 detail = c.fit(detail, max(0, x1 - x0 - 28 - wide), font("mono", 8))
@@ -63,14 +68,14 @@ class Confirm(Modal):
 
     @property
     def labels(self):
-        return ("Cancel", self.action) + ((self.extra[0],) if self.extra else ())
+        return (ui_message("Cancel"), self.action) + ((self.extra[0],) if self.extra else ())
 
     @property
     def words(self):
         return self.extra[2] if self.extra and self.choice == 2 else self.detail
 
     def hints(self, app):
-        return [("Z/C", "Choose"), ("OK", "Confirm"), ("Esc", "Cancel")]
+        return [("Z/C", ui_message("Choose")), ("OK", ui_message("Confirm")), ("Esc", ui_message("Cancel"))]
 
     def render(self, c, app):
         labels = self.labels
@@ -86,8 +91,8 @@ class Confirm(Modal):
             risky = i == 2 or self.danger and i == 1
             fill = (RED if risky else GOLD) if selected else SURFACE_2
             c.rect((x, y1 - 25, x + width, y1 - 8), fill=fill, radius=5)
-            c.text_center(x + width // 2, y1 - 22, label, font("bold", 10),
-                          (WHITE if risky else GOLD_INK) if selected else TEXT)
+            c.text((x + width // 2, y1 - 22), label, font("bold", 10),
+                   (WHITE if risky else GOLD_INK) if selected else TEXT, width=width - 8, anchor="ma")
 
     def handle(self, key, app):
         if key.name in ("LEFT", "RIGHT", "TAB", "UP", "DOWN"):
@@ -118,7 +123,7 @@ class TextInput(Modal):
     PEEK = 1.5
 
     def __init__(self, title, on_submit, initial="", hint="", limit=64, secret=False, strip=True, peek=False,
-                 ok="Save"):
+                 ok=ui_message("Save")):
         """secret hides what is typed. peek then shows the newest character for a moment, as a phone does, so a
         password can be typed on small keys. strip False keeps the spaces at both ends of what is saved. ok is the
         word for what OK does with the text."""
@@ -135,8 +140,8 @@ class TextInput(Modal):
 
     def hints(self, app):
         if self.picking:
-            return [("F/X/Z/C", "Move"), ("OK", "Add"), ("Tab", "Close")]
-        return [("OK", self.ok), ("Tab", "Symbols"), ("Del", "Erase"), ("Esc", "Cancel")]
+            return [("F/X/Z/C", ui_message("Move")), ("OK", ui_message("Add")), ("Tab", ui_message("Close"))]
+        return [("OK", self.ok), ("Tab", ui_message("Symbols")), ("Del", ui_message("Erase")), ("Esc", ui_message("Cancel"))]
 
     def render(self, c, app):
         x0, y0, x1, y1 = 14, 38, W - 14, 122
@@ -154,7 +159,7 @@ class TextInput(Modal):
                     c.rect((x, y, x + 15, y + 13), fill=GOLD, radius=3)
                 c.put((x + 8, y + 7), symbol, font("monob", 12), GOLD_INK if i == self.cell else TEXT, "mm")
             return
-        c.text_right(x1 - 12, y0 + 53, "%d typed" % len(self.value), font("mono", 8), FAINT)
+        c.text_right(x1 - 12, y0 + 53, ui_message("%d typed") % len(self.value), font("mono", 8), FAINT)
         for i, line in enumerate(c.wrap(self.hint, x1 - x0 - 90, font("ui", 8))[:3]):
             c.text((x0 + 12, y0 + 53 + i * 10), line, font("ui", 8), MUTED)
 

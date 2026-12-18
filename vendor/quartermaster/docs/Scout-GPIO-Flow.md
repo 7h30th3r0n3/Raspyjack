@@ -52,7 +52,7 @@ contact fault. The explicit recovery action still needs broader field acceptance
 
 ## First installation on CardputerZero
 
-Use the CardputerZero package from the [1.5.8 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.8).
+Use the CardputerZero package from the [1.5.9 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.9).
 The supported host is Compute Module 0 Rev 1.0 with kernel `6.18.39+rpt-rpi-v8`, the reviewed CardputerZero v5
 display overlay, Raspberry Pi firmware UART overlay and baseline boot configuration. Different kernels,
 modified boot directives or replacement overlays need a separate compatibility review. Keep the checks enabled.

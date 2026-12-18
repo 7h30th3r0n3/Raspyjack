@@ -7,6 +7,7 @@ rendering this page never opens a port, changes boot configuration or modifies G
 import threading
 import time
 
+from quartermaster.system.language import message as ui_message
 from quartermaster.nodes.scout_managed import FirmwareProfile, ScoutConnector
 from quartermaster.ui import scout_gpio
 from quartermaster.ui.gfx import AMBER, GOLD, MUTED, TEXT, W, font
@@ -14,17 +15,17 @@ from quartermaster.ui.screens.base import TOP, Screen, empty_state
 
 
 _RESETS = {
-    0: "Unknown", 1: "Power on", 2: "External", 3: "Software", 4: "Panic",
-    5: "IRQ watchdog", 6: "Task watchdog", 7: "Watchdog", 8: "Wake",
-    9: "Brownout", 10: "SDIO", 11: "USB", 12: "JTAG", 13: "eFuse",
-    14: "Power glitch", 15: "CPU lockup",
+    0: ui_message("Unknown"), 1: ui_message("Power on"), 2: ui_message("External"), 3: ui_message("Software"), 4: ui_message("Panic"),
+    5: ui_message("IRQ watchdog"), 6: ui_message("Task watchdog"), 7: ui_message("Watchdog"), 8: ui_message("Wake"),
+    9: ui_message("Brownout"), 10: "SDIO", 11: "USB", 12: "JTAG", 13: "eFuse",
+    14: ui_message("Power glitch"), 15: ui_message("CPU lockup"),
 }
 _FAILURES = {
-    "clock-timeout": "UART clock check timed out", "host-check": "Host check failed",
-    "write-timeout": "Serial write timed out", "write-interrupted": "Serial write interrupted",
-    "reply-timeout": "Reply timed out", "invalid-reply": "Invalid reply",
-    "reply-interrupted": "Reply interrupted",
-    "session-limit": "Session limit reached",
+    "clock-timeout": ui_message("UART clock check timed out"), "host-check": ui_message("Host check failed"),
+    "write-timeout": ui_message("Serial write timed out"), "write-interrupted": ui_message("Serial write interrupted"),
+    "reply-timeout": ui_message("Reply timed out"), "invalid-reply": ui_message("Invalid reply"),
+    "reply-interrupted": ui_message("Reply interrupted"),
+    "session-limit": ui_message("Session limit reached"),
 }
 
 
@@ -40,7 +41,7 @@ def busy(app):
 
 
 class ScoutLink(Screen):
-    title = "SCOUT CAP"
+    title = ui_message("SCOUT CAP")
     refresh = .5
 
     def __init__(self):
@@ -51,10 +52,10 @@ class ScoutLink(Screen):
 
     def hints(self, app):
         if self.worker:
-            return [("Esc", "Cancel")]
+            return [("Esc", ui_message("Cancel"))]
         recovery = scout_gpio.recovery_required(app)
         if available(app) and not scout_gpio.blocked(app, recovery=recovery):
-            return [("OK", "Recover C5" if recovery else "Connect C5"), ("Esc", "Back")]
+            return [("OK", ui_message("Recover C5") if recovery else ui_message("Connect C5")), ("Esc", ui_message("Back"))]
         return super().hints(app)
 
     def handle(self, key, app):
@@ -85,15 +86,15 @@ class ScoutLink(Screen):
                 # Use the same identity review and add/settings flow as USB nodes.
                 app.pop()
                 app.open_nodes(node_id)
-                app.toast("Scout C5 recovered through the top connector" if recovery else
-                          "Scout C5 connected through the top connector", GOLD, 5)
+                app.toast(ui_message("Scout C5 recovered through the top connector") if recovery else
+                          ui_message("Scout C5 connected through the top connector"), GOLD, 5)
 
         def run():
             node_id, error = None, ""
             try:
                 node_id = app.nodes.connect_scout(connector)
             except Exception:
-                error = connector.error or "Could not connect the Scout C5; GPS is unchanged"
+                error = connector.error or ui_message("Could not connect the Scout C5; GPS is unchanged")
             finally:
                 if self.cancel.is_set():
                     app.nodes.disconnect_scout()
@@ -114,32 +115,32 @@ class ScoutLink(Screen):
 
     def render(self, c, app):
         if not available(app):
-            return empty_state(c, "chip", "Scout connection unavailable", "Enable Scout GPIO setup first")
-        c.text((10, TOP + 2), "Scout Cap · Top connector", font("bold", 12), TEXT)
+            return empty_state(c, "chip", ui_message("Scout connection unavailable"), ui_message("Enable Scout GPIO setup first"))
+        c.text((10, TOP + 2), ui_message("Scout Cap · Top connector"), font("bold", 12), TEXT)
         gps, color = scout_gpio.gps_status(app)
-        c.text((10, TOP + 28), "Host GPS", font("ui", 10), MUTED)
+        c.text((10, TOP + 28), ui_message("Host GPS"), font("ui", 10), MUTED)
         c.text((95, TOP + 28), gps, font("bold", 10), color)
-        c.text((10, TOP + 48), "C5 link", font("ui", 10), MUTED)
+        c.text((10, TOP + 48), ui_message("C5 link"), font("ui", 10), MUTED)
         interrupted = scout_gpio.recovery_required(app)
-        word = ("Recovering…" if self.recovering else "Connecting…") if self.worker else \
-            "Interrupted" if interrupted else "Not connected"
+        word = (ui_message("Recovering…") if self.recovering else ui_message("Connecting…")) if self.worker else \
+            ui_message("Interrupted") if interrupted else ui_message("Not connected")
         c.text((95, TOP + 48), word, font("bold", 10), AMBER if interrupted else GOLD)
         if self.worker:
-            detail = ("Waiting for the old C5 session to expire. Recovery takes about 32 seconds."
-                      if self.recovering else "Verifying the installed node firmware. GPS keeps running.")
+            detail = (ui_message("Waiting for the old C5 session to expire. Recovery takes about 32 seconds.")
+                      if self.recovering else ui_message("Verifying the installed node firmware. GPS keeps running."))
         else:
             detail = scout_gpio.blocked(app, recovery=interrupted) or (
-                "Press OK to recover the C5 connection. GPS keeps running." if interrupted else
-                "Press OK to connect the reviewed node firmware.")
-        detail = self.error or detail
+                ui_message("Press OK to recover the C5 connection. GPS keeps running.") if interrupted else
+                ui_message("Press OK to connect the reviewed node firmware."))
+        detail = scout_gpio.scout_error(self.error) or detail
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:3]):
             c.text((10, TOP + 73 + index * 13), line, font("ui", 10), AMBER if interrupted or self.error else MUTED)
-        footer = "Saved node settings are unchanged." if interrupted else "Factory firmware needs a separate status check."
+        footer = ui_message("Saved node settings are unchanged.") if interrupted else ui_message("Factory firmware needs a separate status check.")
         c.text((10, TOP + 117), footer, font("ui", 9), MUTED)
 
 
 class ScoutLinkStatus(Screen):
-    title = "SCOUT GPIO LINK"
+    title = ui_message("SCOUT GPIO LINK")
     refresh = .5
 
     def __init__(self, node_id):
@@ -147,31 +148,31 @@ class ScoutLinkStatus(Screen):
 
     def render(self, c, app):
         if not scout_gpio.supported(app):
-            return empty_state(c, "chip", "Scout link unavailable", "CardputerZero only")
+            return empty_state(c, "chip", ui_message("Scout link unavailable"), ui_message("CardputerZero only"))
         node = app.nodes.node(self.node_id)
         status = node.get("transport_status") or {}
         sampled = status.get("sampled_at")
         interrupted = scout_gpio.recovery_required(app, node)
         current = not interrupted and node.get("connected") and sampled is not None and 0 <= time.monotonic() - sampled <= 5
-        heading = "Connection interrupted" if interrupted else "Top connector · " + ("Live" if current else "Waiting for status")
+        heading = ui_message("Connection interrupted") if interrupted else ui_message("Top connector · ") + (ui_message("Live") if current else ui_message("Waiting for status"))
         c.text((10, TOP + 1), heading, font("bold", 11), AMBER if interrupted else GOLD if current else MUTED)
         reason = status.get("reset_reason")
         if current and type(reason) is int:
-            c.text_right(W - 12, TOP + 2, "Last boot · " + _RESETS.get(reason, "Unknown"), font("ui", 9), MUTED)
-        rows = (("Pending replies", status.get("queued")),
-                ("Queue retries · power cycle", status.get("capacity_refusals")),
-                ("Abandoned · power cycle", status.get("abandoned")),
-                ("Invalid · power cycle", status.get("invalid")),
-                ("Unplaced · this connection", status.get("unplaced")),
-                ("Rejected · this connection", status.get("rejected")))
+            c.text_right(W - 12, TOP + 2, ui_message("Last boot · ") + _RESETS.get(reason, ui_message("Unknown")), font("ui", 9), MUTED)
+        rows = ((ui_message("Pending replies"), status.get("queued")),
+                (ui_message("Queue retries · power cycle"), status.get("capacity_refusals")),
+                (ui_message("Abandoned · power cycle"), status.get("abandoned")),
+                (ui_message("Invalid · power cycle"), status.get("invalid")),
+                (ui_message("Unplaced · this connection"), status.get("unplaced")),
+                (ui_message("Rejected · this connection"), status.get("rejected")))
         for index, (label, value) in enumerate(rows):
             y = TOP + 22 + index * 14
             c.text((10, y), label, font("ui", 10), MUTED)
             c.text_right(W - 12, y, "—" if value is None else "{:,}".format(value), font("mono", 10), TEXT)
-        c.text((10, TOP + 106), "Recovery required. No automatic retry." if interrupted else
-               "Queue retries are not a lost-record count.", font("ui", 9), AMBER if interrupted else MUTED)
+        c.text((10, TOP + 106), ui_message("Recovery required. No automatic retry.") if interrupted else
+               ui_message("Queue retries are not a lost-record count."), font("ui", 9), AMBER if interrupted else MUTED)
         failure = _FAILURES.get(status.get("failure_reason")) if interrupted else None
-        c.text((10, TOP + 119), "Last fault · " + failure if failure else
-               "Counters show the last verified status." if interrupted and sampled is not None else
-               "No cached status is available." if interrupted else
-               "Unplaced records have no verified GPS time.", font("ui", 9), MUTED)
+        c.text((10, TOP + 119), ui_message("Last fault · ") + failure if failure else
+               ui_message("Counters show the last verified status.") if interrupted and sampled is not None else
+               ui_message("No cached status is available.") if interrupted else
+               ui_message("Unplaced records have no verified GPS time."), font("ui", 9), MUTED)

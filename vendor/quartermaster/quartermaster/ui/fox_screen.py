@@ -8,14 +8,41 @@ still read hotter or colder.
 
 import math
 
+from quartermaster.system.language import count_message, message as ui_message
 from quartermaster.modes import foxhunt
 from quartermaster.radio.wifi import band_of
 from quartermaster.system import config
 from quartermaster.ui.gfx import (ALARM_FILL, AMBER, BG, CONTENT_BOTTOM, CYAN, FAINT, GOLD, HEAT, HEAT_DIM, LINE,
                                   MUTED, SURFACE, SURFACE_2, TEXT, W, bearing, compass, distance_m, font,
                                   human_distance)
+from quartermaster.ui.biscuit_screen import helper_status
+from quartermaster.ui.status_text import status_message
 from quartermaster.ui.recon_screens import category_pill, device_title
 from quartermaster.ui.screens import TOP, Details, Screen, fmt_rssi
+
+
+def hunt_note(value):
+    """Translate the hunt engine's fixed notes, never received device names."""
+    return status_message(helper_status(value), (
+        ui_message('The radios could not be set up. Go back and try again.'),
+        ui_message('No Wi-Fi adapter here covers %s GHz.'),
+        ui_message('No Wi-Fi adapter found.'),
+        ui_message('Its channel is unknown, so no adapter can wait on it.'),
+        ui_message('No spare USB adapter can listen on its channel. Scanning instead.'),
+    ))
+
+
+def radio_way(value):
+    """Translate a known listening mode while preserving its channel value."""
+    return status_message(value, (
+        ui_message('Monitor, channel %s'),
+        ui_message('Scans channel %s'),
+        ui_message('Scans'),
+        ui_message('Listens'),
+    ))
+
+LEVEL_NAMES = (ui_message("VERY COLD"), ui_message("COLD"), ui_message("WARM"), ui_message("WARMER"),
+               ui_message("HOT"), ui_message("VERY HOT"), ui_message("HOLY MOLY!"))
 
 PANEL = (4, 34, W - 4, 106)
 GAUGE = (256, 90, 50)
@@ -23,10 +50,10 @@ SCALE_Y, SCALE_H = 111, 14
 TRACE = (4, 129, W - 4, CONTENT_BOTTOM - 1)
 TRACE_SECONDS = 30.0
 SOUND = dict(next(choices for key, _, choices, _ in config.SETTINGS if key == "fox_volume"))
-SUBTITLE = ("Far off. Walk and watch the heat.", "Still far. Try another direction.", "Getting there.",
-            "Closer. Keep going this way.", "Close. Slow down and sweep.", "Very close. Look around you.",
-            "Right on top of it.")
-CLOSE_WORDS = ((0.34, "STEPS AWAY"), (0.67, "WITHIN REACH"), (1.01, "RIGHT HERE"))
+SUBTITLE = (ui_message("Far off. Walk and watch the heat."), ui_message("Still far. Try another direction."), ui_message("Getting there."),
+            ui_message("Closer. Keep going this way."), ui_message("Close. Slow down and sweep."), ui_message("Very close. Look around you."),
+            ui_message("Right on top of it."))
+CLOSE_WORDS = ((0.34, ui_message("STEPS AWAY")), (0.67, ui_message("WITHIN REACH")), (1.01, ui_message("RIGHT HERE")))
 # The keys that move the whole scale by hand: hotter for a quiet device, colder for a loud one.
 SCALE_KEYS = {"+": 1, "=": 1, "-": -1, "_": -1}
 
@@ -35,8 +62,8 @@ def scale_words(trim):
     """What a press of a scale key says: how far the meter now stands from its own scale."""
     moved = round(trim)
     if not moved:
-        return "Meter at its own scale"
-    return "Meter reads %d dB %s" % (abs(moved), "hotter" if moved > 0 else "colder")
+        return ui_message("Meter at its own scale")
+    return ui_message("Meter reads %d dB %s") % (abs(moved), ui_message("hotter") if moved > 0 else ui_message("colder"))
 
 
 MAP =(4, TOP, 206, CONTENT_BOTTOM - 1)
@@ -46,7 +73,7 @@ MAP_SPANS = (5, 10, 20, 50, 100, 200, 500, 1000, 2000, 5000)
 def scale_boxes(c, x0=6, x1=W - 6, gap=2):
     """The heat scale's segments as (left, right), each as wide as its name plus an equal share of the rest."""
     f = font("bold", 7)
-    widths = [c.text_width(name, f) for name in foxhunt.LEVELS]
+    widths = [c.text_width(name, f) for name in LEVEL_NAMES]
     spare = (x1 - x0 - gap * (len(widths) - 1) - sum(widths)) / len(widths)
     boxes, x = [], x0
     for width in widths:
@@ -78,7 +105,7 @@ def flame(c, x, base, height, width, outer, inner):
 
 
 class FoxHunt(Screen):
-    title = "FOX HUNT"
+    title = ui_message("FOX HUNT")
     refresh = 0.12
 
     def __init__(self, target):
@@ -89,8 +116,8 @@ class FoxHunt(Screen):
 
     def hints(self, app):
         volume = app.cfg.get("fox_volume", "medium")
-        return [("V", "Sound " + SOUND.get(volume, "Medium")), ("R", "Reset peak"), ("M", "Map"), ("D", "Radios"),
-                ("Esc", "Back")]
+        return [("V", ui_message("Sound ") + SOUND.get(volume, ui_message("Medium"))), ("R", ui_message("Reset peak")), ("M", ui_message("Map")), ("D", ui_message("Radios")),
+                ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         hunt = app.fox
@@ -99,7 +126,7 @@ class FoxHunt(Screen):
         reading = hunt.snapshot()
         if reading.get("moves", 0) > self.moves:
             self.moves = reading["moves"]
-            app.toast("It changed its address. Still following it.")
+            app.toast(ui_message("It changed its address. Still following it."))
         fix = app.gps.snapshot()
         self.here = (fix["latitude"], fix["longitude"]) if fix.get("valid") else None
         phase = reading["now"]
@@ -125,11 +152,11 @@ class FoxHunt(Screen):
         x += 10
         if wifi and target.get("channel"):
             band = band_of(target.get("frequency"))
-            where = "ch %s%s" % (target["channel"], "  ·  %s GHz" % band if band else "")
+            where = ui_message("ch %s%s") % (target["channel"], "  ·  %s GHz" % band if band else "")
         elif wifi:
             where = "Wi-Fi"
         else:
-            where = "Bluetooth"
+            where = ui_message("Bluetooth")
         right = font("mono", 8)
         c.text_right(W - 6, y + 2, where, right, MUTED)
         room = W - 12 - x - int(c.text_width(where, right))
@@ -181,46 +208,46 @@ class FoxHunt(Screen):
     def words(self, reading, hot):
         """The big word, its color and the lines under it."""
         state = reading["state"]
-        notes = [(note, FAINT) for note in reading.get("notes", ())]
+        notes = [(hunt_note(note), FAINT) for note in reading.get("notes", ())]
         if state == foxhunt.STARTING:
-            return "TUNING IN", MUTED, [("Setting up the radios for this device.", MUTED)] + notes
+            return ui_message("TUNING IN"), MUTED, [(ui_message("Setting up the radios for this device."), MUTED)] + notes
         if state == foxhunt.LISTENING:
-            return "LISTENING", MUTED, [("Waiting to hear it. Hold still a moment.", MUTED)] + notes
+            return ui_message("LISTENING"), MUTED, [(ui_message("Waiting to hear it. Hold still a moment."), MUTED)] + notes
         if state == foxhunt.LOST and reading.get("searching"):
             found = reading.get("lookalikes", 0)
-            line = ("%d lookalikes. Waiting for a clear match." % found if found > 1 else
-                    "Listening for it under a new address.")
-            return "SEARCHING", AMBER, [("It went quiet. It may have a new address.", AMBER),
+            line = (ui_message("%d lookalikes. Waiting for a clear match.") % found if found > 1 else
+                    ui_message("Listening for it under a new address."))
+            return ui_message("SEARCHING"), AMBER, [(ui_message("It went quiet. It may have a new address."), AMBER),
                                         (line, MUTED)] + notes
         if state == foxhunt.LOST:
-            lines = [("Not heard for %d s. Keep moving." % reading["age"], AMBER)]
+            lines = [(ui_message("Not heard for %d s. Keep moving.") % reading["age"], AMBER)]
             if self.target["transport"] == "ble" and self.target.get("address_type") in (1, 3):
-                lines.append(("If it changed address, the hunt looks for it.", MUTED))
-            return "SIGNAL LOST", AMBER, lines + notes
-        peak = "Peak %s dBm" % fmt_rssi(reading["peak"])
+                lines.append((ui_message("If it changed address, the hunt looks for it."), MUTED))
+            return ui_message("SIGNAL LOST"), AMBER, lines + notes
+        peak = ui_message("Peak %s dBm") % fmt_rssi(reading["peak"])
         fix = self.here
         spot = reading.get("hot_spot")
         where = spot[:2] if spot else reading.get("peak_fix")
         if where and fix:
             meters = distance_m(fix, where)
             if meters >= 5:
-                peak += "  ·  hottest %s %s" % (human_distance(meters), compass(bearing(fix, where)))
+                peak += ui_message("  ·  hottest %s %s") % (human_distance(meters), compass(bearing(fix, where)))
         if state == foxhunt.COASTING:
-            return foxhunt.LEVELS[hot], HEAT[hot], [("Last heard %d s ago" % reading["age"], AMBER), (peak, MUTED)]
-        return foxhunt.LEVELS[hot], HEAT[hot], [(SUBTITLE[hot], TEXT), (peak, MUTED)]
+            return LEVEL_NAMES[hot], HEAT[hot], [(ui_message("Last heard %d s ago") % reading["age"], AMBER), (peak, MUTED)]
+        return LEVEL_NAMES[hot], HEAT[hot], [(SUBTITLE[hot], TEXT), (peak, MUTED)]
 
     @staticmethod
     def trend(c, x, y, trend):
         f = font("bold", 9)
         if trend > 0:
             c.draw.polygon([(x, y + 11), (x + 8, y + 11), (x + 4, y + 3)], fill=HEAT[4])
-            c.text((x + 11, y + 3), "WARMER", f, HEAT[4])
+            c.text((x + 11, y + 3), ui_message("WARMER"), f, HEAT[4])
         elif trend < 0:
             c.draw.polygon([(x, y + 3), (x + 8, y + 3), (x + 4, y + 11)], fill=HEAT[1])
-            c.text((x + 11, y + 3), "COLDER", f, HEAT[1])
+            c.text((x + 11, y + 3), ui_message("COLDER"), f, HEAT[1])
         else:
             c.rect((x, y + 6, x + 8, y + 8), fill=MUTED)
-            c.text((x + 11, y + 3), "STEADY", f, MUTED)
+            c.text((x + 11, y + 3), ui_message("STEADY"), f, MUTED)
 
     @staticmethod
     def weather(c, hot, phase, live):
@@ -256,7 +283,7 @@ class FoxHunt(Screen):
     def gauge(c, reading, hot):
         cx, cy, r = GAUGE
         box = (cx - r, cy - r, cx + r, cy + r)
-        count = len(foxhunt.LEVELS)
+        count = len(LEVEL_NAMES)
         span = 180.0 / count
         for i in range(count):
             lit = hot is not None and i <= hot
@@ -284,7 +311,7 @@ class FoxHunt(Screen):
             c.rect((left, SCALE_Y, right, SCALE_Y + SCALE_H), fill=HEAT[i] if lit else HEAT_DIM[i], radius=3)
             if i == hot:
                 c.rect((left, SCALE_Y, right, SCALE_Y + SCALE_H), outline=TEXT, radius=3)
-            c.text_center((left + right) / 2, SCALE_Y + 4, foxhunt.LEVELS[i], f, BG if lit else HEAT[i])
+            c.text_center((left + right) / 2, SCALE_Y + 4, LEVEL_NAMES[i], f, BG if lit else HEAT[i])
         if hot is not None:
             left, right = boxes[hot]
             x = left + (right - left) * reading["within"]
@@ -311,7 +338,7 @@ class FoxHunt(Screen):
             xa = x0 + 2 + (x1 - x0 - 4) * (1 - (now - t0) / TRACE_SECONDS)
             xb = x0 + 2 + (x1 - x0 - 4) * (1 - (now - t1) / TRACE_SECONDS)
             c.line((xa, y_of(v0), xb, y_of(v1)), fill=HEAT[foxhunt.level_for(v1, steps)], width=2)
-        c.text((x0 + 5, y0 + 2), "LAST 30 s", font("bold", 6), FAINT)
+        c.text((x0 + 5, y0 + 2), ui_message("LAST 30 s"), font("bold", 6), FAINT)
         sources = reading["sources"]
         lead = next((s for s in sources if s["lead"]), None)
         if lead is not None:
@@ -320,9 +347,9 @@ class FoxHunt(Screen):
             if others > 0:
                 said += "  +%d" % others
             if reading.get("trim"):
-                said = "scale %+d dB  %s" % (round(reading["trim"]), said)
+                said = ui_message("scale %+d dB  %s") % (round(reading["trim"]), said)
         else:
-            said = "%d radio%s listening" % (len(hunt.radios()), "" if len(hunt.radios()) == 1 else "s")
+            said = count_message(len(hunt.radios()), "%d radio listening", "%d radios listening")
         c.text_right(x1 - 5, y0 + 2, c.fit(said, 220, font("mono", 7)), font("mono", 7), MUTED)
 
     def handle(self, key, app):
@@ -336,11 +363,11 @@ class FoxHunt(Screen):
             app.change("fox_volume", chosen)
             if app.fox is not None:
                 app.fox.set_volume(chosen)
-            app.toast("Fox hunt sound: %s" % SOUND[chosen])
+            app.toast(ui_message("Fox hunt sound: %s") % SOUND[chosen])
         elif key == "R":
             if app.fox is not None:
                 app.fox.tracker.reset_peak()
-            app.toast("Peak reset")
+            app.toast(ui_message("Peak reset"))
         elif key in SCALE_KEYS:
             if app.fox is not None:
                 app.toast(scale_words(app.fox.tracker.nudge(SCALE_KEYS[key])))
@@ -365,14 +392,14 @@ class FoxMap(Screen):
     """The trail walked in this hunt, north up, each point colored by the heat heard there, with the hottest spot
     and where you are. Without a compass this is the way to the device: walk, and the map shows which side is hot."""
 
-    title = "FOX HUNT MAP"
+    title = ui_message("FOX HUNT MAP")
     refresh = 0.5
 
     def __init__(self, target):
         self.target = target
 
     def hints(self, app):
-        return [("R", "Reset trail"), ("Esc", "Back")]
+        return [("R", ui_message("Reset trail")), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         hunt = app.fox
@@ -385,8 +412,8 @@ class FoxMap(Screen):
         c.rect(MAP, fill=SURFACE, radius=5)
         trail, spot, steps = reading["trail"], reading.get("hot_spot"), reading["steps"]
         if here is None and not trail:
-            c.text_center((x0 + x1) / 2, (y0 + y1) / 2 - 12, "Waiting for a GPS fix", font("bold", 11), AMBER)
-            c.text_center((x0 + x1) / 2, (y0 + y1) / 2 + 4, "The trail starts once the GPS has one.",
+            c.text_center((x0 + x1) / 2, (y0 + y1) / 2 - 12, ui_message("Waiting for a GPS fix"), font("bold", 11), AMBER)
+            c.text_center((x0 + x1) / 2, (y0 + y1) / 2 + 4, ui_message("The trail starts once the GPS has one."),
                           font("ui", 9), MUTED)
         else:
             self.plot(c, trail, spot, here, steps)
@@ -451,32 +478,32 @@ class FoxMap(Screen):
         x, y = MAP[2] + 8, TOP
         state, level = reading["state"], reading["level"]
         live = state in (foxhunt.LIVE, foxhunt.COASTING) and level is not None
-        c.text((x, y), foxhunt.LEVELS[level] if live else "NOT HEARD", font("display", 12),
+        c.text((x, y), LEVEL_NAMES[level] if live else ui_message("NOT HEARD"), font("display", 12),
                HEAT[level] if live else AMBER, width=W - x - 4)
         if live and reading["smoothed"] is not None:
             c.text((x, y + 17), "%s dBm" % fmt_rssi(reading["smoothed"]), font("monob", 11), TEXT)
         y += 38
-        c.text((x, y), "HOTTEST SPOT", font("bold", 7), FAINT)
+        c.text((x, y), ui_message("HOTTEST SPOT"), font("bold", 7), FAINT)
         if spot and here:
             meters = distance_m(here, spot[:2])
-            way = "Here" if meters < 5 else "%s %s" % (human_distance(meters), compass(bearing(here, spot[:2])))
+            way = ui_message("Here") if meters < 5 else "%s %s" % (human_distance(meters), compass(bearing(here, spot[:2])))
             c.text((x, y + 10), way, font("monob", 13), HEAT[6])
-            c.text((x, y + 28), "%s dBm there" % fmt_rssi(spot[2]), font("ui", 9), MUTED)
+            c.text((x, y + 28), ui_message("%s dBm there") % fmt_rssi(spot[2]), font("ui", 9), MUTED)
         elif spot:
             c.text((x, y + 10), "%s dBm" % fmt_rssi(spot[2]), font("monob", 13), HEAT[6])
-            c.text((x, y + 28), "Waiting for a GPS fix", font("ui", 9), AMBER)
+            c.text((x, y + 28), ui_message("Waiting for a GPS fix"), font("ui", 9), AMBER)
         else:
-            c.text((x, y + 12), "Walk to start", font("ui", 9), MUTED)
-            c.text((x, y + 24), "the trail.", font("ui", 9), MUTED)
+            c.text((x, y + 12), ui_message("Walk to start"), font("ui", 9), MUTED)
+            c.text((x, y + 24), ui_message("the trail."), font("ui", 9), MUTED)
         trail = reading["trail"]
         walked = sum(distance_m(a[:2], b[:2]) for a, b in zip(trail, trail[1:]))
-        c.text((x, CONTENT_BOTTOM - 13), "Trail %s" % human_distance(walked), font("mono", 8), FAINT)
+        c.text((x, CONTENT_BOTTOM - 13), ui_message("Trail %s") % human_distance(walked), font("mono", 8), FAINT)
 
     def handle(self, key, app):
         if key == "R":
             if app.fox is not None:
                 app.fox.tracker.reset_peak()
-            app.toast("Trail reset")
+            app.toast(ui_message("Trail reset"))
             return True
         return super().handle(key, app)
 
@@ -485,14 +512,14 @@ class FoxRadios(Details):
     """Which radios listen in the hunt, how, and how often they hear the device."""
 
     def __init__(self):
-        super().__init__("FOX HUNT RADIOS")
+        super().__init__(ui_message("FOX HUNT RADIOS"))
 
     def handle(self, key, app):
         """R and the scale keys do here what they do on the meter, since this page is where they are explained."""
         hunt = app.fox
         if hunt is not None and key == "R" and not key.repeat:
             hunt.tracker.reset_peak()
-            app.toast("Peak reset")
+            app.toast(ui_message("Peak reset"))
             return True
         if hunt is not None and key in SCALE_KEYS:
             app.toast(scale_words(hunt.tracker.nudge(SCALE_KEYS[key])))
@@ -502,42 +529,42 @@ class FoxRadios(Details):
     def rows(self, app):
         hunt = app.fox
         if hunt is None:
-            return [("", "The hunt has ended.", MUTED)]
+            return [("", ui_message("The hunt has ended."), MUTED)]
         rows = []
         reading = hunt.snapshot()
         sources = {s["name"]: s for s in reading.get("sources", ())}
         gains = {name: s.get("gain", 0.0) for name, s in sources.items()}
         for name, way, rate, error in hunt.radios():
-            heard = "%.1f readings/s" % rate if rate else "not heard yet"
+            heard = ui_message("%.1f readings/s") % rate if rate else ui_message("not heard yet")
             if not rate and sources.get(name, {}).get("count"):
-                heard = "last heard %d s ago" % round(sources[name].get("age", 0.0))
+                heard = ui_message("last heard %d s ago") % round(sources[name].get("age", 0.0))
             if round(gains.get(name, 0.0)):
-                heard += ", read %+d dB" % round(gains[name])
+                heard += ui_message(", read %+d dB") % round(gains[name])
             rows.append(("", name, AMBER if error else TEXT))
-            rows.append(("", "%s, %s" % (way, heard), MUTED))
+            rows.append(("", radio_way(way) + ", " + heard, MUTED))
             if error:
                 rows.append(("", error, AMBER))
         if not rows:
-            rows.append(("", "No radio is listening yet.", MUTED))
+            rows.append(("", ui_message("No radio is listening yet."), MUTED))
         for note in reading.get("notes", ()):
-            rows.append(("", note, FAINT))
-        rows.append(("", "The radio that hears it most often steers the meter. The others take over if it goes "
-                         "quiet.", FAINT))
+            rows.append(("", hunt_note(note), FAINT))
+        rows.append(("", ui_message("The radio that hears it most often steers the meter. The others take over if it goes "
+                         "quiet."), FAINT))
         steps = reading.get("steps")
         if steps:
-            kind = "Wi-Fi" if hunt.target["transport"] == "wifi" else "Bluetooth"
-            how = "from the power it says it sends" if reading.get("calibrated") else "usual for %s" % kind
+            kind = "Wi-Fi" if hunt.target["transport"] == "wifi" else ui_message("Bluetooth")
+            how = ui_message("from the power it says it sends") if reading.get("calibrated") else ui_message("usual for %s") % kind
             lift, trim = reading.get("lift", 0.0), reading.get("trim", 0.0)
             moved = lift >= 0.5 or bool(trim)
-            rows.append(("", "HOLY MOLY! from %s dBm, %s. Each level under it is 8 dB."
+            rows.append(("", ui_message("HOLY MOLY! from %s dBm, %s. Each level under it is 8 dB.")
                          % (fmt_rssi(steps[-1] - lift + trim), how), FAINT))
             if lift >= 0.5:
-                rows.append(("", "Raised %d dB to stay near the strongest signal heard. R sets it back."
+                rows.append(("", ui_message("Raised %d dB to stay near the strongest signal heard. R sets it back.")
                              % round(lift), FAINT))
             if trim:
-                rows.append(("", "Moved %d dB %s by hand." % (abs(round(trim)), "hotter" if trim > 0 else "colder"),
+                rows.append(("", ui_message("Moved %d dB %s by hand.") % (abs(round(trim)), ui_message("hotter") if trim > 0 else ui_message("colder")),
                              FAINT))
             if moved:
-                rows.append(("", "So HOLY MOLY! is from %s dBm now." % fmt_rssi(steps[-1]), FAINT))
-        rows.append(("", "+ and - move the scale: + for a quiet device, - for a loud one.", FAINT))
+                rows.append(("", ui_message("So HOLY MOLY! is from %s dBm now.") % fmt_rssi(steps[-1]), FAINT))
+        rows.append(("", ui_message("+ and - move the scale: + for a quiet device, - for a loud one."), FAINT))
         return rows

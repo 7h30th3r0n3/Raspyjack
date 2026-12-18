@@ -2,6 +2,7 @@
 
 import time
 
+from quartermaster.system.language import message as ui_message
 from quartermaster.system.clock_health import fresh_gps_epoch, gps_discrepancy
 from quartermaster.ui.gfx import AMBER, GOLD, GREEN, LINE, MUTED, SURFACE, TEXT, W, font
 from quartermaster.ui.screens.base import TOP, Screen
@@ -70,7 +71,7 @@ class SystemClock(Screen):
     def hints(self, app):
         state = app.clock_health.status()
         actions = [] if recording(app) or state.ntp is True or state.busy else [("OK", "Enable NTP")]
-        return actions + [("R", "Recheck"), ("Esc", "Back")]
+        return actions + [("R", "Recheck"), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         state = app.clock_health.status()
@@ -82,8 +83,8 @@ class SystemClock(Screen):
             c.text_right(W - 11, TOP + 2, offset_words(difference), font("bold", 9), AMBER)
         c.rect((7, TOP + 22, W - 8, TOP + 94), fill=SURFACE, outline=LINE, radius=6)
         rows = (("Device UTC", utc(now)), ("GPS UTC", utc(gps)),
-                ("Network time (NTP)", {True: "On", False: "Off"}.get(state.ntp, "Unknown")),
-                ("Synchronized", {True: "Yes", False: "No"}.get(state.synced, "Unknown")))
+                ("Network time (NTP)", {True: ui_message("On"), False: ui_message("Off")}.get(state.ntp, "Unknown")),
+                ("Synchronized", {True: ui_message("Yes"), False: ui_message("No")}.get(state.synced, "Unknown")))
         for index, (label, value) in enumerate(rows):
             y = TOP + 27 + index * 17
             c.text((15, y), label, font("ui", 10), MUTED)

@@ -2,19 +2,40 @@
 
 import math
 
+from quartermaster.system.language import message as ui_message, join_messages
+from quartermaster.ui.status_text import status_message
 from quartermaster.aircraft import skyview
+from quartermaster.ui.stick_screens import RECEIVER_STATUSES
 from quartermaster.ui.gfx import (AMBER, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, LINE, MUTED, RED, SURFACE, TEXT, W,
                                   ago, compass, font)
 from quartermaster.ui.screens import TOP, Details, ListMixin, Screen, empty_state, plural, size_text, when
 
-UNKNOWN = "Unknown"
+VIEWER_STATUSES = (
+    ui_message('Listening with the wardrive'),
+    ui_message('Capture ended: storage is almost full'),
+    ui_message('Capture ended: it reached 128 MB'),
+    ui_message('Capture ended: the files could not be written'),
+    ui_message('The time is not known yet. Wait for a GPS fix.'),
+    ui_message('Listening'),
+    ui_message('Starting'),
+    ui_message('The radio stopped. Trying again soon.'),
+    ui_message('This wardrive does not listen for aircraft'),
+    ui_message('Storage is almost full (under 32 MB free)'),
+    ui_message('The capture could not start: %s'),
+)
+
+
+def viewer_words(value):
+    return status_message(value, VIEWER_STATUSES + RECEIVER_STATUSES)
+
+UNKNOWN = ui_message("Unknown")
 STALE_SECONDS = 60.0
-CATEGORIES = {"A1": "Light aircraft", "A2": "Small aircraft", "A3": "Large aircraft", "A4": "Large, strong wake",
-              "A5": "Heavy aircraft", "A6": "High performance", "A7": "Helicopter", "B1": "Glider",
-              "B2": "Balloon or airship", "B3": "Parachutist", "B4": "Ultralight", "B6": "Drone",
-              "B7": "Spacecraft", "C1": "Emergency vehicle", "C2": "Service vehicle", "C3": "Obstacle",
-              "C4": "Obstacle", "C5": "Obstacle"}
-EMERGENCY = {"7500": "hijack", "7600": "radio failure", "7700": "emergency"}
+CATEGORIES = {"A1": ui_message("Light aircraft"), "A2": ui_message("Small aircraft"), "A3": ui_message("Large aircraft"), "A4": ui_message("Large, strong wake"),
+              "A5": ui_message("Heavy aircraft"), "A6": ui_message("High performance"), "A7": ui_message("Helicopter"), "B1": ui_message("Glider"),
+              "B2": ui_message("Balloon or airship"), "B3": ui_message("Parachutist"), "B4": ui_message("Ultralight"), "B6": ui_message("Drone"),
+              "B7": ui_message("Spacecraft"), "C1": ui_message("Emergency vehicle"), "C2": ui_message("Service vehicle"), "C3": ui_message("Obstacle"),
+              "C4": ui_message("Obstacle"), "C5": ui_message("Obstacle")}
+EMERGENCY = {"7500": ui_message("hijack"), "7600": ui_message("radio failure"), "7700": ui_message("emergency")}
 
 
 def feet(value):
@@ -55,30 +76,30 @@ def detail_rows(seen, here, now, points):
     if seen.track is not None:
         heading += " " + compass(seen.track)
     elif seen.mag_heading is not None:
-        heading = "%.0f° magnetic" % seen.mag_heading
+        heading = ui_message("%.0f° magnetic") % seen.mag_heading
     rate = seen.rate
-    rows = [("ICAO", seen.hex.upper()), ("Callsign", (seen.flight or "").strip() or UNKNOWN),
-            ("Squawk", squawk or UNKNOWN), ("Category", category(seen.category)),
-            ("Altitude baro", UNKNOWN if seen.alt_baro is None else feet(seen.alt_baro)),
-            ("Altitude GNSS", UNKNOWN if seen.alt_geom is None else feet(seen.alt_geom)),
-            ("Ground speed", UNKNOWN if seen.gs is None else knots(seen.gs))]
+    rows = [("ICAO", seen.hex.upper()), (ui_message("Callsign"), (seen.flight or "").strip() or UNKNOWN),
+            (ui_message("Squawk"), squawk or UNKNOWN), (ui_message("Category"), category(seen.category)),
+            (ui_message("Altitude baro"), UNKNOWN if seen.alt_baro is None else feet(seen.alt_baro)),
+            (ui_message("Altitude GNSS"), UNKNOWN if seen.alt_geom is None else feet(seen.alt_geom)),
+            (ui_message("Ground speed"), UNKNOWN if seen.gs is None else knots(seen.gs))]
     if seen.tas is not None or seen.ias is not None:
-        rows.append(("Airspeed", "%d kt %s" % ((seen.tas, "true") if seen.tas is not None else
-                                                 (seen.ias, "indicated"))))
-    rows += [("Heading", heading),
-             ("Vertical rate", UNKNOWN if rate is None else "Level" if not rate else "%+d ft/min" % rate)]
+        rows.append((ui_message("Airspeed"), ui_message("%d kt %s") % ((seen.tas, ui_message("true")) if seen.tas is not None else
+                                                 (seen.ias, ui_message("indicated")))))
+    rows += [(ui_message("Heading"), heading),
+             (ui_message("Vertical rate"), UNKNOWN if rate is None else "0 ft/min" if not rate else "%+d ft/min" % rate)]
     if seen.lat is None:
-        rows.append(("Position", UNKNOWN))
+        rows.append((ui_message("Position"), UNKNOWN))
     else:
         age = now - seen.pos_time
-        rows.append(("Position", "%.5f, %.5f" % (seen.lat, seen.lon) +
-                     (" (%s ago)" % ago(age) if age > 10 else "")))
+        rows.append((ui_message("Position"), "%.5f, %.5f" % (seen.lat, seen.lon) +
+                     (ui_message(" (%s ago)") % ago(age) if age > 10 else "")))
         km, angle = place(seen, here)
-        rows.append(("From you", far(km, angle) if km is not None else "Unknown: no GPS fix"))
-    rows += [("Messages", "{:,}".format(seen.messages) if seen.messages else UNKNOWN),
-             ("First heard", ago(now - seen.first) + " ago"), ("Last heard", ago(now - seen.last) + " ago"),
-             ("Signal", UNKNOWN if seen.rssi is None else "%.1f dBFS" % seen.rssi),
-             ("Route", plural(points, "position") + " heard" if points else "No position heard yet")]
+        rows.append((ui_message("From you"), far(km, angle) if km is not None else ui_message("Unknown: no GPS fix")))
+    rows += [(ui_message("Messages"), "{:,}".format(seen.messages) if seen.messages else UNKNOWN),
+             (ui_message("First heard"), ago(now - seen.first) + ui_message(" ago")), (ui_message("Last heard"), ago(now - seen.last) + ui_message(" ago")),
+             (ui_message("Signal"), UNKNOWN if seen.rssi is None else "%.1f dBFS" % seen.rssi),
+             (ui_message("Route"), plural(points, "position") + ui_message(" heard") if points else ui_message("No position heard yet"))]
     return rows
 
 
@@ -163,7 +184,7 @@ def draw_route(c, box, parts, here, face, heading=None, stale=False):
     x0, y0, x1, y1 = box
     c.rect(box, fill=SURFACE, outline=LINE, radius=3)
     c.put((x0 + 7, y0 + 3), "N ↑", face, MUTED)
-    c.text_right(x1 - 6, y0 + 3, "Auto fit", face, FAINT)
+    c.text_right(x1 - 6, y0 + 3, ui_message("Auto fit"), face, FAINT)
     # Draw whole display pixels: older Pillow truncates some fractional shapes while newer versions round.
     segments = [[(round(x), round(y)) for x, y in part] for part in layout["segments"]]
     for part in segments:
@@ -192,30 +213,30 @@ def draw_route(c, box, parts, here, face, heading=None, stale=False):
 def route_legend(c, x, y, face, receiver=False):
     """The same marker key on CardputerZero and both native square layouts."""
     c.draw.ellipse((x, y + 2, x + 6, y + 8), outline=MUTED)
-    c.put((x + 10, y), "Start", face, MUTED)
-    x += c.text_width("Start", face) + 20
+    c.put((x + 10, y), ui_message("Start"), face, MUTED)
+    x += c.text_width(ui_message("Start"), face) + 20
     track_marker(c, x + 3, y + 5, None, CYAN, 3)
-    c.put((x + 10, y), "Latest", face, TEXT)
+    c.put((x + 10, y), ui_message("Latest"), face, TEXT)
     if receiver:
-        x += c.text_width("Latest", face) + 20
+        x += c.text_width(ui_message("Latest"), face) + 20
         c.line((x, y + 5, x + 6, y + 5), fill=GREEN)
         c.line((x + 3, y + 2, x + 3, y + 8), fill=GREEN)
-        c.put((x + 10, y), "You", face, GREEN)
+        c.put((x + 10, y), ui_message("You"), face, GREEN)
 
 
 def state_words(status):
     """(title, detail) for a viewer that shows no aircraft."""
     if status["listening"]:
-        return "Listening for aircraft", ("Aircraft show up here as the stick hears them. The antenna needs a "
-                                          "view of the sky.")
-    return "Not listening", status["detail"] or "The radio is starting."
+        return ui_message("Listening for aircraft"), (ui_message("Aircraft show up here as the stick hears them. The antenna needs a "
+                                          "view of the sky."))
+    return ui_message("Not listening"), viewer_words(status["detail"]) or ui_message("The radio is starting.")
 
 
 class AircraftList(Screen, ListMixin):
-    title = "AIRCRAFT"
+    title = ui_message("AIRCRAFT")
     VISIBLE = 7
     refresh = 1.0
-    ORDERS = {"near": "nearest first", "latest": "latest first"}
+    ORDERS = {"near": ui_message("nearest first"), "latest": ui_message("latest first")}
 
     def __init__(self, app):
         self.index = self.top = 0
@@ -224,13 +245,13 @@ class AircraftList(Screen, ListMixin):
 
     def hints(self, app):
         recording = self.viewer.capture is not None
-        save = ("S", ("End capture" if recording else "Save capture") if app.square else
-                ("End" if recording else "Capture"))
-        upload = ("U", "Upload logs" if app.square else "Uploads")
+        save = ("S", (ui_message("End capture") if recording else ui_message("Save capture")) if app.square else
+                (ui_message("End") if recording else ui_message("Capture")))
+        upload = ("U", ui_message("Upload logs") if app.square else ui_message("Uploads"))
         if self.chosen is None:
-            return [save, ("L", "Captures"), upload, ("Esc", "Back")]
-        sorting = [("Tab", "Sort")] if app.square else []  # Cardputer labels Tab in the list header.
-        return [("OK", "Details"), save] + sorting + [("L", "Captures"), upload, ("Esc", "Back")]
+            return [save, ("L", ui_message("Captures")), upload, ("Esc", ui_message("Back"))]
+        sorting = [("Tab", ui_message("Sort"))] if app.square else []  # Cardputer labels Tab in the list header.
+        return [("OK", ui_message("Details")), save] + sorting + [("L", ui_message("Captures")), upload, ("Esc", ui_message("Back"))]
 
     def rows(self, app):
         """The aircraft in view, with the one chosen kept under the cursor as the list changes order."""
@@ -246,7 +267,7 @@ class AircraftList(Screen, ListMixin):
         """Say once why a capture ended by itself."""
         note = self.viewer.note
         if note and note != self._said:
-            app.toast(note, AMBER, 5)
+            app.toast(viewer_words(note), AMBER, 5)
         self._said = note
 
     def render(self, c, app):
@@ -256,14 +277,14 @@ class AircraftList(Screen, ListMixin):
         if not rows:
             empty_state(c, "wifi", *state_words(status))
         if capture:
-            words = "REC  %s · %s" % (plural(capture["points"], "position"), plural(capture["frames"], "frame"))
+            words = ui_message("REC  %s · %s") % (plural(capture["points"], "position"), plural(capture["frames"], "frame"))
             c.text_right(W - 10, TOP - 1, c.fit(words, 140, font("bold", 7)), font("bold", 7), RED)
         elif rows:
-            c.text_right(W - 10, TOP - 1, c.fit(status["detail"], 140, font("bold", 7)), font("bold", 7),
+            c.text_right(W - 10, TOP - 1, c.fit(viewer_words(status["detail"]), 140, font("bold", 7)), font("bold", 7),
                          FAINT if status["listening"] else AMBER)
         if not rows:
             return
-        c.text((11, TOP - 1), "%d aircraft · %s · Tab sort" % (len(rows), self.ORDERS[self.order]),
+        c.text((11, TOP - 1), ui_message("%d aircraft · %s · Tab sort") % (len(rows), self.ORDERS[self.order]),
                font("bold", 7), FAINT, width=155)
         now = self.viewer.mono()
         for line, (seen, km, angle) in enumerate(rows[self.top:self.top + self.VISIBLE]):
@@ -286,11 +307,11 @@ class AircraftList(Screen, ListMixin):
         if viewer.capture is None:
             why = viewer.capture_start()
             if why:
-                return app.toast(why, RED, 5)
-            return app.toast("Capture started. It saves until you end it or go back.", GREEN, 5)
+                return app.toast(viewer_words(why), RED, 5)
+            return app.toast(ui_message("Capture started. It saves until you end it or go back."), GREEN, 5)
         name = viewer.capture_finish()
-        app.toast("Capture saved in quartermaster/aircraft" if name else
-                  viewer.note or "Nothing was heard, so nothing was saved", GREEN if name else AMBER, 5)
+        app.toast(ui_message("Capture saved in quartermaster/aircraft") if name else
+                  viewer_words(viewer.note) or ui_message("Nothing was heard, so nothing was saved"), GREEN if name else AMBER, 5)
         self._said = viewer.note
 
     def handle(self, key, app):
@@ -327,15 +348,15 @@ class AircraftDetail(Details):
         self.viewer, self.code = viewer, code
         super().__init__("")
 
-    title = property(lambda self: "AIRCRAFT " + shown_name(self.viewer, self.code), lambda self, value: None)
+    title = property(lambda self: ui_message("AIRCRAFT %s") % shown_name(self.viewer, self.code), lambda self, value: None)
 
     def hints(self, app):
-        return [("OK", "Route"), ("F/X", "Scroll"), ("Esc", "Back")]
+        return [("OK", ui_message("Route")), ("F/X", ui_message("Scroll")), ("Esc", ui_message("Back"))]
 
     def rows(self, app):
         seen = self.viewer.find(self.code)
         if seen is None:
-            return [("", "This aircraft is no longer in the list.", AMBER)]
+            return [("", ui_message("This aircraft is no longer in the list."), AMBER)]
         return detail_rows(seen, self.viewer.here(), self.viewer.mono(), seen.heard)
 
     def handle(self, key, app):
@@ -353,10 +374,10 @@ class AircraftRoute(Screen):
         self.viewer, self.code = viewer, code
         self.top = 0
 
-    title = property(lambda self: "TRACK " + shown_name(self.viewer, self.code))
+    title = property(lambda self: ui_message("TRACK %s") % shown_name(self.viewer, self.code))
 
     def hints(self, app):
-        return [("F/X", "Points"), ("Esc", "Back")]
+        return [("F/X", ui_message("Points")), ("Esc", ui_message("Back"))]
 
     def recent(self, here):
         """The positions heard, newest first, as (age in seconds, altitude, km from the user or None)."""
@@ -374,23 +395,23 @@ class AircraftRoute(Screen):
                             seen.track if seen is not None else None, stale)
         x = 176
         if not points:
-            c.text((x, TOP + 10), "No position heard yet.", font("ui", 10), MUTED, width=W - x - 6)
-            c.text((x, TOP + 44), "Track needs decoded aircraft positions.", font("ui", 9), FAINT, width=W - x - 6)
+            c.text((x, TOP + 10), ui_message("No position heard yet."), font("ui", 10), MUTED, width=W - x - 6)
+            c.text((x, TOP + 44), ui_message("Track needs decoded aircraft positions."), font("ui", 9), FAINT, width=W - x - 6)
             return
-        c.text((x, TOP), "Last fix %s ago" % ago(age), font("bold", 9), AMBER if stale else CYAN)
+        c.text((x, TOP), ui_message("Last fix %s ago") % ago(age), font("bold", 9), AMBER if stale else CYAN)
         c.text((x, TOP + 13), "%s · %s" % (feet(points[-1][3]), knots(seen.gs if seen else None)),
                font("mono", 8), TEXT, width=W - x - 6)
         km, angle = place(seen, here) if seen else (None, None)
-        c.text((x, TOP + 25), ("From you: " + far(km, angle)) if here is not None else "No receiver GPS fix",
+        c.text((x, TOP + 25), (ui_message("From you: ") + far(km, angle)) if here is not None else ui_message("No receiver GPS fix"),
                font("ui", 8), MUTED if here is not None else AMBER, width=W - x - 6)
         route_legend(c, x, TOP + 39, font("ui", 8))
-        c.text((x, TOP + 51), "Gaps = no position", font("ui", 8), FAINT)
-        c.text((x, TOP + 62), "Receiver off map" if here is not None and layout["receiver"] is None else
-               "+ You" if layout["receiver"] is not None else "Track centered", font("ui", 8),
+        c.text((x, TOP + 51), ui_message("Gaps = no position"), font("ui", 8), FAINT)
+        c.text((x, TOP + 62), ui_message("Receiver off map") if here is not None and layout["receiver"] is None else
+               ui_message("+ You") if layout["receiver"] is not None else ui_message("Track centered"), font("ui", 8),
                GREEN if layout["receiver"] is not None else FAINT)
         rows = self.recent(here)
         self.top = max(0, min(self.top, max(0, len(rows) - self.VISIBLE)))
-        c.text((x, TOP + 75), plural(len(rows), "position") + " · newest first", font("bold", 7), FAINT)
+        c.text((x, TOP + 75), plural(len(rows), "position") + ui_message(" · newest first"), font("bold", 7), FAINT)
         for line, (age, alt, km) in enumerate(rows[self.top:self.top + self.VISIBLE]):
             y = TOP + 86 + line * 10
             c.text((x, y), ago(age), font("mono", 8), MUTED)
@@ -406,7 +427,7 @@ class AircraftRoute(Screen):
 
 
 class Captures(Screen, ListMixin):
-    title = "LOCAL CAPTURES"
+    title = ui_message("LOCAL CAPTURES")
     VISIBLE = 6
     refresh = 2.0
 
@@ -416,25 +437,26 @@ class Captures(Screen, ListMixin):
 
     def hints(self, app):
         if not self.entries():
-            return [("U", "Upload logs"), ("Esc", "Back")]
-        return [("U", "Upload logs"), ("D", "Delete"), ("F/X", "Move"), ("Esc", "Back")]
+            return [("U", ui_message("Upload logs")), ("Esc", ui_message("Back"))]
+        return [("U", ui_message("Upload logs")), ("D", ui_message("Delete")), ("F/X", ui_message("Move")), ("Esc", ui_message("Back"))]
 
     def entries(self):
         return skyview.captures(self.viewer.folder)
 
     @staticmethod
     def kinds(entry):
-        return " + ".join(name for name, there in (("track", entry["track"]), ("frames", entry["frames"])) if there)
+        return join_messages(" + ", (name for name, there in ((ui_message("track"), entry["track"]),
+                                                               (ui_message("frames"), entry["frames"])) if there))
 
     def render(self, c, app):
         entries = self.entries()
         if not entries:
-            empty_state(c, "folder", "No captures saved yet",
-                        "These are local track/frame files. U opens saved wardrive aircraft logs for upload.")
+            empty_state(c, "folder", ui_message("No captures saved yet"),
+                        ui_message("These are local track/frame files. U opens saved wardrive aircraft logs for upload."))
             return
         self.clamp(len(entries), self.VISIBLE)
         c.text((11, TOP - 1), plural(len(entries), "capture"), font("bold", 7), FAINT)
-        c.text_right(W - 11, TOP - 1, "Local files · U for wardrive uploads", font("bold", 7), MUTED)
+        c.text_right(W - 11, TOP - 1, ui_message("Local files · U for wardrive uploads"), font("bold", 7), MUTED)
         for line, entry in enumerate(entries[self.top:self.top + self.VISIBLE]):
             y = TOP + 10 + line * 17
             if self.top + line == self.index:
@@ -443,13 +465,13 @@ class Captures(Screen, ListMixin):
             c.text((124, y + 3), self.kinds(entry), font("mono", 9), MUTED)
             c.text_right(W - 12, y + 3, size_text(entry["size"]), font("mono", 9), MUTED)
         self.scrollbar(c, len(entries), self.VISIBLE, y0=TOP + 10)
-        c.text((11, CONTENT_BOTTOM - 14), "Files: quartermaster/aircraft/" + entries[self.index]["stem"] + ".*",
+        c.text((11, CONTENT_BOTTOM - 14), ui_message("Files: %s") % ("quartermaster/aircraft/" + entries[self.index]["stem"] + ".*"),
                font("ui", 8), FAINT, width=W - 22)
 
     def delete(self, app, entry):
         gone = skyview.delete(entry)
         app.dirty = True
-        app.toast("Capture deleted" if gone else "The capture could not be deleted", GOLD if gone else RED)
+        app.toast(ui_message("Capture deleted") if gone else ui_message("The capture could not be deleted"), GOLD if gone else RED)
 
     def handle(self, key, app):
         if key == "U":
@@ -462,7 +484,7 @@ class Captures(Screen, ListMixin):
             return True
         if key == "D" and entries and not key.repeat:
             entry = entries[self.index]
-            app.confirm("Delete this capture?", "%s is removed from the device." % when(entry["epoch"]), "Delete",
+            app.confirm(ui_message("Delete this capture?"), ui_message("%s is removed from the device.") % when(entry["epoch"]), ui_message("Delete"),
                         lambda: self.delete(app, entry), danger=True)
             return True
         return super().handle(key, app)

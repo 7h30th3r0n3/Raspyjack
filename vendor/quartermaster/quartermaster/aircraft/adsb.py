@@ -904,13 +904,6 @@ class Receiver:
             native_status = hackrf_stopped(proc, self._plugged()) if native else None
             said = _tail(self._said) if self._said else ""
             readsb = self.decoder is None
-            if not readsb:
-                if self._listener is not None:
-                    self._listener.join(STOP_WAIT)
-                try:
-                    self._heard()
-                except Exception:
-                    faults.note("Aircraft")
             self._end()
             if native:
                 self.state, self._source_detail = native_status
@@ -1059,14 +1052,20 @@ class Receiver:
     def _end(self):
         proc, self.proc = self.proc, None
         listener, self._listener = self._listener, None
-        if listener is not None:
-            self.decoder = None
         if proc is not None:
             end(proc, self.kill)
             if self.state in (RUNNING, SYSTEM):
                 self.feed = None
         if listener is not None:
             listener.join(STOP_WAIT)
+            # The last complete frames may still be in the pipe when Stop is
+            # pressed. Merge them through the normal gate before discarding
+            # the decoder, just as for an unexpected receiver exit.
+            try:
+                self._heard()
+            except Exception:
+                faults.note("Aircraft")
+            self.decoder = None
             stream = getattr(proc, "stdout", None)
             if stream is not None and not listener.is_alive():
                 try:
