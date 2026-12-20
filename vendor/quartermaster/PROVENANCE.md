@@ -6,9 +6,9 @@ An installed official 1.5.11 release and this bundle have the same version, so n
 
 | Source | Commit |
 | --- | --- |
-| Quartermaster 1.5.11 | [b33d2bf](https://github.com/valleytechsolutions/Quartermaster/tree/b33d2bfa16ca93375e57c395efc2aaa8e4eae480) |
+| Quartermaster 1.5.11 | [68e5f91](https://github.com/valleytechsolutions/Quartermaster/tree/68e5f91d17cd98d24d8d481b8726ec0df9acd2e3) |
 
-The bundle includes the application, node firmware/source, package builder, packaging files, guides and sample screenshots. Existing wardrive, Recon, standalone Fox hunt, radios, uploads and saved settings remain available. [CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.11) · [DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.11) · [Upstream changelog](https://github.com/valleytechsolutions/Quartermaster/blob/b33d2bfa16ca93375e57c395efc2aaa8e4eae480/CHANGELOG.md)
+The bundle includes the application, node firmware/source, package builder, packaging files, guides and sample screenshots. Existing wardrive, Recon, standalone Fox hunt, radios, uploads and saved settings remain available. [CardputerZero release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.11) · [DIY release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.11) · [Upstream changelog](https://github.com/valleytechsolutions/Quartermaster/blob/68e5f91d17cd98d24d8d481b8726ec0df9acd2e3/CHANGELOG.md)
 
 ## Build the packages
 
@@ -17,7 +17,7 @@ On Debian, run either command from the RaspyJack repository. Each prints its out
     bash scripts/install_quartermaster.sh --target pi --build-only /tmp/quartermaster-build
     bash scripts/install_quartermaster.sh --target cardputer --build-only /tmp/quartermaster-build
 
-The vendor snapshot contains the package sources and Scout compiled-profile/equivalence checks. Use the [full pinned upstream checkout](https://github.com/valleytechsolutions/Quartermaster/tree/b33d2bfa16ca93375e57c395efc2aaa8e4eae480) for the complete Python test suite, browser flasher generator and other developer tools referenced by upstream guides; those are not all vendored here.
+The vendor snapshot contains the package sources and Scout compiled-profile/equivalence checks. Use the [full pinned upstream checkout](https://github.com/valleytechsolutions/Quartermaster/tree/68e5f91d17cd98d24d8d481b8726ec0df9acd2e3) for the complete Python test suite, browser flasher generator and other developer tools referenced by upstream guides; those are not all vendored here.
 
 ## Platform scope and acceptance
 
