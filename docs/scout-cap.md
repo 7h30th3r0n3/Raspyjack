@@ -51,7 +51,7 @@ not erase the CardputerZero's saved wardrives.
 
 ## Open Scout from RaspyJack
 
-1. Install Quartermaster 1.5.9 or newer using RaspyJack's Quartermaster entry or
+1. Install Quartermaster 1.5.11 or newer using RaspyJack's Quartermaster entry or
    the CardputerZero store. If Quartermaster already works with your Scout, keep
    its existing Scout setup and firmware.
 2. For a new Scout, follow Quartermaster's
@@ -113,6 +113,10 @@ every accessory or power combination, the two Waveshare handoffs, Scout Recon,
 or remote wireless-hub traffic. The pinned upstream guides preserve their
 release-time acceptance notes; this section records the later integration
 checks without changing the released application or firmware.
+
+The 1.5.11 bundle adds host-write and recovery-status improvements without
+changing Scout firmware, baud rate, GPS transport or the supported host profile.
+The earlier measurements above are not new 1.5.11 hardware acceptance.
 
 ## What the native status page means
 

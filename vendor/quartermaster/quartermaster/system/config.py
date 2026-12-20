@@ -31,6 +31,9 @@ SECTIONS = [
                                             ("5+6", "5 + 6 GHz")], ui_message("Networks on other bands are left out.")),
         ("wifi_pause", ui_message("Pause between sweeps"), [(0.0, ui_message("None")), (1.0, "1 s"), (3.0, "3 s"), (10.0, "10 s")],
          ui_message("None is fastest. A pause saves battery.")),
+        ("wifi_channel_priority", ui_message("Channel priority"), [("auto", ui_message("Auto")),
+         ("popular", ui_message("Popular + full sweeps"))],
+         ui_message("Experimental USB channel revisits between full sweeps. Other channels can be missed while moving.")),
         ("power_guard", ui_message("Power guard"), ON_OFF,
          ui_message("Starts USB radios one by one and eases extra adapters when USB power runs short, so the GPS keeps going.")),
         ("hub_power", ui_message("USB hub power"), [(False, ui_message("Auto")), (True, ui_message("Hub has power"))],
@@ -61,7 +64,7 @@ SECTIONS = [
         ("usb_warn_ma", ui_message("USB load warning"), [(1000, "1,000 mA"), (1500, "1,500 mA")],
          ui_message("Warn above this estimated USB load. Port capacity and Power guard protections stay the same.")),
         ("radio_assignments", ui_message("Radio assignments"), None,
-         ui_message("Enable Wi-Fi radios or choose a Bluetooth controller. Wi-Fi scans supported bands automatically.")),
+         ui_message("Choose Wi-Fi scan bands per adapter or a Bluetooth controller. Auto keeps automatic allocation.")),
     ]),
     (ui_message("DEEP SCAN"), [
         ("deep_scan", ui_message("USB monitor mode"), [(False, ui_message("Off")), (True, ui_message("On")), ("debug", ui_message("Debug all USB"))],
@@ -79,6 +82,9 @@ SECTIONS = [
          "changed.")),
     ]),
     (ui_message("LOGGING"), [
+        ("log_without_fix", ui_message("Record without GPS"), [("off", ui_message("Off")),
+         ("summary", ui_message("Summary only")), ("rows", ui_message("Summary + local rows"))],
+         ui_message("Optional local records before or between GPS fixes. Unlocated data is never uploaded.")),
         ("log_rows", ui_message("Rows per device"), [("extremes", ui_message("Closest + furthest")), ("track", ui_message("Full track"))],
          ui_message("Closest + furthest keeps two rows per device in a log. Full track adds rows as you move.")),
         ("rssi_step", ui_message("Log when signal changes"), [(2, "2 dB"), (4, "4 dB"), (6, "6 dB"), (10, "10 dB")],

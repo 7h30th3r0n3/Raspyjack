@@ -18,11 +18,15 @@ This integration uses `quartermaster-pi`. CardputerZero uses the separate `quart
 
 Press the joystick or K1 to select, K2 to go back, tap K3 for Home, and hold K3 for actions or text entry. To leave, return to Quartermaster's home screen, press K2 or Esc, select **Quit**, and confirm. A recording must finish saving before exit. RaspyJack redraws its menu and accepts fresh key presses. A second launch uses the same account, saved settings and logs.
 
+Quartermaster 1.5.11 replaces the DIY main-menu grid with a compact list and bounded paging on both HAT sizes. The live wardrive shows Wi-Fi, Bluetooth and their combined total while retaining GPS/timer status, receiver counts, alerts and detailed lists. LoRa-only recordings keep their own node/packet counters. These display changes do not alter CardputerZero's layout or RaspyJack's ownership of the HAT.
+
+Recording without GPS remains Off by default. The optional modes keep unlocated observations in a local summary and, when selected, local row files. Missing summary positions stay blank; local row files contain no position columns. These files have no upload destination and do not relax the fix requirement for geolocated WiGLE rows. [Local recording choices](../vendor/quartermaster/docs/guide/local-recordings.md).
+
 The account is the sudo caller, the sole regular login on a service installation, or the user explicitly selected by `RJ_QUARTERMASTER_USER`. Quartermaster records under `~/quartermaster/logs/` in that account. Do not run a second Quartermaster process alongside the payload.
 
 ## Language previews
 
-Quartermaster 1.5.9 starts in English and offers twelve separate non-English previews under **Settings > Screen > Language**. The selected language is saved under the same login account and applies to the applicable core, node, Recon and radio screens. It does not change RaspyJack menus, input mapping, recordings, radio settings or platform availability. The translations remain drafts; both native HAT displays still need reading checks, including stop/save/discard and power instructions. [Language coverage and review](../vendor/quartermaster/docs/guide/languages.md).
+Quartermaster starts in English and retains the twelve separate non-English previews introduced in 1.5.9 under **Settings > Screen > Language**. The selected language is saved under the same login account and applies to the applicable core, node, Recon and radio screens. It does not change RaspyJack menus, input mapping, recordings, radio settings or platform availability. The translations remain drafts; both native HAT displays still need reading checks, including stop/save/discard and power instructions. [Language coverage and review](../vendor/quartermaster/docs/guide/languages.md).
 
 ## Repair an incomplete Pi installation
 

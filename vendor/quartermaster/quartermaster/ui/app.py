@@ -14,6 +14,8 @@ from quartermaster.system.language import message as ui_message
 from quartermaster.aircraft import adsb, hackrf, skyview
 from quartermaster.alerts import drive_watch, tones
 from quartermaster.lora import mesh, radios, session as lora_session, sx1262, topusb
+from quartermaster.logbook.wifi_names import NameHistory
+from quartermaster.logbook import unlocated
 from quartermaster.modes import engine
 from quartermaster.modes.engine import DEFAULT_ROOT, Wardrive
 from quartermaster.modes.foxhunt import FoxHunt
@@ -341,7 +343,7 @@ class App:
                  uploader=None, hw=None, accounts_path=None, config_path=None, tester=uploads.test,
                  setup=SetupServer, nodes=None, flasher_class=flasher.Flasher, updates=updates_check.check, cap=None,
                  viewer=None, intro=None, stats=None, fox=None, stick=None, launcher_link=None, top_board=None,
-                 diy_hat=None, scout_profile=None):
+                 diy_hat=None, scout_profile=None, wifi_names=None):
         self.display, self.keyboard, self.gps, self.cfg = display, keyboard, gps, cfg
         self._restored = cfg.pop("config_restored", None)
         set_theme(cfg.get("theme"))
@@ -362,6 +364,7 @@ class App:
             from quartermaster.ui.square import SquareUI
             self.square = SquareUI(display.width, handheld=profile == "r36max")
         self.root = root
+        self.wifi_names = wifi_names if wifi_names is not None else NameHistory(root)
         self.logs_dir = root / "logs"
         self.accounts_path = accounts_path
         self.config_path = config_path
@@ -393,9 +396,9 @@ class App:
         self.scout = FactoryScanner(cardputer=self.cardputer, band=cfg.get("scout_scan_band", "5"))
         self.wardrive_factory = wardrive or (
             lambda c, g, **extra: Wardrive(c, g, root=root, nodes=self.nodes, cap=self.cap, player=self.player,
-                                          scout=self.scout, display_profile=profile, **extra))
+                                          scout=self.scout, display_profile=profile, wifi_names=self.wifi_names, **extra))
         self.recon = recon or Recon(cfg, gps, root=root, nodes=self.nodes, sound=AlertSound(self.player),
-                                    scout=self.scout, display_profile=profile)
+                                    scout=self.scout, display_profile=profile, wifi_names=self.wifi_names)
         self.fox_factory = fox or (lambda c, device: FoxHunt(c, device, self.gps))
         self.fox = None
         self.viewer_factory = viewer or (lambda: skyview.Viewer(
@@ -482,6 +485,10 @@ class App:
     def active_log(self):
         return self.drive.active_log() if self.drive is not None else None
 
+    def is_active_log(self, path):
+        owns = getattr(self.drive, "owns_log", None)
+        return bool(owns(path)) if owns is not None else path == self.active_log()
+
     def home_wifi(self):
         """Home Wi-Fi, made the first time it is asked for: nothing about it runs before."""
         if self._home_wifi is None:
@@ -507,7 +514,7 @@ class App:
         if refresh or self._files_at is None or now - self._files_at > 3:
             active, files = self.active_log(), []
             try:
-                paths = uploads.log_paths(self.logs_dir)[::-1]
+                paths = sorted(uploads.log_paths(self.logs_dir) + unlocated.local_logs(self.logs_dir), reverse=True)
             except OSError:
                 paths = []
             for path in paths:
@@ -515,9 +522,9 @@ class App:
                     size = path.stat().st_size
                 except OSError:
                     continue
-                files.append({"path": path, "name": path.name, "size": size, "active": path == active,
+                files.append({"path": path, "name": path.name, "size": size, "active": path == active or self.is_active_log(path),
                               "epoch": screens.log_epoch(path.name), "aircraft": adsb.is_aircraft(path),
-                              "mesh": mesh.is_mesh(path)})
+                              "mesh": mesh.is_mesh(path), "local": unlocated.is_local(path)})
             self._files, self._files_at = files, now
         return self._files
 
@@ -582,6 +589,8 @@ class App:
         if self.wardriving and self.drive.waiting:
             return ui_message("%s No GPS fix yet, so nothing is logged.") % stops
         if self.wardriving and self.drive.log_path is None and not any(self.companions_heard()):
+            if getattr(self.drive, "_local_log", None) is not None:
+                return "%s %s." % (stops, ui_message("Local records without GPS are never uploaded"))
             return ui_message("%s Nothing has been logged yet.") % stops
         return saved
 
@@ -674,6 +683,21 @@ class App:
                 self.cfg[key] = old_setting
                 language.set_language(previous)
                 return
+            self.stale()
+            return
+        if key == "wifi_channel_priority":
+            if value not in ("auto", "popular"):
+                return
+            if self.wardriving or self.recon_running or self._drive_waits or any(
+                    getattr(mode, "state", "") == "stopping" for mode in (self.drive, self.recon)):
+                return self.toast(ui_message("Stop scanning before changing channel priority"), AMBER, 5)
+            previous = self.cfg.get(key, "auto")
+            self.cfg[key] = value
+            if not self.save():
+                self.cfg[key] = previous
+                return
+            self.recon.cfg = dict(self.cfg)
+            self.toast(ui_message("Channel priority saved for the next scan"), GOLD, 5)
             self.stale()
             return
         if key == "radio_assignments":
@@ -1469,11 +1493,14 @@ class App:
         if self.sent_early(path.name for path in self.drive.log_paths):
             detail = ui_message("%s will be removed from this device. Parts already uploaded stay on the upload sites.")
         else:
-            detail = ui_message("%s will be lost. Nothing is saved or uploaded.")
-        self.confirm(ui_message("Throw away this wardrive?"), detail % lost, ui_message("Throw away"), self.discard_wardrive, danger=True)
+            detail = ui_message("%s will be lost. No recording is kept or uploaded.")
+        detail = detail % lost
+        if not getattr(self.drive, "lora_only", False):
+            detail += " " + ui_message("Remembered Wi-Fi names are kept.")
+        self.confirm(ui_message("Throw away this wardrive?"), detail, ui_message("Throw away"), self.discard_wardrive, danger=True)
 
     def discard_wardrive(self):
-        """Stop the wardrive and remove everything it wrote. Nothing more of it is uploaded, and the toast says
+        """Stop the wardrive and remove its recording files. Nothing more of it is uploaded, and the toast says
         what happened: files that could not be removed, or parts an upload site already had."""
         if not self.wardriving:
             return
@@ -1491,7 +1518,7 @@ class App:
         elif sent:
             self.toast(ui_message("Wardrive thrown away. Uploaded parts stay on the sites."), GOLD, 5)
         else:
-            self.toast(ui_message("Wardrive thrown away. Nothing was saved."), GOLD, 5)
+            self.toast(ui_message("Wardrive thrown away. Recording not kept."), GOLD, 5)
 
     def stop_wardrive(self, show=True, upload=True, *, low_battery=False):
         if not self.wardriving:
@@ -1608,25 +1635,34 @@ class App:
     def delete_log(self, entry):
         from quartermaster.system import performance
         path = entry["path"]
+        if self.is_active_log(path):
+            return self.toast(ui_message("Stop the wardrive before deleting its log"), AMBER)
         try:
             path.unlink()
         except OSError:
             return self.toast(ui_message("The log could not be deleted"), RED)
         summary = adsb.summary_path(path) if entry.get("aircraft") else mesh.summary_path(path) if entry.get("mesh") \
-            else path.with_name(path.name.replace(".wigle.csv", ".summary.csv"))
+            else unlocated.summary_path(path)
         try:
             summary.unlink()
         except OSError:
             pass
+        local_left = False
         if not (entry.get("aircraft") or entry.get("mesh")):
+            for local in unlocated.companions(path):
+                try:
+                    local.unlink(missing_ok=True)
+                except OSError:
+                    local_left = True
             try:
-                performance.path_for(path).unlink(missing_ok=True)
+                performance.path_for(unlocated.base(path)).unlink(missing_ok=True)
             except OSError:
                 pass
         self.uploader.ledger.forget(path.name)
         self.stale()
         self.pop()
-        self.toast(ui_message("Log deleted"))
+        self.toast(ui_message("Some local recording files could not be deleted") if local_left else
+                   ui_message("Log deleted"), RED if local_left else GREEN)
 
     def compose(self):
         top = self.stack[-1]
@@ -2038,6 +2074,7 @@ class App:
             getattr(self.keyboard, "flush", lambda: None)()
         drawn = 0.0
         try:
+            self.wifi_names.start()
             while self.running:
                 try:
                     self.step(0.02 if isinstance(self.screen, screens.Splash) else 0.05)
@@ -2084,9 +2121,12 @@ class App:
             self._shutdown()
         finally:
             try:
-                self.top_board.close()
+                self.wifi_names.close()
             finally:
-                self.launcher.close(preserve=self.restart_for is not None)
+                try:
+                    self.top_board.close()
+                finally:
+                    self.launcher.close(preserve=self.restart_for is not None)
 
     def _shutdown(self):
         if self.cardputer and getattr(self, "_scout_gpio_workers", ()):

@@ -38,24 +38,72 @@ For image builders keeping a vendor kernel, the community rtw89 backport built a
 
 ## Automatic Wi-Fi and radio choices
 
-**Wi-Fi radios scan their supported bands automatically.** Manual per-adapter band selection is no longer
-offered in Hardware or Settings. Earlier saved per-adapter band limits return to **Auto** when settings load.
-This removes the optional frequency-restricted scan path from ordinary wardriving and Recon. It does not reset
-other saved settings or change the firmware or GPS connection of a Scout Cap.
+**Auto remains the default.** Quartermaster 1.5.11 also offers explicit per-adapter band choices in
+**Hardware > select a Wi-Fi adapter > OK** and **Settings > Scanning > Radio assignments**. Stop Wardrive and
+Recon before changing a choice. Changing one adapter does not change the others, enable Monitor mode, or
+change Scout Cap firmware, its node band setting, or GPS.
 
-The **Hardware** screen shows the bands reported by each Wi-Fi adapter and its current scan status. Pressing
-**OK** on a Wi-Fi card does not open a band picker. A tri-band adapter can cover 2.4, 5 and 6 GHz, subject to the
+Older retired band preferences remain ignored. A new selection must be made in this version before a
+manual limit applies; installing the update does not revive a previously removed band preference.
+
+With Monitor mode Off, Auto keeps each adapter's ordinary supported-band scan path. With two tri-band
+USB adapters on Auto, both can scan their enabled 2.4, 5 and 6 GHz channels. Quartermaster does not
+automatically restrict either one to 5 and 6 GHz or assign all 2.4 GHz work exclusively to the built-in radio.
+The driver, firmware, country settings and connection state still determine the physical sweep.
+
+An earlier development candidate tried an automatic 5/6 GHz-only USB role. That automatic restriction is
+no longer activated. Recovery records from that candidate are still honored before an affected adapter
+resumes scanning. An uncertain recovery pauses only that adapter; other radios, Scout and GPS keep their
+independent paths. Deliberate band selections remain available as described below.
+
+This restoration changes no saved settings, does not select only popular channels or shorten dwell times,
+and leaves Monitor mode separately selectable. Completion notifications, persistent NetworkManager
+requests and temporary USB auto-connect protection remain available. Compare network yield on hardware
+before treating a different band choice as an improvement.
+
+The separate **Channel priority** experiment is Off in effect when its default **Auto** is selected.
+**Popular + full sweeps** can revisit learned channels on one eligible disconnected USB adapter, while
+retaining full sweeps and explicit band limits. It does not change the other adapters or the Monitor setting.
+See [eligibility, status and coverage limits](channel-priority.md) before enabling it.
+
+The **Hardware** screen shows each Wi-Fi adapter and its current scan status. For an explicit selection, requested bands are shown as a
+request until scanning is ready. Active badges then show the actual assigned scan bands; an error does not
+pretend the requested bands are active. The full physical capability report is retained. A tri-band adapter
+can cover 2.4, 5 and 6 GHz, subject to the
 channels enabled by its driver and country settings. CardputerZero's built-in radio supports 2.4 GHz. A model
 name such as AC1200 does not grant 6 GHz support.
 
-**Settings > Scanning > Radio assignments** retains two Wi-Fi choices:
+The available Wi-Fi choices depend on the adapter's reported bands and enabled frequencies:
 
 | Choice | Meaning |
 | --- | --- |
-| **Auto** | Use the existing automatic scan path and supported bands. |
+| **Auto** | Use ordinary supported-band scanning and follow the separate Monitor setting. No automatic 5/6 GHz-only assignment is made. |
+| **All supported bands** | Explicitly use normal scanning across all enabled bands reported for this adapter, even when other Auto radios use Monitor mode. The menu shows which bands it supports. |
+| **2.4 GHz only**, **5 GHz only**, **6 GHz only** | Restrict this USB adapter to the chosen band. Only supported options appear. |
+| **2.4 + 5 GHz**, **2.4 + 6 GHz**, **5 + 6 GHz** | Restrict this USB adapter to the chosen pair. Only supported options appear. |
 | **Disabled** | Leave this adapter out of Quartermaster scanning without disconnecting its network. |
 
-Bluetooth controllers retain **Auto**, **Use this radio**, and **Disabled**. These selections follow the
+The complete supported combination appears once as **All supported bands**. For example, a 2.4 GHz-only
+adapter has Auto, All supported bands (2.4 GHz), and Disabled; it does not show a second identical full-band
+choice. Unknown capabilities show only Auto and Disabled until the driver supplies a usable report.
+Built-in radios offer Auto, All supported bands and Disabled, but no restricted subset that would require
+taking their internet connection away from NetworkManager.
+
+With Monitor Off, a USB band subset uses a managed-mode scan reservation. Quartermaster checks the live
+adapter identity and enabled channels before acquiring it. It refuses to take a connected or connecting
+adapter or one carrying the internet route. Scans on the same physical radio are serialized, and the owner
+waits for completion and cleanup before returning it to NetworkManager. A selected-band error is shown for
+that adapter; it does not silently fall back to scanning bands the user excluded. Other adapters and the
+independent Scout/GPS paths can continue. Auto uses the ordinary scan backend and its existing fallback rules.
+
+Explicitly assigned adapters use normal managed scans even if USB monitor mode is On or Debug. Auto
+adapters continue following the separate monitor setting. Restore an adapter to Auto to let the monitor
+planner use it. A band limit is not a promise of a shorter sweep or a greater network count: 6 GHz scan
+restrictions, driver behavior, antenna quality and time spent on the selected channels still matter.
+
+Bluetooth controllers retain **Auto**, **Use this radio**, and **Disabled**. CardputerZero Wardrive prefers
+an available built-in controller in Auto; if none is eligible, USB fallback remains available. An explicit
+selection takes precedence. These selections follow the
 radio's permanent address or USB serial when available, with a physical-connection fallback. Unplugged saved
 selections can be removed with Auto. A selected Bluetooth controller does not silently switch to another when
 it is unplugged. ESP32 nodes, including Scout Cap, keep their separate scan settings in **My nodes**.
@@ -68,6 +116,61 @@ radios and the internal internet connection stay protected. See the [monitor gui
 **Wi-Fi bands kept** remains a filter on recorded results; it does not assign scanning channels to individual
 adapters. Leave it on All to retain observations from every band. Disabled or unavailable channels remain
 excluded by the kernel.
+
+## Automatic connections during a wardrive
+
+When Wardrive starts, Quartermaster asks NetworkManager to pause automatic connections on disconnected
+USB Wi-Fi adapters selected for scanning. This keeps a saved network from taking an available scanner
+away from its work. The request runs separately from scanning and takes a short time to apply. An adapter
+already connecting or connected is left alone, as is a device carrying a default internet route. The
+built-in Wi-Fi keeps its normal connection behavior for internet access and uploads.
+
+After **Stop + save**, Stop or Discard, the worker restores the device's previous automatic-connection
+behavior. An adapter that already had automatic connections disabled stays disabled. Saved networks and
+passwords are never edited. This does not force a connection after the drive; NetworkManager decides
+whether an eligible saved network is available. An explicit connection made through the system's Wi-Fi
+controls takes precedence over the temporary block.
+
+This applies to Wardrive, including its initial GPS wait. Recon uses the same temporary protection for
+USB adapters with an explicit band assignment, then restores it when Recon stops. Auto adapters in Recon
+and the idle app keep their existing behavior. Disabled scan adapters are excluded. USB monitor mode remains a separate setting, and normal
+scanning still uses NetworkManager when needed. The connection worker handles up to eight USB adapters;
+additional Auto adapters keep scanning and report this control as unavailable. A restricted band selection
+waits if it cannot acquire the required protection.
+
+Under **Settings > Diagnostics > USB auto-connect**, **Paused** counts adapters with automatic connection
+blocked, **Connected** counts protected connections or connection attempts, and **Waiting** means the
+worker has not finished checking. **Unavailable** means the OS or device could not provide this control;
+Auto scanning continues normally; a restricted selection waits for protection. **Recovery** means restoration is still pending, while **Restored** confirms
+that the worker has restored or released its own temporary change. **Automatic** records an external
+override that the worker respected. These are counts, not a list of saved networks.
+
+The connection worker uses the app user's existing NetworkManager permission. It does not ask for a password,
+install new permission rules, or change a device's managed state. Separate scan workers for explicit
+band subsets temporarily change Managed only on their own verified, disconnected USB radios. Recovery
+support for the earlier automatic high-band worker remains available. If the main app exits unexpectedly,
+each separate worker attempts restoration.
+If a worker itself is forcibly killed or NetworkManager cannot be reached, a private recovery record
+allows a later Wardrive or Recon worker to retry for the same
+device and NetworkManager instance. A pending recovery is not confirmation that restoration succeeded.
+
+Each reserved scan worker has its own private recovery record and helper session. It waits for matching
+per-interface scan completion and acknowledged cleanup before restoring NetworkManager management.
+At the next Wardrive or Recon start, an unfinished lease is recovered even if that adapter now uses Auto.
+This includes leases left by the earlier automatic high-band candidate. Only the affected USB adapter waits for a valid recovery; built-in Wi-Fi,
+Bluetooth, Scout and GPS are not put into this lease. A malformed recovery record pauses USB scanning
+conservatively and reports that recovery is unavailable. Do not remove recovery files to bypass that check.
+
+If both the app and its cleanup worker are forcibly killed, the USB may remain reserved until a later
+Wardrive or Recon start retries the private recovery record. Opening only the idle app does not run this
+recovery. Normal Stop + save and an ordinary app exit use the separate cleanup worker.
+
+**Settings > Diagnostics > Radio assignments** shows **All** for ordinary Auto scanning. When explicit
+selections are present, this row is labelled **Automatic allocation**. **Recovery** means an unfinished
+reservation has not yet been returned safely. These statuses are separate from
+the USB auto-connect counts. The **Selected Wi-Fi adapters** group separately counts **Ready**, **Waiting**,
+**Unavailable** and **Stopped** explicit selections. Ready describes scan readiness, not a guaranteed
+discovery on every sweep. Hardware provides the adapter-specific requested/active bands and errors.
 
 ## 6 GHz
 
@@ -88,6 +191,61 @@ If one stays a disc, the Hardware screen says "Wi-Fi adapter in setup mode. It s
 ```sh
 sudo usb_modeswitch -v 0bda -p a192 -K
 ```
+
+## Wi-Fi availability
+
+### An adapter is present but never finds networks
+
+Check **Hardware** for a radio block or scan-request error before assuming there are no networks nearby.
+Quartermaster reads each Wi-Fi PHY's Linux rfkill state separately. A **hardware block** points to a physical
+radio switch or platform control. A **software block** means Wi-Fi was disabled in the operating system.
+If NetworkManager has Wi-Fi disabled, Quartermaster names that policy specifically. It does not enable radios,
+change saved connections, or change Monitor mode automatically.
+
+With the recording saved and closed, these commands only read the state:
+
+```sh
+rfkill list
+nmcli radio all
+ip link show
+```
+
+An unassociated Wi-Fi interface can show `state DOWN` while its flags contain `UP`; that is normal and does not
+prove scanning is disabled. Quartermaster distinguishes the administrative `UP` flag from link association.
+An administratively down interface is reported when a scan request fails, since normal scan setup can bring
+a newly plugged-in adapter up.
+
+If you intentionally want Wi-Fi enabled and `nmcli radio all` says its Wi-Fi policy is disabled, turn Wi-Fi on
+in the OS settings. The equivalent explicit terminal action is:
+
+```sh
+sudo nmcli radio wifi on
+```
+
+This is a global Wi-Fi policy change, not a per-adapter scan setting. NetworkManager can reapply its saved disabled
+policy after a reboot, so `rfkill unblock wifi` alone may not resolve that case. A hardware block must be cleared
+using the hardware or platform control. Quartermaster rechecks the state and normal scan errors clear after a
+successful scan. A rejected D-Bus or `nmcli` scan request is no longer counted as a successful empty sweep.
+An accepted scan that genuinely hears no access points remains a valid empty result.
+
+For an intermittent MT7921AU initialization failure, read the current boot's kernel messages:
+
+```sh
+journalctl -k -b --no-pager -n 200
+```
+
+Messages such as `mt7921u ... hardware init failed`, Bluetooth command timeouts and a USB-device reset close
+together can identify a driver/USB initialization problem. They do not by themselves prove its cause. Save the
+recording before testing an unplug/replug, and compare the messages with the same adapter and USB port. A warm
+reboot may leave USB accessories powered. Quartermaster does not blacklist `btusb` or remove USB Bluetooth
+support as a workaround; supported USB Bluetooth and the built-in controller remain available.
+
+Hardware reports these transport failures as a **USB initialization error**, rather than declaring that the
+adapter needs more power. An isolated `mt7921u ... hardware init failed` message receives the same hint when
+the retained log identifies the adapter's current USB attachment. If that attachment boundary is missing,
+the isolated message is not enough to replace the generic startup status. The power-specific startup message
+is reserved for an explicit undervoltage or overcurrent report. A new rfkill block also appears while an earlier scan is finishing, so an old sweep count
+does not hide the blocked state. These checks do not change scan timing, radio ownership or Power guard.
 
 ## Firmware
 

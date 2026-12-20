@@ -3,14 +3,16 @@
 import re
 
 BANDS = ("2.4", "5", "6")
-WIFI_MODES = ("off",)
+BAND_MODES = ("2.4", "5", "6", "2.4+5", "2.4+6", "5+6", "all")
+WIFI_MODES = ("off", *BAND_MODES)
+BAND_SCHEMA = 1
 BT_MODES = ("selected", "off")
 MAX_RADIOS = 32
 _ID = re.compile(r"(?:wifi|bt):[0-9a-f]{32}")
 
 
 def entries(value):
-    """Validated preferences; Auto has no entry. Retired Wi-Fi band limits return to Auto."""
+    """Validate saved choices without reactivating retired, unversioned band limits."""
     out, selected = {}, False
     if not isinstance(value, dict):
         return out
@@ -22,6 +24,9 @@ def entries(value):
         mode = item.get("mode")
         if mode not in (WIFI_MODES if identity.startswith("wifi:") else BT_MODES):
             continue
+        if identity.startswith("wifi:") and mode in BAND_MODES and (
+                type(item.get("band_schema")) is not int or item["band_schema"] != BAND_SCHEMA):
+            continue
         if mode == "selected":
             if selected:
                 continue
@@ -29,6 +34,8 @@ def entries(value):
         label = item.get("label", "")
         label = " ".join(label.split())[:64] if isinstance(label, str) else ""
         out[identity] = {"mode": mode, "label": label}
+        if identity.startswith("wifi:") and mode in BAND_MODES:
+            out[identity]["band_schema"] = BAND_SCHEMA
     return out
 
 
@@ -43,12 +50,31 @@ def label(mode):
         return "Disabled"
     if mode == "selected":
         return "Use this radio"
-    return " + ".join(mode.split("+")) + " GHz"
+    if mode == "all":
+        return "All supported bands"
+    return " + ".join(mode.split("+")) + (" GHz only" if "+" not in mode else " GHz")
+
+
+def supported_bands(radio):
+    """Use reported bands with at least one enabled frequency, never product names."""
+    enabled = {frequency_band(freq) for freq in radio.get("freqs") or ()}
+    return [band for band in BANDS if band in (radio.get("bands") or ()) and band in enabled]
 
 
 def wifi_options(radio):
-    return [("auto", "Auto", "Scan supported bands automatically"),
-            ("off", "Disabled", "Skip this adapter")]
+    options = [("auto", "Auto", "Use automatic radio allocation")]
+    bands = supported_bands(radio)
+    if bands:
+        options.append(("all", "All supported bands", "Scan every supported band"))
+        # Only USB radios can lease a restricted scan. Full-band internal scans
+        # keep NetworkManager in charge, including the active internet link.
+        if radio.get("external") is True:
+            for mode in BAND_MODES[:-1]:
+                requested = set(mode.split("+"))
+                if requested < set(bands):
+                    options.append((mode, label(mode), "Scan only these bands"))
+    options.append(("off", "Disabled", "Skip this adapter"))
+    return options
 
 
 def changed(cfg, radio, mode):
@@ -59,7 +85,7 @@ def changed(cfg, radio, mode):
         raise ValueError("Two radios share this identity. Unplug the duplicate before assigning.")
     allowed = [item[0] for item in wifi_options(radio)] if identity.startswith("wifi:") else ["auto", *BT_MODES]
     if mode not in allowed:
-        raise ValueError("Choose Auto or Disabled for Wi-Fi" if identity.startswith("wifi:") else
+        raise ValueError("Choose bands supported by this adapter" if identity.startswith("wifi:") else
                          "Choose a supported Bluetooth role")
     out = entries(cfg.get("radio_assignments"))
     if mode == "selected":
@@ -70,12 +96,24 @@ def changed(cfg, radio, mode):
         if identity not in out and len(out) >= MAX_RADIOS:
             raise ValueError("Remove an unplugged radio preference first")
         out[identity] = {"mode": mode, "label": str(radio.get("label") or "Radio")[:64]}
+        if identity.startswith("wifi:") and mode in BAND_MODES:
+            out[identity]["band_schema"] = BAND_SCHEMA
     return out
 
 
 def wifi_adapters(adapters, cfg):
-    """Keep enabled radios on the automatic scan path without changing their capabilities."""
-    return [adapter for adapter in adapters if choice(cfg, adapter) != "off"]
+    """Carry explicit intent to the scan owner without rewriting physical capabilities."""
+    selected = []
+    for adapter in adapters:
+        mode = choice(cfg, adapter)
+        if mode == "off":
+            continue
+        if mode in BAND_MODES:
+            bands = supported_bands(adapter) if mode == "all" else mode.split("+")
+            selected.append(dict(adapter, scan_selection=bands, scan_selection_mode=mode))
+        else:
+            selected.append(adapter)
+    return selected
 
 
 def frequency_band(frequency):

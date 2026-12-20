@@ -170,9 +170,12 @@ def compact(journal, path, names=None):
     One pass over the journal keeps where each row that may still be chosen starts, and a second reads only those.
     Both rows of a device carry the last name and capabilities known for it: names(type, mac, ssid, auth) gives the
     ones to write, or None to leave the device out. The log appears under its name only once it is whole and on
-    disk. A journal without rows writes nothing. Returns the number of rows written for each (type, mac).
+    disk. A valid header-only journal writes nothing. Invalid headers or observation content with no parseable
+    rows raise an error so the caller retains the original. Existing salvage of valid rows among damaged ones
+    is unchanged. Returns the number of rows written for each (type, mac).
     """
     found, header, offset, same = {}, [], 0, {}
+    unparsed = False
     with open(journal, "rb") as source:
         for seq, raw in enumerate(source):
             at, offset = offset, offset + len(raw)
@@ -182,6 +185,7 @@ def compact(journal, path, names=None):
                 continue
             row = _fields(line)
             if row is None:
+                unparsed = True
                 continue
             entry = found.get((row[13], row[0]))
             if entry is None:
@@ -189,8 +193,9 @@ def compact(journal, path, names=None):
             entry[0].add((int(row[6]), seq, at, same.setdefault(row[3], row[3]), None,
                           same.setdefault(row[10], row[10])))
             entry[1], entry[2] = row[1] or entry[1], row[2] or entry[2]
-    if len(header) < 2 or not header[0].startswith("WigleWifi-1.6,") or header[1] != ",".join(COLUMNS) + "\n":
-        return {}
+    if len(header) < 2 or not header[0].startswith("WigleWifi-1.6,") or \
+            header[1] != ",".join(COLUMNS) + "\n" or unparsed and not found:
+        raise OSError(errno.EINVAL, "Recording journal is invalid; original kept")
     kept, counts = [], {}
     for (kind, mac), (ends, ssid, auth) in found.items():
         if names:
@@ -349,20 +354,24 @@ def cut(path, size):
 
 
 class WigleWriter:
+    @staticmethod
+    def headers(os_version, display_profile):
+        return [pre_header(os_version, display_profile=display_profile), COLUMNS]
+
     def __init__(self, path, os_version="", sync_every=SYNC_SECONDS, *, display_profile="cardputer"):
         self.path = Path(path)
         self.size = self.path.stat().st_size if self.path.exists() else 0
-        header = pre_header(os_version, display_profile=display_profile) if not self.size else None
+        headers = self.headers(os_version, display_profile) if not self.size else None
         fd = os.open(str(self.path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         self.file = os.fdopen(fd, "a", encoding="utf-8", newline="")
         self.rows = 0
         self.sync_every = sync_every
         self._synced, self._waiting = time.monotonic(), False
         self._emitted, self._safe, self._dropped = 0, (self.size, 0), False
-        if header is not None:
+        if headers is not None:
             try:
-                self._emit(header)
-                self._emit(COLUMNS)
+                for header in headers:
+                    self._emit(header)
                 self.sync(force=True)
             except OSError:
                 self._let_go()

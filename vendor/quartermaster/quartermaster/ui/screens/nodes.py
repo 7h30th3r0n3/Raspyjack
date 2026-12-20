@@ -26,6 +26,7 @@ def node_status(value):
     return status_message(value, (
         ui_message('Nodes need python3-serial. Reinstall Quartermaster.'),
         ui_message('Stopped answering. Plug it in again.'),
+        ui_message('Connection interrupted'),
         ui_message('Not plugged in'),
         ui_message('Being updated'),
         ui_message('Identity changed. Settings kept; review in My nodes.'),

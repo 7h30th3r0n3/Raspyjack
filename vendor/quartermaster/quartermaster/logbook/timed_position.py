@@ -28,6 +28,18 @@ def finite(value):
     return type(value) in (int, float) and math.isfinite(value)
 
 
+def observation_time(record, now):
+    """Midpoint of a verified, bounded observation interval on the host's monotonic clock."""
+    if record.get("position_unknown") or not finite(now):
+        return None
+    oldest, latest, uncertainty = record.get(OLDEST), record.get(LATEST), record.get("observation_uncertainty_ms")
+    if not all(finite(value) for value in (oldest, latest, uncertainty)) or \
+            oldest > latest or oldest < now - HISTORY_SECONDS or latest > now + .001 or \
+            not 0 <= uncertainty <= 1000 or abs((latest - oldest) * 1000 - uncertainty) > 2:
+        return None
+    return (oldest + latest) / 2
+
+
 def coordinates(fix):
     lat, lon = fix.get("latitude"), fix.get("longitude")
     return (lat, lon) if finite(lat) and finite(lon) and -90 <= lat <= 90 and -180 <= lon <= 180 else None
@@ -70,13 +82,10 @@ class TimedPositions:
                 self._fixes.popleft()
 
     def place(self, record, now):
-        if record.get("position_unknown") or not finite(now):
+        middle = observation_time(record, now)
+        if middle is None:
             return None, None
-        oldest, latest, uncertainty = record.get(OLDEST), record.get(LATEST), record.get("observation_uncertainty_ms")
-        if not all(finite(value) for value in (oldest, latest, uncertainty)) or \
-                oldest > latest or oldest < now - HISTORY_SECONDS or latest > now + .001 or \
-                not 0 <= uncertainty <= 1000 or abs((latest - oldest) * 1000 - uncertainty) > 2:
-            return None, None
+        oldest, latest = record[OLDEST], record[LATEST]
         with self._lock:
             samples = tuple(self._fixes)
         if not samples:
@@ -89,7 +98,6 @@ class TimedPositions:
             index = min(candidates, key=lambda i: (abs(times[i] - when), i))
             return index, abs(times[index] - when)
 
-        middle = (oldest + latest) / 2
         edges = [nearest(when) for when in (oldest, middle, latest)]
         if max(gap for _, gap in edges) > MAX_GAP:
             return None, None

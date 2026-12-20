@@ -17,9 +17,10 @@ Defaults are shown in **bold**.
 | Setting | Choices | What it does |
 | --- | --- | --- |
 | Wi-Fi adapters | **All**, USB only, Built-in only | Which Wi-Fi radios scan. All uses every adapter at once. |
-| Radio assignments | Wi-Fi: **Auto** or **Disabled**. Bluetooth: **Auto**, **Use this radio**, or **Disabled** | Wi-Fi scans supported bands automatically. Bluetooth controller selection remains separate. [Automatic Wi-Fi and radio choices](wifi-adapters.md#automatic-wi-fi-and-radio-choices). |
+| Radio assignments | Wi-Fi: **Auto**, **All supported bands**, supported USB band subsets, or **Disabled**. Bluetooth: **Auto**, **Use this radio**, or **Disabled** | Auto keeps automatic allocation. Explicit USB limits require an available adapter; they do not turn on Monitor mode. Bluetooth remains separate. [Automatic Wi-Fi and radio choices](wifi-adapters.md#automatic-wi-fi-and-radio-choices). |
 | Wi-Fi bands kept | **All**, 2.4 GHz, 5 GHz, 6 GHz, 5 + 6 GHz | Networks on other bands are left out of the log. |
 | Pause between sweeps | **None**, 1 s, 3 s, 10 s | A rest between scans. None finds the most. A pause saves battery. |
+| Channel priority | **Auto**, Popular + full sweeps | Optional learned-channel revisits on one eligible disconnected USB adapter. Requires Monitor, Direct scans and Radio tuning Off. Locked until Wardrive/Recon and saving have stopped. [Experiment and coverage limits](channel-priority.md). |
 | Power guard | **On**, Off | Starts USB radios one by one and eases extra adapters when USB power runs short, so the GPS keeps going. See [Power](power.md). |
 | USB hub power | **Auto**, Hub has power | Pick Hub has power if your USB hub has its own power supply plugged in, even if the hub says it does not. |
 | Weakest signal kept | **Everything**, -90 dBm, -85 dBm, -80 dBm, -70 dBm | Ignores sightings weaker than this. (dBm is signal strength: -50 is strong, -90 is weak.) |
@@ -40,7 +41,7 @@ See [Deep scan and the radio helper](deep-scan.md) for the full story.
 
 | Setting | Choices | What it does |
 | --- | --- | --- |
-| USB monitor mode | **Off**, On, Debug all USB | Off uses ordinary scans. On uses the saved passive-monitor policy. Debug all USB gives each eligible disconnected USB radio its own complete enabled-channel sweep, temporarily overriding its band limits; CPU/power protections remain active. On/Off restores the saved preferences. [Debug details](deep-scan.md#usb-monitor-debug). |
+| USB monitor mode | **Off**, On, Debug all USB | Off uses ordinary scans. On uses the saved passive-monitor policy. Debug all USB gives each eligible disconnected Auto USB radio its own complete enabled-channel sweep; CPU/power protections remain active. Explicit per-adapter band selections stay on managed scans and are excluded from monitoring. Saved preferences remain intact. [Debug details](deep-scan.md#usb-monitor-debug). |
 | Listen pattern | **Balanced**, Flock first | Balanced also covers busy 5 GHz channels. Flock first stays on channels 1, 6 and 11. |
 | All adapters listen | **Auto**, Off, All USB | Auto reserves ordinary coverage per band. Off uses one eligible monitor. All USB schedules every kernel-enabled channel on eligible USB radios when Monitor adapter is Auto. To disable monitoring entirely, set USB monitor mode Off. |
 | Monitor adapter | **Auto**, or one of your USB adapters | Auto picks a spare adapter, and never the only 6 GHz one. |
@@ -68,6 +69,7 @@ Nodes are not in Settings. Since version 1.4.10 they have their own menu: press 
 | Setting | Choices | What it does |
 | --- | --- | --- |
 | Rows per device | **Closest + furthest**, Full track | Closest + furthest keeps two rows per device: its strongest and its weakest sighting. Full track adds rows as you move. |
+| Record without GPS | **Off**, Summary only, Summary + local rows | Optional local observations before or between usable GPS fixes. They never enter upload files. See [Local recordings](local-recordings.md). |
 | Log when signal changes | 2 dB, **4 dB**, 6 dB, 10 dB | Full track only. A sighting this much stronger or weaker adds a row. |
 | Log again after moving | 10 m, **25 m**, 50 m, 100 m | Full track only. Extra rows as you move help WiGLE place the device. |
 | Shortest time between rows | 5 s, 10 s, **30 s**, 60 s | Full track only. Per device. Lower means bigger logs. |
@@ -78,7 +80,7 @@ Nodes are not in Settings. Since version 1.4.10 they have their own menu: press 
 
 | Setting | Choices | What it does |
 | --- | --- | --- |
-| GPS source | **Auto**, gpsd, USB (ttyUSB0), USB (ttyACM0), Cap / Grove, Off | Auto finds a USB, Cap LoRa or Grove GPS by itself. Off means nothing can be logged. |
+| GPS source | **Auto**, gpsd, USB (ttyUSB0), USB (ttyACM0), Cap / Grove, Off | Auto finds a USB, Cap LoRa or Grove GPS by itself. Off prevents positioned WiGLE rows. Optional local recording still works. |
 | Top board | **Standard**, BabelFin, CardConverter V2, PALPack | Experimental board support from 1.5.4. Applies next launch. Flipper adapters reserve the UART for the chosen module. PALPack uses a USB scanner and GPIO GPS, with manual power. Top USB and LoRa-cap probes pause in these profiles. Shut down before changing hardware. See [BabelFin](babelfin.md#settings-in-154) and [PALPack](palpack.md). |
 | Top board status | Status and power controls | Draft build only. Active and pending board, GPIO/USB route and manual top-port power. Power starts off each launch; verify module wiring before enabling it. |
 | Adapter module | **None**, C5 Node | Experimental board support from 1.5.4. Applies next launch. C5 Node uses the hardware UART at 921600 baud with Quartermaster Node firmware, after deliberate power-on. Marauder is not supported. The separate Stamp C5 setting keeps its 115200 baud behavior in Standard mode. |

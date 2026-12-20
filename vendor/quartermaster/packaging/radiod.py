@@ -10,6 +10,7 @@ left behind is put back at the next start.
 
 import array
 import collections
+import errno
 import fcntl
 import grp
 import json
@@ -33,6 +34,7 @@ SYS_PHY = "/sys/class/ieee80211"
 SYS_USB = "/sys/bus/usb/devices"
 DEV_USB = "/dev/bus/usb"
 PROC_ROUTE = "/proc/net/route"
+PROC_IPV6_ROUTE = "/proc/net/ipv6_route"
 MAX_MESSAGE = 4096
 MAX_CLIENTS = 2
 MAX_MONITORS = 6
@@ -44,6 +46,7 @@ MAX_SCAN_FREQS = 256
 MIN_DWELL, MAX_DWELL, IW_DWELL = 60, 1000, 250
 IDLE_EXIT = 60.0
 SCAN_TIMEOUT = 20
+SCAN_DRAIN_TIMEOUT = 3.0
 CHUNK = 60 * 1024
 BATCH_BYTES, BATCH_SECONDS = 64 * 1024, 0.02
 RCVBUF = 4 * 1024 * 1024
@@ -52,10 +55,14 @@ RESET_IDS = frozenset({"0e8d:7961", "0e8d:7925", "0e8d:7612", "0e8d:7610", "0bda
 RESET_GAP, RESET_MAX, RESET_WINDOW = 5.0, 3, 600.0
 USBDEVFS_RESET = 0x5514
 COMMANDS = {"hello": (), "adapters": (), "monitor_status": (), "scan": ("iface", "freqs"), "tune": ("iface",), "untune": ("iface",),
+            "exclusive_start": ("iface", "expected_phy", "expected_ifindex"),
+            "exclusive_scan": ("iface", "freqs"), "exclusive_release": ("iface",),
             "monitor_start": ("iface",), "hop_plan": ("vif", "plan"), "capture": ("vif", "mgmt_only"),
             "monitor_stop": ("vif",), "usb_reset": ("port",), "biscuit_node": ("vif", "device", "tag"),
             "jcmk_node": ("vif", "core"), "jcmk_pair": ("vif", "core")}
 REQUIRED = {"scan": ("iface",), "tune": ("iface",), "untune": ("iface",), "monitor_start": ("iface",),
+            "exclusive_start": ("iface", "expected_phy", "expected_ifindex"),
+            "exclusive_scan": ("iface", "freqs"), "exclusive_release": ("iface",),
             "hop_plan": ("vif", "plan"), "capture": ("vif",), "monitor_stop": ("vif",), "usb_reset": ("port",),
             "biscuit_node": ("vif", "device"), "jcmk_node": ("vif",), "jcmk_pair": ("vif", "core")}
 TOOLS = {"iw": ("/usr/sbin/iw", "/sbin/iw", "/usr/bin/iw"), "ip": ("/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip")}
@@ -290,6 +297,121 @@ class Nl80211:
         self.sock.close()
 
 
+class ScanCompletion:
+    """A subscribed scan event socket, ready before a trigger is sent.
+
+    The combined iw scan command can wake for another radio. This listener uses
+    the target interface index and never turns a lost event into success.
+    """
+
+    def __init__(self, make_socket=socket.socket, clock=time.monotonic):
+        self.clock = clock
+        self.sock = make_socket(socket.AF_NETLINK, socket.SOCK_RAW, NETLINK_GENERIC)
+        try:
+            self.sock.bind((0, 0))
+            self.sock.settimeout(1.0)
+            body = struct.pack("BBH", CTRL_CMD_GETFAMILY, 1, 0) + \
+                Nl80211._attr(CTRL_ATTR_FAMILY_NAME, b"nl80211\0")
+            self.sock.send(struct.pack("IHHII", 16 + len(body), GENL_ID_CTRL, NLM_F_REQUEST, 1, 0) + body)
+            self.family, group = self._family()
+            self.sock.setsockopt(270, 1, struct.pack("I", group))  # SOL_NETLINK, NETLINK_ADD_MEMBERSHIP
+        except BaseException:
+            self.sock.close()
+            raise
+
+    @staticmethod
+    def messages(data):
+        at = 0
+        while at < len(data):
+            if len(data) - at < 16:
+                raise OSError(errno.EPROTO, "short scan event header")
+            length, kind, _, seq, _ = struct.unpack_from("IHHII", data, at)
+            if length < 16 or length > len(data) - at:
+                raise OSError(errno.EPROTO, "invalid scan event length")
+            yield kind, seq, data[at + 16:at + length]
+            at += (length + 3) & ~3
+
+    @staticmethod
+    def attributes(data):
+        at = 0
+        while at < len(data):
+            if len(data) - at < 4:
+                raise OSError(errno.EPROTO, "short scan attribute")
+            length, kind = struct.unpack_from("HH", data, at)
+            if length < 4 or length > len(data) - at:
+                raise OSError(errno.EPROTO, "invalid scan attribute length")
+            yield kind & 0x3fff, data[at + 4:at + length]
+            at += (length + 3) & ~3
+
+    def _receive(self):
+        data, _, flags, _ = self.sock.recvmsg(65536)
+        if not data or flags & socket.MSG_TRUNC:
+            raise OSError(errno.ENOBUFS, "scan events lost")
+        return data
+
+    def _family(self):
+        until = self.clock() + 2.0
+        while self.clock() < until:
+            for kind, seq, body in self.messages(self._receive()):
+                if seq != 1:
+                    continue
+                if kind == NLMSG_ERROR:
+                    if len(body) < 4:
+                        raise OSError(errno.EPROTO, "invalid scan family reply")
+                    code = struct.unpack_from("i", body)[0]
+                    if code:
+                        raise OSError(-code, "scan family unavailable")
+                    continue
+                if kind != GENL_ID_CTRL or len(body) < 4:
+                    continue
+                attrs = dict(self.attributes(body[4:]))
+                family = attrs.get(CTRL_ATTR_FAMILY_ID, b"")
+                if len(family) != 2:
+                    raise OSError(errno.EPROTO, "scan family unavailable")
+                for _, group in self.attributes(attrs.get(7, b"")):  # CTRL_ATTR_MCAST_GROUPS
+                    values = dict(self.attributes(group))
+                    if values.get(1, b"").rstrip(b"\0") == b"scan" and len(values.get(2, b"")) == 4:
+                        return struct.unpack("H", family)[0], struct.unpack("I", values[2])[0]
+        raise OSError(errno.ENOTSUP, "scan multicast group unavailable")
+
+    def discard(self):
+        """Discard queued events only while no scan is outstanding, before the next trigger."""
+        self.sock.settimeout(0.0)
+        try:
+            for _ in range(32):
+                try:
+                    data = self._receive()
+                except BlockingIOError:
+                    return
+                for kind, _, _ in self.messages(data):
+                    if kind == 4:  # NLMSG_OVERRUN
+                        raise OSError(errno.ENOBUFS, "scan events lost")
+            raise OSError(errno.ENOBUFS, "scan event queue did not settle")
+        finally:
+            self.sock.settimeout(1.0)
+
+    def wait(self, ifindex, seconds):
+        until = self.clock() + seconds
+        while self.clock() < until:
+            self.sock.settimeout(min(1.0, max(0.001, until - self.clock())))
+            try:
+                data = self._receive()
+            except socket.timeout:
+                continue
+            for kind, _, body in self.messages(data):
+                if kind in (NLMSG_ERROR, 4):
+                    raise OSError(errno.ENOBUFS, "scan event stream failed")
+                if kind != self.family or len(body) < 4 or body[0] not in (34, 35):
+                    continue  # NL80211_CMD_NEW_SCAN_RESULTS, NL80211_CMD_SCAN_ABORTED
+                index = dict(self.attributes(body[4:])).get(NL80211_ATTR_IFINDEX, b"")
+                if len(index) == 4 and struct.unpack("I", index)[0] == ifindex:
+                    return body[0] == 34
+        raise OSError(errno.ETIMEDOUT, "scan completion timed out")
+
+    def close(self):
+        self.sock.close()
+
+
 class Capture:
     """A receive-only packet socket on one monitor interface. It has no way to send."""
 
@@ -331,9 +453,10 @@ class System:
     """What the helper reads and runs. Every command is a fixed tool with a list of checked words: never a shell."""
 
     def __init__(self, sys_net=SYS_NET, route=PROC_ROUTE, runner=subprocess.run, sys_phy=SYS_PHY, sys_usb=SYS_USB,
-                 dev_usb=DEV_USB):
+                 dev_usb=DEV_USB, ipv6_route=PROC_IPV6_ROUTE):
         self.sys_net, self.route, self.runner, self.sys_phy = sys_net, route, runner, sys_phy
         self.sys_usb, self.dev_usb = sys_usb, dev_usb
+        self.ipv6_route = ipv6_route
         self._nl = None
         self._nl_lock = threading.Lock()
 
@@ -353,6 +476,13 @@ class System:
 
     def phy(self, iface):
         return _read(os.path.join(self.sys_net, iface, "phy80211", "name"))
+
+    def ifindex(self, iface):
+        try:
+            value = int(_read(os.path.join(self.sys_net, iface, "ifindex")))
+            return value if value > 0 else None
+        except ValueError:
+            return None
 
     def driver(self, iface):
         try:
@@ -394,6 +524,95 @@ class System:
     def connected(self, iface):
         code, out, _ = self.run("iw", "dev", iface, "link")
         return code == 0 and out.lstrip().startswith("Connected")
+
+    def scan_identity(self, iface):
+        """Identity and link state of one current interface; errors are not permission to take it."""
+        try:
+            index = int(_read(os.path.join(self.sys_net, iface, "ifindex")))
+            up = bool(int(_read(os.path.join(self.sys_net, iface, "flags")), 0) & 1)
+        except ValueError:
+            raise Refused("scan interface state unavailable") from None
+        phy, mac = self.phy(iface), self.mac(iface)
+        if not phy or not mac or index <= 0:
+            raise Refused("scan interface identity unavailable")
+        return {"phy": phy, "mac": mac, "ifindex": index, "up": up}
+
+    def nm_unmanaged(self, iface):
+        """Read only. The ordinary user's lease worker changes NetworkManager ownership."""
+        bus = None
+        try:
+            import dbus
+            from dbus.lowlevel import MethodCallMessage, MESSAGE_TYPE_ERROR
+            bus = dbus.SystemBus(private=True)
+            bus.set_exit_on_disconnect(False)
+            def call(path, interface, method, argument):
+                message = MethodCallMessage("org.freedesktop.NetworkManager", path, interface, method)
+                message.set_auto_start(False)
+                message.append(argument, signature="s")
+                reply = bus.send_message_with_reply_and_block(message, 2.0)
+                if reply.get_type() == MESSAGE_TYPE_ERROR:
+                    raise Refused("NetworkManager ownership unavailable")
+                return reply.get_args_list()[0]
+            path = call("/org/freedesktop/NetworkManager", "org.freedesktop.NetworkManager",
+                        "GetDeviceByIpIface", iface)
+            state = call(path, "org.freedesktop.DBus.Properties", "GetAll",
+                         "org.freedesktop.NetworkManager.Device")
+            return (state.get("Interface") == iface and state.get("DeviceType") == 2 and
+                    state.get("Managed") == 0 and state.get("State") == 10 and
+                    state.get("ActiveConnection") == "/")
+        except Exception:
+            return False
+        finally:
+            if bus is not None:
+                try:
+                    bus.close()
+                except Exception:
+                    pass
+
+    def scan_safe(self, iface, identity):
+        current = self.scan_identity(iface)
+        if any(current[k] != identity[k] for k in ("phy", "mac", "ifindex")) or not self.nm_unmanaged(iface):
+            raise Refused("exclusive scan ownership changed")
+        code, out, _ = self.run("iw", "dev", iface, "link", timeout=2)
+        if code or out.strip() != "Not connected.":
+            raise Refused("scan adapter is connected or its state is unavailable")
+        try:
+            with open(self.route, encoding="ascii", errors="strict") as handle:
+                for line in handle.readlines()[1:]:
+                    words = line.split()
+                    if len(words) > 2 and words[0] == iface and words[1] == "00000000":
+                        raise Refused("scan adapter has a default route")
+            with open(self.ipv6_route, encoding="ascii", errors="strict") as handle:
+                for line in handle:
+                    words = line.split()
+                    if len(words) >= 10 and words[-1] == iface and words[0] == "0" * 32 and words[1] == "00":
+                        raise Refused("scan adapter has a default route")
+        except (OSError, UnicodeError):
+            raise Refused("scan routing state unavailable") from None
+
+    def scan_idle(self, iface, identity):
+        """Only kernel ENOENT proves no scan is outstanding. Abort acknowledgement alone does not."""
+        until = time.monotonic() + SCAN_DRAIN_TIMEOUT
+        while True:
+            self.scan_safe(iface, identity)
+            code, _, err = self.run("iw", "dev", iface, "scan", "abort", timeout=1)
+            # nl80211_abort_scan: unsupported => EOPNOTSUPP; pending scan => 0;
+            # no scan_req => ENOENT. Never accept another command failure as idle.
+            if code and re.search(r"\(-2\)\s*$", err):
+                return
+            if code or time.monotonic() >= until:
+                raise Refused("exclusive scan release pending")
+            time.sleep(0.05)
+
+    def scan_restore_link(self, iface, identity):
+        self.scan_safe(iface, identity)
+        if not identity["up"]:
+            code, _, _ = self.run("ip", "link", "set", iface, "down")
+            if code:
+                raise Refused("exclusive scan link restore pending")
+
+    def scan_events(self):
+        return ScanCompletion()
 
     def phy_info(self, phy):
         code, out, _ = self.run("iw", "phy", phy, "info")
@@ -526,6 +745,8 @@ class Session:
         self.tuned = {}
         self.monitors = {}
         self.scanning = set()
+        self.exclusives = {}
+        self.scan_attempts = {}
         self.scan_threads = 0
         self.closed = False
         self.lock = threading.Lock()
@@ -580,15 +801,15 @@ class Session:
     def command(self, request):
         cmd = request["cmd"]
         args = {k: v for k, v in request.items() if k not in ("cmd", "id")}
-        if cmd == "scan":
-            return self.do_scan(**args)
+        if cmd in ("scan", "exclusive_scan"):
+            return getattr(self, "do_" + cmd)(**args)
         with self.busy:
             if self.closed:
                 raise Refused("the helper is stopping")
             return getattr(self, "do_" + cmd)(**args)
 
     def do_hello(self):
-        return {"version": VERSION, "caps": sorted(COMMANDS), "features": ["scan_freqs"],
+        return {"version": VERSION, "caps": sorted(COMMANDS), "features": ["scan_freqs", "exclusive_scan_v1", "selected_scan_v1"],
                 "regdom": self.system.regdom()}
 
     def do_adapters(self):
@@ -599,6 +820,7 @@ class Session:
             phy = self.system.phy(iface)
             info = self.system.phy_info(phy) if phy else {"monitor": False, "freqs": {}}
             found.append({"interface": iface, "phy": phy, "driver": self.system.driver(iface),
+                          "ifindex": self.system.ifindex(iface),
                           "usb": self.system.usb(iface), "connected": self.system.connected(iface),
                           "default_route": self.system.default_route(iface), "monitor": info["monitor"],
                           "freqs": sorted(info["freqs"])})
@@ -626,22 +848,172 @@ class Session:
 
     def do_scan(self, iface, freqs=None):
         iface = self._external(iface)
+        return self._scan(iface, freqs)
+
+    def _scan(self, iface, freqs, exclusive=None):
+        phy = self.system.phy(iface)
         words = ["dev", iface, "scan"]
         with self.helper.lock:
-            if iface in self.scanning or len(self.scanning) >= MAX_SCANS:
+            if self.closed:
+                raise Refused("the helper is stopping")
+            owner = self.helper.exclusive.get(phy)
+            if (owner is not None and owner is not exclusive) or phy in self.helper.scan_recovery:
+                raise Refused("busy: adapter has an exclusive scan owner")
+            if (not phy or phy in self.helper.scanning or len(self.helper.scanning) >= MAX_SCANS or
+                    any(e["phy"] == phy for s in self.helper.sessions for e in s.monitors.values())):
                 raise Refused("busy: a scan is running")
+            if exclusive is not None and exclusive["closing"]:
+                raise Refused("exclusive scan is stopping")
             self.scanning.add(iface)
+            self.helper.scanning.add(phy)
+            if exclusive is not None:
+                exclusive["done"].clear()
         try:
             if freqs is not None:
-                allowed = self.system.phy_info(self.system.phy(iface))["freqs"]
+                allowed = self.system.phy_info(phy)["freqs"]
                 words += ["freq"] + [str(f) for f in check_freqs(freqs, allowed, MAX_SCAN_FREQS)]
-            code, out, err = self.system.run("iw", *words, timeout=SCAN_TIMEOUT)
+            if exclusive is not None:
+                self.system.scan_safe(iface, exclusive["identity"])
+                events = exclusive["events"]
+                events.discard()
+                exclusive["settled"] = False
+                began = time.monotonic()
+                code, out, err = self.system.run("iw", "dev", iface, "scan", "trigger", *words[3:], timeout=3)
+                if not code:
+                    finished = events.wait(exclusive["identity"]["ifindex"],
+                                           max(0.001, SCAN_TIMEOUT - (time.monotonic() - began)))
+                    exclusive["settled"] = True
+                    if not finished:
+                        raise Refused("exclusive scan was aborted")
+                    code, out, err = self.system.run("iw", "dev", iface, "scan", "dump", timeout=3)
+            else:
+                code, out, err = self.system.run("iw", *words, timeout=SCAN_TIMEOUT)
         finally:
             with self.helper.lock:
                 self.scanning.discard(iface)
+                self.helper.scanning.discard(phy)
+                if exclusive is not None:
+                    exclusive["done"].set()
         if code:
             raise Refused(err.splitlines()[-1][:100] if err else "scan failed")
         return {"text": out}
+
+    def do_exclusive_start(self, iface, expected_phy, expected_ifindex):
+        iface = self._external(iface)
+        identity = self.system.scan_identity(iface)
+        if (not isinstance(expected_phy, str) or not _NAME.fullmatch(expected_phy) or
+                type(expected_ifindex) is not int or expected_ifindex <= 0 or
+                identity["phy"] != expected_phy or identity["ifindex"] != expected_ifindex):
+            raise Refused("exclusive scan adapter identity changed")
+        phy = identity["phy"]
+        old = self.helper.exclusive.get(phy)
+        if old is not None:
+            if old["owner"] is self:
+                raise Refused("exclusive scan already started")
+            if not old["owner"].closed:
+                raise Refused("busy: adapter has an exclusive scan owner")
+            old["owner"].do_exclusive_release(old["iface"])
+        pending = self.helper.scan_recovery.get(phy)
+        if pending is not None:
+            self.helper.recover_scan(pending)
+        identity = self.system.scan_identity(iface)
+        if identity["phy"] != expected_phy or identity["ifindex"] != expected_ifindex:
+            raise Refused("exclusive scan adapter identity changed")
+        with self.helper.lock:
+            if (phy in self.helper.exclusive or phy in self.helper.scanning or
+                    any(e["phy"] == phy for s in self.helper.sessions for e in s.monitors.values())):
+                raise Refused("busy: adapter has another radio owner")
+            done = threading.Event()
+            done.set()
+            entry = {"owner": self, "iface": iface, "identity": identity, "done": done, "closing": False,
+                     "events": None, "settled": True}
+            self.exclusives[iface] = entry
+            self.helper.exclusive[phy] = entry
+        changed = False
+        try:
+            self.system.scan_safe(iface, identity)
+            if self.system.dev_info(iface)["type"] != "managed":
+                raise Refused("exclusive scans require a managed-type interface")
+            self.helper.remember(strict=True)
+            if not identity["up"]:
+                changed = True  # A timeout can still mean that the command took effect.
+                code, _, _ = self.system.run("ip", "link", "set", iface, "up")
+                if code:
+                    raise Refused("could not enable scan interface")
+            self.system.scan_idle(iface, identity)
+            entry["events"] = self.system.scan_events()
+        except BaseException:
+            # No direct scan has started. Returning the original state to NM is
+            # safe even if this driver cannot prove/abort NM's previous scan.
+            try:
+                if changed:
+                    self.system.scan_restore_link(iface, identity)
+            except BaseException:
+                entry["closing"] = True
+                self.helper.remember()
+                raise
+            else:
+                with self.helper.lock:
+                    self.exclusives.pop(iface, None)
+                    self.helper.exclusive.pop(phy, None)
+                self.helper.remember()
+            raise
+        finally:
+            self.scan_attempts[iface] = identity
+        return {"settled": True}
+
+    def do_exclusive_scan(self, iface, freqs):
+        iface = self._external(iface)
+        if freqs is None:
+            raise Refused("exclusive scan frequencies required")
+        with self.helper.lock:
+            entry = self.exclusives.get(iface)
+            if entry is None or entry["events"] is None or \
+                    self.helper.exclusive.get(entry["identity"]["phy"]) is not entry:
+                raise Refused("exclusive scan ownership required")
+        return self._scan(iface, freqs, exclusive=entry)
+
+    def do_exclusive_release(self, iface):
+        iface = check_name(iface)
+        with self.helper.lock:
+            entry = self.exclusives.get(iface)
+            if entry is None:
+                # This session's start command has completed under self.busy.
+                # An unsupported start sent no scan, and a repeated release is
+                # harmless. Another session's in-flight start is never covered.
+                identity = self.scan_attempts.get(iface)
+                if identity is not None:
+                    current = self.system.scan_identity(iface)
+                    phy = identity["phy"]
+                    if (all(current[k] == identity[k] for k in ("phy", "mac", "ifindex")) and
+                            phy not in self.helper.exclusive and phy not in self.helper.scanning and
+                            phy not in self.helper.scan_recovery):
+                        return {"settled": True}
+                raise Refused("exclusive scan ownership required")
+            entry["closing"] = True
+        if not entry["done"].wait(SCAN_TIMEOUT + 1):
+            raise Refused("exclusive scan release pending")
+        identity = entry["identity"]
+        current = self.system.scan_identity(iface)
+        if any(current[k] != identity[k] for k in ("phy", "mac", "ifindex")):
+            raise Refused("exclusive scan ownership changed")
+        if not self.system.nm_unmanaged(iface):
+            if not entry["settled"]:
+                raise Refused("exclusive scan release pending")
+            # The user's ownership override wins. No abort or link change is
+            # needed when our own matching completion was already observed.
+        else:
+            if entry["events"] is not None:
+                self.system.scan_idle(iface, identity)
+            self.system.scan_restore_link(iface, identity)
+        if entry["events"] is not None:
+            entry["events"].close()
+        with self.helper.lock:
+            self.exclusives.pop(iface, None)
+            if self.helper.exclusive.get(identity["phy"]) is entry:
+                self.helper.exclusive.pop(identity["phy"], None)
+        self.helper.remember()
+        return {"settled": True}
 
     def do_tune(self, iface):
         iface = self._external(iface)
@@ -683,6 +1055,8 @@ class Session:
         if self.system.connected(iface) or self.system.default_route(iface):
             raise Refused("connected to a network")
         with self.helper.lock:
+            if phy in self.helper.exclusive or phy in self.helper.scanning or phy in self.helper.scan_recovery:
+                raise Refused("busy: adapter has a scan owner")
             if self.helper.monitor_count() >= MAX_MONITORS:
                 raise Refused("too many monitors")
             taken = {name for s in list(self.helper.sessions) for name in list(s.monitors)}
@@ -847,6 +1221,11 @@ class Session:
             self._restore()
 
     def _restore(self):
+        for iface in list(self.exclusives):
+            try:
+                self.do_exclusive_release(iface)
+            except Exception:
+                pass  # Keep the reservation and journal until a later checked drain succeeds.
         for vif in list(self.monitors)[::-1]:
             try:
                 self._monitor_stop(vif)
@@ -1776,7 +2155,7 @@ def request_id(raw):
 
 def is_scan(raw):
     try:
-        return parse_request(raw)["cmd"] == "scan"
+        return parse_request(raw)["cmd"] in ("scan", "exclusive_scan")
     except Refused:
         return False
 
@@ -1800,6 +2179,9 @@ class Helper:
         self.state_path = state_path
         self.sessions = []
         self.resets = {}
+        self.scanning = set()
+        self.exclusive = {}
+        self.scan_recovery = {}
         self.clock = time.monotonic
         self.lock = threading.RLock()
         self.last_client = time.monotonic()
@@ -1832,18 +2214,37 @@ class Helper:
                 self.last_client = time.monotonic()
             self.remember()
 
-    def remember(self):
+    def remember(self, strict=False):
         if not self.state_path:
             return
         with self.lock:
             entries = [e for s in self.sessions for e in s.undo_entries()]
-        tmp = self.state_path + ".tmp"
-        try:
-            with open(tmp, "w", encoding="utf-8") as handle:
-                json.dump(entries, handle)
-            os.replace(tmp, self.state_path)
-        except OSError:
-            pass
+            entries += [{"kind": "exclusive", "iface": e["iface"], **e["identity"]}
+                        for e in self.exclusive.values()]
+            entries += list(self.scan_recovery.values())
+            tmp = self.state_path + ".tmp"
+            try:
+                with open(tmp, "w", encoding="utf-8") as handle:
+                    json.dump(entries, handle)
+                    handle.flush()
+                    os.fsync(handle.fileno())
+                os.replace(tmp, self.state_path)
+            except OSError:
+                if strict:
+                    raise Refused("exclusive scan recovery journal unavailable") from None
+
+    def recover_scan(self, entry):
+        iface = entry["iface"]
+        identity = {k: entry[k] for k in ("phy", "mac", "ifindex", "up")}
+        self.system.scan_safe(iface, identity)
+        if not self.system.scan_identity(iface)["up"]:
+            code, _, _ = self.system.run("ip", "link", "set", iface, "up")
+            if code:
+                raise Refused("exclusive scan recovery pending")
+        self.system.scan_idle(iface, identity)
+        self.system.scan_restore_link(iface, identity)
+        self.scan_recovery.pop(identity["phy"], None)
+        self.remember(strict=True)
 
     def recover(self):
         """Put back what an earlier run left when it was killed."""
@@ -1858,13 +2259,22 @@ class Helper:
             try:
                 if not isinstance(entry, dict):
                     continue
-                if entry.get("kind") == "monitor" and _VIF.fullmatch(str(entry.get("vif"))) and \
+                if (entry.get("kind") == "exclusive" and _NAME.fullmatch(str(entry.get("iface"))) and
+                        _NAME.fullmatch(str(entry.get("phy"))) and isinstance(entry.get("mac"), str) and
+                        type(entry.get("ifindex")) is int and entry["ifindex"] > 0 and type(entry.get("up")) is bool):
+                    self.scan_recovery[entry["phy"]] = entry
+                elif entry.get("kind") == "monitor" and _VIF.fullmatch(str(entry.get("vif"))) and \
                         _NAME.fullmatch(str(entry.get("name"))) and _NAME.fullmatch(str(entry.get("phy"))):
                     undo_monitor(self.system, entry)
                 elif entry.get("kind") == "tune" and _NAME.fullmatch(str(entry.get("iface"))) and \
                         entry.get("power_save") in ("on", "off") and self.system.exists(entry["iface"]):
                     self.system.run("iw", "dev", entry["iface"], "set", "txpower", "auto")
                     self.system.run("iw", "dev", entry["iface"], "set", "power_save", entry["power_save"])
+            except Exception:
+                pass
+        for entry in list(self.scan_recovery.values()):
+            try:
+                self.recover_scan(entry)
             except Exception:
                 pass
         self.remember()

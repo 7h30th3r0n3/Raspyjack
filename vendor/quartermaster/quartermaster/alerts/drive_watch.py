@@ -131,12 +131,14 @@ _CID_HINT = {0x034d: "axon", 0x09c8: "flock", 0x0d53: "glasses", 0x01ab: "glasse
              0x03c2: "glasses", 0x08c3: "google_tag", 0x004c: "apple", 0x05a7: "listener",
              0x00ff: "adult", 0x026c: "adult", 0x0027: "adult"}
 _CID_HINT.update((cid, "camera") for cid in recon.CAMERA_COMPANIES)
+_CID_HINT.update((cid, "camera") for cid in recon.CAMERA_MEMBER_COMPANIES)
 _UUID16_HINT = {0xfd44: "airtag", 0xfc81: "axon", 0xfe6b: "axon", 0xfe6c: "axon", 0xfd5a: "samsung_tag",
                 0xfd5f: "glasses", 0xfeb7: "glasses", 0xfeb8: "glasses", 0xfe45: "glasses", 0xfeed: "tile",
                 0xfeec: "tile", 0xfd84: "tile", 0xfcb2: "google_tag", 0xfe33: "google_tag", 0xfe65: "google_tag",
                 0x1101: "skimmer", 0xfeaa: "google_tag", 0xfffa: "drone", 0xfe07: "listener", 0x1900: "adult",
                 0xae8f: "adult"}
 _UUID16_HINT.update((uuid, "hacker") for uuid in range(0x3081, 0x3084))
+_UUID16_HINT.update((uuid, "camera") for uuid in recon.CAMERA_MEMBER_SERVICES)
 _UUID16_HINT.update((uuid, "raven") for uuid in range(0x3100, 0x3501, 0x100))
 _UUID128_HINT = {_uuid_text(recon._FOX): "hacker", _uuid_text(recon._BISCUIT): "hacker",
                  _uuid_text(recon._FLOCK_SERVICE): "flock", _uuid_text(recon._DULT): "google_tag",
@@ -159,7 +161,7 @@ def _name_hint(name):
         return None
     if _NAME_HINT.search(name.lower()) or recon._P2P_CAMERA.fullmatch(name) or recon._V380.fullmatch(name) or \
             name.startswith("SF ") or recon.adult_name(name) or recon.adult_hint(name) or \
-            recon.karr_name(name):
+            recon.karr_name(name) or recon._WARDRIVER_NAME.fullmatch(name):
         return "?"
     return None
 

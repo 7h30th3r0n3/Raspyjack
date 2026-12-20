@@ -51,9 +51,65 @@ flowchart LR
 | `quartermaster` | The CardputerZero launcher, or `quartermaster@<user>.service` on a DIY Pi | The app: UI, scanning, logging, uploads |
 | Radio helper (`packaging/radiod.py`) | systemd socket activation, as a dynamic user | The only privileged code: monitor interfaces, direct scans, radio tuning and the 6 GHz node modes. Whatever a connection changed is put back when it closes, so an app crash never leaves an adapter in monitor mode |
 | Deep scan frame reader (`radio.monitor.run`) | `multiprocessing` with the `spawn` context | Parsing 802.11 frames is CPU-bound; a process of its own keeps the screen and the managed scans smooth |
+| USB connection worker (`radio.autoconnect`) | Wardrive, or explicit USB choices in Recon, as the app user | Temporarily pauses NetworkManager device auto-connect on eligible disconnected USB scanners; restores its changes on normal stop or loss of the app's socket. It never changes saved connection profiles or scan requests |
+| Managed scan worker (`radio.managed_scan`) | An explicitly restricted USB scan worker, as the app user | Owns one temporary NetworkManager Managed lease and the matching exclusive helper session. Orders scan completion, helper cleanup and management restoration, with a private recovery journal |
 | `rtl_adsb`, `rtl_test`, `rtl_fm`, `aplay`, `pw-play` | The app | Existing tools are used for the RTL-SDR and the sound card, so neither runs inside Python. One program at a time reads the stick |
 
 ## Threads inside the app
+
+The USB connection coordinator queues adapter snapshots from Wardrive and explicit USB choices in Recon. Its worker verifies USB
+identity, NetworkManager's unique bus owner and device object, disconnected state and IPv4/IPv6 default
+routes before reserving an adapter. It leaves built-in, connected and routed interfaces alone. A private
+per-user journal records a change before it is attempted. Recovery checks the boot and device identities
+before restoring it. The worker uses existing authorization. Unavailable control does not prevent ordinary
+Auto scans; an explicit subset waits for the required hold. Restoration has an explicit result; a pending
+record is not treated as a successful restore.
+The control is NetworkManager's device-level
+[`Autoconnect` property](https://networkmanager.dev/docs/api/latest/gdbus-org.freedesktop.NetworkManager.Device.html#gdbus-property-org-freedesktop-NetworkManager-Device.Autoconnect),
+which is separate from a saved connection profile's `connection.autoconnect` setting.
+
+Auto retains the ordinary supported-band backend for each selected radio. The earlier experimental
+`radio.allocation` / `radio.scan_roles` high-band proposal is no longer attached by Wardrive at startup
+or hotplug. With Monitor Off, both tri-band USB adapters therefore retain their enabled 2.4, 5 and 6 GHz
+coverage. Monitor, direct-scan and tuning modes retain their separate controls, and physical capability
+reports are never rewritten.
+
+Explicit preferences follow stable hardware identity through `system.radio_choices`. `radio.selected_scan`
+keeps All supported bands on the ordinary managed scan path and gives eligible USB subsets independent
+managed-mode reservations. Explicit adapters are excluded from the monitor planner. A selected subset
+does not silently fall back to excluded bands if acquisition or scanning fails. The ownership and recovery
+machinery remains in place for these selections and unfinished leases from earlier builds.
+
+Acquisition first confirms the connection worker's hold, then starts a separate same-user worker. It
+journals the exact USB kernel identity before setting the runtime NetworkManager Managed property false.
+The radio helper's `exclusive_scan_v1` feature reserves the physical radio across clients and verifies
+that the interface is unassociated, unrouted and unmanaged. The interface remains a normal wireless
+interface; no monitor interface is created. The helper subscribes to scan multicast events before
+triggering the scan, accepts completion only for its own interface index, then dumps the scan cache.
+This avoids the combined `iw scan` command accepting another radio's completion event.
+
+An exclusive scan request and a start request are journaled before being sent. Missing replies are
+uncertain outcomes, not permission to replay or change ownership. Normal cleanup waits for matching
+completion or a checked kernel-idle result before restoring link state and NetworkManager management.
+If cleanup cannot be proved, only the affected scanner waits and its recovery record is retained.
+The helper also journals its link-state changes. On Wardrive or Recon startup, pending recovery runs even
+if the adapter now uses Auto. This includes leases left by the earlier automatic split. The worker re-resolves NetworkManager names against the same
+USB kernel identity: some NetworkManager versions preserve an explicit unmanaged state across a service
+restart. A new daemon name alone does not prove restoration.
+
+The connection worker can reapply its own Autoconnect hold to an unmanaged device only when the separate,
+private managed-scan journal verifies that exact device. This handles a NetworkManager restart resetting
+Autoconnect while management is still leased. Returning to ordinary scanning during a recording requires
+that hold to be confirmed again. Stop and application-exit recovery restore normal connection eligibility.
+None of these workers installs new authorization rules or changes a saved network profile.
+
+Ordinary NetworkManager requests use `radio.nm_scan.Requester`: a private connection per adapter sends
+the same empty `RequestScan` options as an ordinary rescan. Connections are not shared across adapters.
+Only pre-send failure or an explicit unsupported-method rejection permits immediate command-line
+fallback; uncertain requests follow the existing completion and retry deadlines. `ScanEvents` uses
+generation-checked condition notifications to wake the waiting adapter without the old 100 ms polling
+delay. Partial observations, freshness checks and GPS placement retain their existing path. A shorter
+software wait is not proof of a shorter physical scan or a larger network count.
 
 The main thread owns the screen and the keyboard. Everything that waits on a radio, a file or the network has its
 own daemon thread. Results reach the UI through state the screens read each frame, or through `App.call_soon`, which

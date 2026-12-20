@@ -41,6 +41,24 @@ What the Hardware screen says about the stick:
 
 ## HackRF and PortaPack HRF mode (experimental)
 
+Quartermaster 1.5.11 adds **Radio > HackRF > Check**. Opening the page does nothing until
+Check is selected. It checks the selected serial, current user's USB-node permissions, the cooperative
+Quartermaster reservation, and bounded help/version responses from the host tools. A free reservation
+does not prove that another program has released USB. A successful check is not a reception test or
+confirmation of matching Pro firmware and host-library versions. No radio is opened by this check.
+Spectrum-tool availability is reported separately and is optional for aircraft reception.
+
+For the same local report from a CardputerZero terminal:
+
+```sh
+cd /usr/share/APPLaunch/apps/quartermaster
+python3 -m quartermaster.sdr.hackrf_check
+```
+
+Use `--serial` followed by the full 32-character serial when more than one receiver is attached.
+This command does not change the saved aircraft source. Its exit status is 0 when the listed host
+checks pass and 1 when setup is incomplete. A disconnected receiver is an incomplete check, not a fault.
+
 Quartermaster **1.5.6** adds an optional experimental HackRF aircraft source. It receives 1090 MHz ADS-B through the
 existing aircraft decoder, wardrive log and viewer. The default **Aircraft source > Default (RTL / system)**
 keeps the existing RTL-SDR and system-feed behavior. Physical reception and simultaneous scanning performance
@@ -54,6 +72,8 @@ still require acceptance on each host.
    Distribution packages differ; use the distribution or FlightAware installation instructions if the decoder
    is absent. An arbitrary `dump1090` fork is not interchangeable. Quartermaster checks the required file input,
    raw output and version capabilities before opening USB.
+   HackRF Pro requires host tools and libhackrf with Pro support; older distribution packages may predate it.
+   See [isolated HackRF host-tool setup](hackrf-host-tools.md) for a pinned, reversible installation and firmware compatibility limits.
 3. Stop the wardrive and close the aircraft viewer. In **Settings > Aircraft source**, select
    **HackRF (experimental)**. Under **HackRF receiver**, choose the connected serial, or use **Only connected
    HackRF** when exactly one is attached. A saved serial is retained when unplugged and is never silently

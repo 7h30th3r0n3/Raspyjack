@@ -14,6 +14,10 @@ In a terminal on the Cardputer, or over SSH, this command lists the adapters and
 
 ## Hardware screen messages
 
+For a Kali CardputerZero launch that stays at the launcher spinner, see [framebuffer startup diagnostics](framebuffer-startup.md). The reported `FBIOGET_FSCREENINFO` buffer error is a display initialization issue; changing GPS or scan settings does not repair it.
+
+For a listed Wi-Fi adapter that never receives networks, check for a hardware or software radio block in the [Wi-Fi adapter guide](wifi-adapters.md#an-adapter-is-present-but-never-finds-networks). A disconnected radio is not necessarily disabled, and an empty successful scan alone does not prove a fault.
+
 ### Wi-Fi adapters that do not start
 
 An adapter that is plugged in but has not started after 10 seconds gets a line with its name and one of these:
@@ -131,7 +135,7 @@ See the message tables in [Aircraft and LoRa mesh](aircraft-and-lora.md).
 
 | Message | What to do |
 | --- | --- |
-| Waiting for GPS fix | Normal at the start. See [First start](first-start.md#waiting-for-a-gps-fix-nothing-is-logged-until-then). |
+| Waiting for GPS fix | Normal at the start. See [First start](first-start.md#waiting-for-a-gps-fix). |
 | No GPS found. Logging pauses until one has a fix. | Plug in a GPS. |
 | GPS fix lost. Logging pauses until it is back. | Give the GPS a view of the sky. |
 | GPS fix is too weak. Logging waits for a better one. | Wait, or lower **Settings > GPS accuracy needed**. |
@@ -186,11 +190,11 @@ A site's logo that stays a lettered badge is not a fault. The WiGLE and WDGWars 
 - "No Wi-Fi adapter found and Bluetooth is off": plug in an adapter, or turn **Settings > Bluetooth scan** on.
 - "Stop Recon first?": Recon and a wardrive never run together. Confirm to switch.
 
-**Nothing is logged.** The GPS has no fix yet. Nothing is counted or logged until it has. See [First start and the GPS](first-start.md).
+**Nothing is logged.** With **Record without GPS** set to **Off**, nothing is counted or logged before the first usable GPS fix. See [First start and the GPS](first-start.md). To retain local Wi-Fi and Bluetooth observations without coordinates, see [Record without a GPS fix](local-recordings.md).
 
-**The summary says "Nothing: GPS never had a fix".** The wardrive was stopped before the first fix. Start again once the GPS has one.
+**The summary says "Nothing: GPS never had a fix".** With **Record without GPS** set to **Off**, the wardrive was stopped before the first fix. Start again once the GPS has one, or enable an optional [local recording](local-recordings.md) mode for observations without coordinates.
 
-**Adapters keep dropping off, or the hub disconnects.** Not enough power. Use a powered hub of 3 to 4 A, fewer adapters, or smaller ones. See [Power and USB hubs](power.md).
+**Adapters keep dropping off, or the hub disconnects.** Power, cables, hubs, adapter firmware and drivers can all cause disconnects. Check the current boot's kernel messages and the Hardware screen before choosing a remedy; a disconnect alone does not identify the cause. Explicit under-voltage or over-current alarms support checking the power supply and using a suitable powered hub or fewer adapters. See [Wi-Fi availability](wifi-adapters.md#wi-fi-availability) and [Power and USB hubs](power.md).
 
 **Messages ask you to restart once.** The install added permissions that only apply after a restart. Restart the Cardputer once.
 
@@ -247,7 +251,7 @@ See also [Troubleshooting](../diy.md#troubleshooting) in the DIY guide.
 | --- | --- |
 | Restart the Pi once | Restart the Pi with `sudo reboot`. |
 | Update Quartermaster | Install the newest Pi package, as **Updating** under [Good to know](../diy.md#good-to-know) in the DIY guide shows. Run only step 3 of the manual install, then restart the Pi. |
-| Reinstall Quartermaster | Run the commands of step 3 of the [manual install](../diy.md#assemble-and-install-manually), but type the last one with `--reinstall`: `sha256sum --check SHA256SUMS && sudo apt install --reinstall ./quartermaster-pi_1.5.9_all.deb`. Without it, apt does nothing when this version is already installed. Then restart the Pi. |
+| Reinstall Quartermaster | Run the commands of step 3 of the [manual install](../diy.md#assemble-and-install-manually), but type the last one with `--reinstall`: `sha256sum --check SHA256SUMS && sudo apt install --reinstall ./quartermaster-pi_1.5.11_all.deb`. Without it, apt does nothing when this version is already installed. Then restart the Pi. |
 | Radio helper not found. Reinstall the Pi package from GitHub. | Switch the radio helper on with `sudo systemctl enable --now quartermaster-radio.socket`. If the message stays, reinstall the Pi package as the line above shows. |
 
 **Quartermaster closed.** After **Quit** on the menu, Quartermaster stays closed until the Pi starts again. Restart the Pi to open it. If Quartermaster stops because of an error, it opens again by itself after a few seconds.

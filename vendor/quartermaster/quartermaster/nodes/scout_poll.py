@@ -20,6 +20,9 @@ import threading
 
 REQUEST_BYTES = 24
 WIRE_BYTES = 31
+# Only after a complete reply arrived within the physical deadline. This is a
+# bounded host-validation allowance, never extra time to receive serial bytes.
+COMPLETION_SECONDS = .1
 PAYLOAD_BYTES = 21
 COMMAND_BYTES = 6
 MAX_OPAQUE = 240
@@ -68,7 +71,7 @@ class WriteTimeout(TransportError):
 
 
 class TransactionTimeout(TransportError):
-    """The original physical-frame deadline expired."""
+    """The physical-frame deadline or bounded completion check expired."""
 
 
 class Busy(TransportError):
@@ -151,6 +154,9 @@ class Exchange:
     It never writes a retry, drain request, close command or reset after failure.
     An optional bounded host guard runs before the wire deadline starts, with
     no request outstanding. It must not perform serial I/O itself.
+    Once all reply bytes arrived on time, the nonblocking surplus check and
+    validation have a separate 100 ms host budget. The recorded receipt time
+    remains the verified full-read time; later delivery delay is not hidden.
     """
 
     def __init__(self, write, read, monotonic, timeout=0.5, *, before_transaction=None):
@@ -178,16 +184,18 @@ class Exchange:
         self._last_time = value
         return float(value)
 
-    def _time_left(self, start):
+    def _time_left(self, start, *, completed_at=None):
         now = self._now()
-        if now < start or now - start >= self.timeout:
+        origin = start if completed_at is None else completed_at
+        budget = self.timeout if completed_at is None else COMPLETION_SECONDS
+        if now < origin or now - origin >= budget:
             elapsed = round(min(999.999, max(0.0, now - start)) * 1000)
             # Bound the diagnostic and never include payload bytes or session IDs.
             timings = ", ".join("%dB at %dms" % pair for pair in self._bursts[:4])
             raise TransactionTimeout("Transaction expired during %s (%d ms, %d/%d reply bytes) %s%s" %
                                  (self._phase, elapsed, self._received, WIRE_BYTES, self._kind,
                                   " [" + timings + "]" if timings else ""))
-        return self.timeout - (now - start)
+        return budget - (now - origin)
 
     def transact(self, request, kinds, sequence=0, fragment=0, *, no_reply=False):
         if not self._lock.acquire(blocking=False):
@@ -228,16 +236,22 @@ class Exchange:
                 if len(chunk) > remaining:
                     raise TransportError("Extra bytes after the one permitted reply")
                 incoming.extend(chunk)
+            # The successful post-read deadline check above observed all 31
+            # bytes before 500 ms. A later scheduling pause must not rewrite
+            # that receipt time or grant a late/partial reply extra wire time.
+            received_at = self._last_time
             self._phase = "surplus check"
             surplus = self.read(1, 0.0)
-            self._time_left(start)
+            self._time_left(start, completed_at=received_at)
             if type(surplus) is not bytes or surplus:
                 raise TransportError("Unexpected bytes after the completed reply")
+            self._phase = "reply validation"
             frame = Frame.decode(bytes(incoming))
             expected_sequence = sequence.get(frame.kind) if isinstance(sequence, dict) else sequence
             require(frame.session == request.session and frame.kind in kinds and
                     frame.sequence == expected_sequence and frame.fragment == fragment, "Unexpected reply identity")
-            return Reply(frame, start, self._now())
+            self._time_left(start, completed_at=received_at)
+            return Reply(frame, start, received_at)
         except BaseException as exc:
             # Fixed codes only: UI status must never expose exception payloads.
             if not self.failure_reason:

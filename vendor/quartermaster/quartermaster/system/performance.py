@@ -10,12 +10,39 @@ import threading
 import time
 
 from quartermaster import __version__
+from quartermaster.system.scan_status import SCAN_OUTCOMES, checked_failure
 
 MAX_RADIOS = 16
 MAX_BYTES = 64 * 1024
 MAX_DEPTH = 12
 MAX_FREQUENCIES = 512
 COUNTERS = ("observations", "new", "with_fix", "without_fix", "filtered", "waiting", "late", "errors")
+CHANNEL_PRIORITY_STATES = ("no-history", "incompatible", "no-adapter", "pending", "active", "failed", "stopped")
+
+
+def channel_priority_snapshot(status):
+    """Keep bounded optional scheduling evidence, never radio or observation identities."""
+    if not isinstance(status, dict) or status.get("state") not in CHANNEL_PRIORITY_STATES:
+        return None
+    out = {"state": status["state"]}
+    if status.get("phase") in ("full", "priority"):
+        out["phase"] = status["phase"]
+    for key in ("full_sweeps", "priority_sweeps", "priority_passes", "history_channels"):
+        value = status.get(key)
+        if type(value) is int and 0 <= value <= 1_000_000:
+            out[key] = value
+    age = status.get("full_age_seconds")
+    if type(age) in (int, float) and 0 <= age <= 31_536_000 and math.isfinite(age):
+        out["full_age_seconds"] = round(age, 1)
+    if type(status.get("history_truncated")) is bool:
+        out["history_truncated"] = status["history_truncated"]
+    failure = checked_failure({"phase": status.get("failure_phase"), "category": status.get("failure_category")})
+    if failure:
+        out["failure_phase"], out["failure_category"] = failure["phase"], failure["category"]
+    if status.get("ordinary_restored") is True or status.get("reason") == \
+            "Popular channels unavailable; ordinary scans restored":
+        out["ordinary_restored"] = True
+    return out
 
 
 def radio_info(adapter):
@@ -85,6 +112,10 @@ def _report(found):
         if not isinstance(found["version"], str) or len(found["version"]) > 64:
             raise ValueError("Invalid performance version")
         clean["version"] = found["version"]
+    if "channel_priority" in found:
+        priority = channel_priority_snapshot(found["channel_priority"])
+        if priority is not None:
+            clean["channel_priority"] = priority
     if "radios" in found:
         radios = found["radios"]
         if not isinstance(radios, list) or len(radios) > MAX_RADIOS + 1:
@@ -96,6 +127,12 @@ def _report(found):
             item = {}
             _numbers(radio, item, COUNTERS + ("sweeps", "scan_errors"),
                      ("sweep_seconds", "sweep_max", "processing_seconds"))
+            if "scan_outcomes" in radio:
+                outcomes = radio["scan_outcomes"]
+                if not isinstance(outcomes, dict) or any(key not in SCAN_OUTCOMES for key in outcomes):
+                    raise ValueError("Invalid scan outcomes")
+                item["scan_outcomes"] = {}
+                _numbers(outcomes, item["scan_outcomes"], SCAN_OUTCOMES)
             for key, pattern in (("name", r"(?:Radio [0-9]{1,2}|Monitor pool)"),
                                  ("driver", r"[A-Za-z0-9_-]{0,32}"),
                                  ("usb_id", r"(?:[0-9a-fA-F]{4}:[0-9a-fA-F]{4})?")):
@@ -261,11 +298,15 @@ class DrivePerformance:
                 radio[key] += counts.get(key, 0)
             radio["processing_seconds"] += max(0.0, seconds)
 
-    def sweep(self, adapter, seconds, success):
+    def sweep(self, adapter, seconds, success, *, outcome=None):
         with self.lock:
             if self.ended is not None:
                 return
             radio = self._radio(adapter)
+            if outcome in SCAN_OUTCOMES:
+                measured = radio.setdefault("scan_outcomes", {key: 0 for key in SCAN_OUTCOMES})
+                if success:
+                    measured[outcome] += 1
             if success:
                 radio["sweeps"] += 1
                 radio["sweep_seconds"] += max(0.0, seconds)
@@ -313,6 +354,9 @@ class DrivePerformance:
             now = self.clock() if self.ended is None else self.ended
             extra = max(0.0, now - self.gps_at) if self.gps_at is not None and not self.gps_ok else 0.0
             radios = [dict(r, bands=list(r["bands"])) for r in self.radios.values()]
+            for radio in radios:
+                if "scan_outcomes" in radio:
+                    radio["scan_outcomes"] = dict(radio["scan_outcomes"])
             return {"schema": 1, "version": __version__, "complete": self.ended is not None,
                     "seconds": max(0.0, now - self.started) if self.started is not None else 0.0,
                     "gps_missing_seconds": self.gps_missing + extra,

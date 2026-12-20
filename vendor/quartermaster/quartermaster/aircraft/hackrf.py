@@ -171,7 +171,7 @@ def _close(stream):
             pass
 
 
-def _capture(argv, launcher, timeout):
+def _capture(argv, launcher, timeout, cancelled=None):
     """Help/version only, bounded in both bytes and time, including descendants."""
     child = launcher(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                      close_fds=True, start_new_session=True, bufsize=0)
@@ -182,6 +182,8 @@ def _capture(argv, launcher, timeout):
             ready.register(child.stdout, selectors.EVENT_READ)
             until = time.monotonic() + timeout
             while time.monotonic() < until:
+                if cancelled is not None and cancelled():
+                    raise Unavailable("Check cancelled")
                 for key, _ in ready.select(min(POLL, max(0.0, until - time.monotonic()))):
                     block = os.read(key.fd, min(CHUNK, HELP_LIMIT + 1 - len(data)))
                     if not block:
@@ -198,15 +200,15 @@ def _capture(argv, launcher, timeout):
         _close(child.stdout)
 
 
-def probe(transfer, decoder, *, launcher=subprocess.Popen, timeout=3.0):
+def probe(transfer, decoder, *, launcher=subprocess.Popen, timeout=3.0, cancelled=None):
     """Validate the known FlightAware 2.4 MS/s input/stdout contract without RF.
 
 No arbitrary dump1090 fork is assumed compatible merely because it accepts raw
 input. Both help and version requests occur before acquiring or opening USB.
 """
     try:
-        help_transfer = _capture([str(transfer), "-h"], launcher, timeout)
-        help_decoder = _capture([str(decoder), "--help"], launcher, timeout)
+        help_transfer = _capture([str(transfer), "-h"], launcher, timeout, cancelled)
+        help_decoder = _capture([str(decoder), "--help"], launcher, timeout, cancelled)
     except (OSError, subprocess.SubprocessError) as exc:
         raise Unavailable("Install compatible hackrf and dump1090-fa tools: %s" % type(exc).__name__) from exc
     for option in ("-d", "-r", "-f", "-s", "-b", "-a", "-p", "-l", "-g"):
@@ -220,7 +222,7 @@ input. Both help and version requests occur before acquiring or opening USB.
     if not re.search(r"--raw[^\n]*(?:hex|messages)", help_decoder, re.I) or "stdin" not in help_decoder.lower():
         raise Unavailable("The decoder does not advertise the required stdin and raw stdout contract")
     try:
-        version = _capture([str(decoder), "--version"], launcher, timeout)
+        version = _capture([str(decoder), "--version"], launcher, timeout, cancelled)
     except (OSError, subprocess.SubprocessError) as exc:
         raise Unavailable("The decoder could not confirm its version") from exc
     if "dump1090-fa" not in version.lower():
@@ -296,7 +298,7 @@ no synthetic pid: use stop(), not a legacy single-process killpg operation.
     def stop(self):
         finished = self._thread is None or not self._thread.is_alive()
         self._stop.set()
-        if self._thread is not None:
+        if self._thread is not None and self._thread.ident is not None:
             self._thread.join(4 * STOP_WAIT + 2 * POLL)
             if self._thread.is_alive():
                 _signal(self._children, signal.SIGKILL)

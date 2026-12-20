@@ -40,12 +40,22 @@ def busy(app):
     return worker is not None and worker.is_alive()
 
 
+def _cancelled_text(app, *, compact=False):
+    text = ui_message("Check cancelled") if compact else ui_message("Scout connection was cancelled")
+    if scout_gpio.recovery_required(app):
+        detail = ui_message("Recovery required. No automatic retry.") if compact else \
+            ui_message("Scout link needs recovery before reconnecting.")
+        text = str(text) + " · " + str(detail)
+    return text
+
+
 class ScoutLink(Screen):
     title = ui_message("SCOUT CAP")
     refresh = .5
 
     def __init__(self):
         self.worker = None
+        self.connector = None
         self.cancel = threading.Event()
         self.error = ""
         self.recovering = False
@@ -74,9 +84,16 @@ class ScoutLink(Screen):
         connector = ScoutConnector(cardputer=True, enabled=True, profile=app._scout_profile,
                                    cancelled=self.cancel.is_set, scan_band=app.cfg.get("scout_scan_band", "5"),
                                    rails=getattr(app.gps, "rails", None), recovery=recovery)
+        self.connector = connector
 
         def finish(node_id, error):
             if self.cancel.is_set():
+                latest = getattr(app, "_scout_link_worker", None) is self.worker
+                self.worker = None
+                if app.running and latest and (not isinstance(app.screen, ScoutLink) or app.screen is self):
+                    detail = _cancelled_text(app, compact=True) if not error or error == "Scout connection was cancelled" else \
+                        scout_gpio.scout_error(error)
+                    app.toast(detail, AMBER, 5)
                 return
             self.worker = None
             self.error = error
@@ -98,8 +115,7 @@ class ScoutLink(Screen):
             finally:
                 if self.cancel.is_set():
                     app.nodes.disconnect_scout()
-                else:
-                    app.call_soon(lambda: finish(node_id, error))
+                app.call_soon(lambda: finish(node_id, error))
 
         self.worker = threading.Thread(target=run, name="scout-gpio-connect", daemon=True)
         app._scout_link_worker = self.worker
@@ -122,17 +138,31 @@ class ScoutLink(Screen):
         c.text((95, TOP + 28), gps, font("bold", 10), color)
         c.text((10, TOP + 48), ui_message("C5 link"), font("ui", 10), MUTED)
         interrupted = scout_gpio.recovery_required(app)
-        word = (ui_message("Recovering…") if self.recovering else ui_message("Connecting…")) if self.worker else \
-            ui_message("Interrupted") if interrupted else ui_message("Not connected")
+        progress = self.connector.progress_snapshot() if self.worker and self.connector is not None else {}
+        remaining = progress.get("remaining_seconds")
+        waiting = self.recovering and progress.get("phase") == "waiting" and remaining != 0
+        if self.worker:
+            if waiting:
+                word = ui_message("Recovering…")
+            elif progress.get("phase") == "preparing":
+                word = ui_message("Checking…")
+            else:
+                word = ui_message("Connecting…")
+            if waiting and remaining is not None:
+                word = str(word) + " %ds" % remaining
+        else:
+            word = ui_message("Interrupted") if interrupted else ui_message("Not connected")
         c.text((95, TOP + 48), word, font("bold", 10), AMBER if interrupted else GOLD)
         if self.worker:
             detail = (ui_message("Waiting for the old C5 session to expire. Recovery takes about 32 seconds.")
-                      if self.recovering else ui_message("Verifying the installed node firmware. GPS keeps running."))
+                      if waiting else ui_message("Verifying the installed node firmware. GPS keeps running."))
         else:
             detail = scout_gpio.blocked(app, recovery=interrupted) or (
                 ui_message("Press OK to recover the C5 connection. GPS keeps running.") if interrupted else
                 ui_message("Press OK to connect the reviewed node firmware."))
         detail = scout_gpio.scout_error(self.error) or detail
+        if self.error == "Scout connection was cancelled" and interrupted:
+            detail = _cancelled_text(app)
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:3]):
             c.text((10, TOP + 73 + index * 13), line, font("ui", 10), AMBER if interrupted or self.error else MUTED)
         footer = ui_message("Saved node settings are unchanged.") if interrupted else ui_message("Factory firmware needs a separate status check.")

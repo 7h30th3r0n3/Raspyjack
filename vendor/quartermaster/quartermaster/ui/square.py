@@ -25,6 +25,7 @@ from quartermaster.ui.node_screen import NodeMenu
 from quartermaster.ui.radio_screens import RadioMenu
 from quartermaster.ui.screens.radio_assignments import RadioAssignments
 from quartermaster.ui.stats_screen import StatsPages
+from quartermaster.ui.wifi_text import network_title, radio_details
 
 
 HANDHELD_RECON = (recon_screens.Recon, recon_screens.Categories, recon_screens.ReconDetail, recon_screens.Finder)
@@ -41,6 +42,7 @@ class SquareUI:
         self.body = font("ui", 15 if self.large else 11)
         self.small = font("ui", 12 if self.large else 9)
         self.bold = font("bold", 16 if self.large else 11)
+        self.home_visible = 6 if self.large else 4
         self.screen = None
 
     def sync(self, screen):
@@ -314,13 +316,8 @@ class SquareUI:
                 delta = -1 if name in ("UP", "LEFT") else 1
                 screen.index = (screen.index + delta) % len(screen.TILES)
             else:
-                rows = (len(screen.TILES) + 1) // 2
-                col, row = divmod(screen.index, rows)
-                if name in ("UP", "DOWN"):
-                    row = (row + (1 if name == "DOWN" else -1)) % min(rows, len(screen.TILES) - col * rows)
-                else:
-                    col = int(name == "RIGHT" and row + rows < len(screen.TILES))
-                screen.index = col * rows + row
+                delta = {"UP": -1, "DOWN": 1, "LEFT": -self.home_visible, "RIGHT": self.home_visible}[name]
+                screen.index = max(0, min(len(screen.TILES) - 1, screen.index + delta))
             return True
         failed = isinstance(screen, screens.Flashing) and screen.job.state == "failed"
         if (failed or isinstance(screen, (screens.Confirm, screens.Summary))) and name in ("UP", "DOWN"):
@@ -398,46 +395,49 @@ class SquareUI:
         c.text((x, y + 1), detail, self.small, color, width=self.size - x - 5)
 
     def hat_home(self, c, app, screen, banners):
-        """Two columns with a single live status strip. Only query the focused tile."""
-        gap, edge, icon = (4, 5, 20) if self.large else (2, 2, 11)
-        rows = (len(screen.TILES) + 1) // 2
-        top = self.top
+        """A bounded single-column list with one live status strip for the focused action."""
+        edge, row = (5, 25) if self.large else (2, 16)
+        top = self.top + 2
         bottom = self.bottom - ((2 if self.large else 10) if current_language() != "en" else 0)
-        status = bottom - (30 if self.large else 16)
+        status = bottom - (25 if self.large else 16)
         message, color, at_top = self.notice_text(app, banners)
         if message:
             lines = c.wrap(message, self.size - 10, self.small)[:3]
             height = len(lines) * (self.small.size + 3) + 4
             if at_top:
-                top = max(top, height)
+                self.notice_box(c, lines, color, top)
+                top += height + 1
                 status = bottom
-                self.notice_box(c, lines, color, 0)
             else:
-                status = bottom - height
-                self.notice_box(c, lines, color, status)
-            if not self.large and len(lines) == 3:
-                gap = 1
-        width = (self.size - edge * 2 - gap) // 2
-        height = (status - top - gap) // rows
-        face = font("bold", 15 if self.large else 9)
-        for index, (_, label, symbol) in enumerate(screen.TILES):
-            col, row = divmod(index, rows)
-            x = edge + col * (width + gap)
-            y = top + gap + row * height
-            center = y + (height - gap) // 2
+                status = bottom - height - 1
+                self.notice_box(c, lines, color, status + 1)
+        count = max(1, (status - top) // row)
+        self.home_visible = count
+        screen.index = max(0, min(len(screen.TILES) - 1, screen.index))
+        first = max(0, min(screen.index - count // 2, len(screen.TILES) - count))
+        face = font("bold", 15 if self.large else 11)
+        icon = 14 if self.large else 10
+        for index in range(first, min(first + count, len(screen.TILES))):
+            _, label, symbol = screen.TILES[index]
+            y = top + (index - first) * row
+            center = y + (row - 2) // 2
             active = screen.index == index
             live = (label == "Wardrive" and app.wardriving) or (label == "Recon" and app.recon_running)
             ink = GOLD_INK if active else TEXT
-            c.rect((x, y, x + width - 1, y + height - gap - 1), fill=GOLD if active else SURFACE,
-                   outline=GOLD if active else LINE, radius=5 if self.large else 3)
+            c.rect((edge, y, self.size - edge - 3, y + row - 3), fill=GOLD if active else SURFACE,
+                   radius=4 if self.large else 3)
             size = icon if symbol != "node" else icon * 3 // 4
-            pad = 7 if self.large else 3
             if symbol in ("folder", "chip"):
                 symbol = "hat-" + symbol
-            icons.draw(c, "record" if live else symbol, x + pad, center - size // 2, size,
+            icons.draw(c, "record" if live else symbol, edge + 5, center - size // 2, size,
                        ink if active else RED if live else GOLD)
-            offset = pad + icons.width(symbol, size) + (6 if self.large else 2)
-            c.text((x + offset, center), label, face, ink, width=width - offset - 1, anchor="lm")
+            left = edge + icon + 11
+            c.text((left, center), label, face, ink, width=self.size - left - edge - 8, anchor="lm")
+        if len(screen.TILES) > count:
+            track = count * row - 3
+            c.line((self.size - 2, top, self.size - 2, top + track), fill=LINE)
+            c.line((self.size - 2, top + first * track // len(screen.TILES), self.size - 2,
+                    top + (first + count) * track // len(screen.TILES)), fill=GOLD)
         if message:
             return
         detail, color = screen.subtitle(screen.TILES[screen.index][1], app)
@@ -445,7 +445,90 @@ class SquareUI:
         c.put((self.size // 2, (status + bottom) // 2), c.fit(detail, self.size - 8, self.small),
               self.small, color, "mm")
 
+    def hat_metric(self, c, label, value, color, y, height):
+        """Keep the exact counter legible before giving the label its remaining space."""
+        number = format(value, ",")
+        label_face = self.body if height >= 18 else self.small
+        metric = font("bold", (28 if self.large else 18) if height >= 24 else
+                      (18 if self.large else 12) if height >= 16 else 9)
+        while metric.size > 8 and c.text_width(number, metric) + c.text_width(label, label_face) > self.size - 20:
+            metric = font("bold", metric.size - 1)
+        while label_face.size > 7 and c.text_width(number, metric) + c.text_width(label, label_face) > self.size - 20:
+            label_face = font("ui", label_face.size - 1)
+        c.rect((2, y, self.size - 3, y + height - 2), fill=SURFACE, radius=3)
+        c.rect((3, y + 2, 4, y + height - 4), fill=color)
+        center = y + (height - 1) // 2
+        room = self.size - 18 - int(c.text_width(number, metric))
+        c.text((8, center), label, label_face, TEXT, width=room, anchor="lm")
+        c.put((self.size - 7, center), number, metric, color, "rm")
+
+    def hat_wardrive(self, c, app, screen, banners):
+        """DIY totals without a network ticker. Rendering never changes collection or filtering."""
+        if app.drive is None:
+            return
+        s = app.drive.status()
+        screen.notices(app, s)
+        y, bottom = self.top + 2, self.bottom
+        message, color, at_top = self.notice_text(app, banners)
+        if message:
+            lines = c.wrap(message, self.size - 10, self.small)[:3]
+            height = len(lines) * (self.small.size + 3) + 4
+            if at_top:
+                self.notice_box(c, lines, color, y)
+                y += height + 1
+            else:
+                bottom -= height + 1
+                self.notice_box(c, lines, color, bottom + 1)
+        if s["waiting_for_fix"]:
+            y = self.paragraph(c, ui_message("Waiting for GPS fix"), y, AMBER, end=bottom)
+            self.paragraph(c, join_messages(" ", screens.gps_wait(app, s)), y + 2, MUTED,
+                           end=bottom, face=self.small)
+            return
+        lora_only = screen.lora_only or s.get("lora_only")
+        if lora_only:
+            counts = [(ui_message("Mesh nodes"), s.get("mesh") or 0, GREEN),
+                      (ui_message("Packets heard"), (s.get("lora") or {}).get("packets", 0), CYAN)]
+        else:
+            counts = [("Wi-Fi", s["wifi"], GOLD), (ui_message("Bluetooth"), s["ble"], CYAN),
+                      (ui_message("Total found"), s["wifi"] + s["ble"], GREEN)]
+        extras = []
+        if s.get("aircraft") is not None:
+            extras.append(ui_message("Aircraft %d") % s["aircraft"])
+        if not lora_only and s.get("mesh") is not None:
+            extras.append(ui_message("%d mesh") % s["mesh"])
+        nodes = s.get("active_nodes", sum(1 for a in s["adapters"] if a.get("method") == "node"))
+        if nodes:
+            extras.append(screens.plural(nodes, "node"))
+        if lora_only and (s.get("lora") or {}).get("detail"):
+            extras.append(s["lora"]["detail"])
+        warning = screen.warning(app, s)
+        reserve = self.small.size + 3 if warning or extras else 0
+        header = min(20 if self.large else 13, max(10, (bottom - y - reserve) // (len(counts) + 2)))
+        face = self.body if header >= 18 else self.small
+        timer = clock(s["elapsed"])
+        c.text((5, y), timer, face, GOLD)
+        fix = s["gps"].get("valid")
+        gps = ui_message("GPS fix") if fix else ui_message("No fix")
+        gps = c.fit(gps, self.size - 15 - c.text_width(timer, face), self.small)
+        right = self.size - 5
+        # Some shaped fonts extend past their advance width, even at a right anchor.
+        right -= max(0, c.ink((right, y), gps, self.small, "ra")[1] - right)
+        c.text_right(right, y, gps, self.small, GREEN if fix else AMBER)
+        y += header
+        height = min(48 if self.large else 26, max(10, (bottom - y - reserve) // len(counts)))
+        for label, value, color in counts:
+            self.hat_metric(c, label, value, color, y, height)
+            y += height
+        if bottom - y < self.small.size + 2:
+            return
+        if warning:
+            self.paragraph(c, warning[0], y, warning[1], end=bottom, face=self.small)
+        elif extras:
+            self.paragraph(c, join_messages(" · ", extras), y, GOLD, end=bottom, face=self.small)
+
     def wardrive(self, c, app, screen, banners=()):
+        if not self.handheld:
+            return self.hat_wardrive(c, app, screen, banners)
         if app.drive is None:
             return
         s = app.drive.status()
@@ -510,8 +593,18 @@ class SquareUI:
         limit = (bottom - y) // (self.small.size + 3)
         if limit > 0:
             for device in app.drive.tracker.recent(limit, screen.KINDS[screen.filter]):
-                c.text((5, y), device.name or device.mac, self.small, TEXT, width=self.size - 10)
+                if y + self.small.size + 3 > bottom:
+                    break
+                wifi = device.kind == "WIFI"
+                title = network_title(device.name, getattr(device, "previous_name", ""), device.mac) if wifi else \
+                    device.name or device.mac
+                c.text((5, y), title, self.small, MUTED if wifi and not device.name else TEXT,
+                       width=self.size - 10)
                 y += self.small.size + 3
+                if wifi and not device.name and y + self.small.size + 3 <= bottom:
+                    c.text((5, y), radio_details(device.band, device.channel, device.security, device.rssi),
+                           self.small, MUTED, width=self.size - 10)
+                    y += self.small.size + 3
 
     def confirm(self, c, screen):
         y = self.paragraph(c, screen.title, 4, GOLD, face=self.bold)
@@ -654,7 +747,7 @@ class SquareUI:
                   bottom=self.bottom - self.row)
         active, y = files[screen.index], self.bottom - self.row
         tag, color = ("REC", RED) if active["active"] else ("AIR", GOLD) if active.get("aircraft") else \
-            ("MESH", CYAN) if active.get("mesh") else ("", GOLD)
+            ("MESH", CYAN) if active.get("mesh") else ("LOCAL", AMBER) if active.get("local") else ("", GOLD)
         x = 5 + (c.text((5, y), tag, self.small, color) + 8 if tag else 0)
         x += c.text((x, y), screens.size_text(active["size"]), self.small, GOLD) + 8
         if not active["active"]:
@@ -887,8 +980,6 @@ class SquareUI:
         elif isinstance(screen, screens.Wardrive):
             self.wardrive(c, app, screen, banners)
             foot = "OK stop · K3 actions"
-            if not self.handheld and not screen.lora_only and screen.filter != "all":
-                foot = "↔ " + screen.LABEL[screen.filter] + " · OK " + ui_message("Stop").lower()
         elif isinstance(screen, screens.Confirm):
             c.rect((0, 0, self.size, self.bottom), fill=BG)
             self.confirm(c, screen)

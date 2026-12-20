@@ -635,25 +635,48 @@ def calm(cpu, which=shutil.which):
 def end(proc, kill=None, wait=STOP_WAIT):
     """Stop the decoder and everything it started: SIGTERM, then SIGKILL after `wait` seconds."""
     kill = kill or os.killpg
-    with _children_lock:
-        _children.discard(proc)
-    if isinstance(proc, hackrf.Transport):
-        proc.stop()
-        return
-    if proc.poll() is not None:
-        return
-    for sig, seconds in ((signal.SIGTERM, wait), (signal.SIGKILL, 1.0)):
-        try:
-            kill(proc.pid, sig)
-        except ProcessLookupError:
+    try:
+        if isinstance(proc, hackrf.Transport):
+            proc.stop()
             return
+        if proc.poll() is not None:
+            return
+        for sig, seconds in ((signal.SIGTERM, wait), (signal.SIGKILL, 1.0)):
+            try:
+                kill(proc.pid, sig)
+            except ProcessLookupError:
+                return
+            except OSError:
+                (proc.terminate if sig == signal.SIGTERM else proc.kill)()
+            try:
+                proc.wait(seconds)
+                return
+            except subprocess.TimeoutExpired:
+                continue
+    finally:
+        # Retain failed stops for a later retry, including interpreter cleanup.
+        if proc.poll() is not None:
+            with _children_lock:
+                _children.discard(proc)
+
+
+def end_reader(proc, listener, kill=None):
+    """Stop a raw receiver and drain its reader; keep ownership until both exit."""
+    if proc is not None:
+        end(proc, kill)
+    if listener is not None and listener.ident is not None:
+        listener.join(STOP_WAIT)
+    if (proc is not None and proc.poll() is None) or (listener is not None and listener.is_alive()):
+        return False
+    stream = getattr(proc, "stdout", None)
+    if stream is not None:
+        try:
+            stream.close()
         except OSError:
-            (proc.terminate if sig == signal.SIGTERM else proc.kill)()
-        try:
-            proc.wait(seconds)
-            return
-        except subprocess.TimeoutExpired:
-            continue
+            pass
+    if isinstance(proc, hackrf.Transport):
+        proc.close()
+    return True
 
 
 def end_all():
@@ -748,6 +771,8 @@ class Receiver:
         self._stop = threading.Event()
         self._thread = None
         self._lock = threading.Lock()
+        self._ending = False
+        self._cleanup = threading.RLock()
 
     @property
     def count(self):
@@ -895,6 +920,9 @@ class Receiver:
     def _watch(self):
         """Notice that the decoder ended, that the system's copy went quiet, or that the GPS has a fix for a readsb
         started without one: it is started again with the position, so that its own range check works."""
+        if self._ending:
+            self._end()
+            return
         proc = self.proc
         if proc is not None and proc.poll() is None and not self._plugged():
             self._unplugged = True
@@ -927,14 +955,17 @@ class Receiver:
         found = system_feed(self.feeds, self.clock())
         if found is not None:
             self.feed, self.state = found, SYSTEM
+            self._source_detail = ""
             return
         if not self.dongles():
             self.state, self._unplugged = NO_DONGLE, True
+            self._source_detail = ""
             return
         rtl_adsb = find_rtl_adsb(self.which)
         readsb = "" if rtl_adsb else find_readsb(self.which)
         if not rtl_adsb and not (readsb and reads_rtlsdr(readsb, self.runner)):
             self.state = NO_TOOLS
+            self._source_detail = ""
             return
         if self._failed_at is not None and not self._unplugged and time.monotonic() - self._failed_at < RETRY_SECONDS:
             return
@@ -944,7 +975,7 @@ class Receiver:
                 self._listen(rtl_adsb)
             else:
                 self._launch(readsb)
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, RuntimeError):
             faults.note("Starting the aircraft decoder")
             self.state, self._failed_at = FAILED, time.monotonic()
 
@@ -978,22 +1009,14 @@ class Receiver:
             return
         try:
             proc = hackrf.Transport(tools, device["serial"], prefix=calm(None, self.tools), launcher=self.launcher)
-        except (hackrf.Unavailable, OSError, subprocess.SubprocessError) as exc:
+            self._said, self._binary = None, tools.decoder
+            self._start_reader(proc, "hackrf-adsb")
+        except (hackrf.Unavailable, OSError, subprocess.SubprocessError, RuntimeError) as exc:
             self.state = BUSY if isinstance(exc, hackrf.Busy) else FAILED
             self._source_detail = str(exc) if isinstance(exc, hackrf.Unavailable) else "Could not start HackRF reception"
             self._failed_at = time.monotonic()
             return
-        with _children_lock:
-            _children.add(proc)
-        decoder = mode_s.Decoder()
-        fix = self.gps.snapshot()
-        decoder.receiver = self._here(fix, self._time(fix))
-        listener = threading.Thread(target=self._hear, args=(proc.stdout, decoder), daemon=True, name="hackrf-adsb")
-        self.proc, self.decoder, self._listener = proc, decoder, listener
-        self.feed, self.state, self._blind = None, RUNNING, False
-        self._said, self._binary = None, tools.decoder
         self._hackrf_serial, self._source_detail = device["serial"], "Listening with HackRF (experimental)"
-        listener.start()
 
     def _listen(self, binary):
         out = _own_dir(self.out or run_dir())
@@ -1002,15 +1025,27 @@ class Receiver:
             proc = self.launcher(rtl_command(binary, self._prefix()), stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=log, cwd=str(out), close_fds=True,
                                  start_new_session=True)
-        with _children_lock:
-            _children.add(proc)
-        decoder = mode_s.Decoder()
-        fix = self.gps.snapshot()
-        decoder.receiver = self._here(fix, self._time(fix))
-        listener = threading.Thread(target=self._hear, args=(proc.stdout, decoder), daemon=True, name="rtl_adsb")
-        self.proc, self.decoder, self._listener, self._said, self._binary = proc, decoder, listener, said, binary
-        self.feed, self.state, self._blind = None, RUNNING, False
-        listener.start()
+        self._said, self._binary = said, binary
+        self._start_reader(proc, "rtl_adsb")
+
+    def _start_reader(self, proc, name):
+        with self._cleanup:
+            self.proc, self.feed, self._blind = proc, None, False
+            with _children_lock:
+                _children.add(proc)
+            try:
+                self.decoder = decoder = mode_s.Decoder()
+                fix = self.gps.snapshot()
+                decoder.receiver = self._here(fix, self._time(fix))
+                self._listener = threading.Thread(target=self._hear, args=(proc.stdout, decoder),
+                                                  daemon=True, name=name)
+                self._listener.start()
+            except BaseException:
+                self.state, self._failed_at = FAILED, time.monotonic()
+                self._source_detail = "Could not start the aircraft reader"
+                self._end()
+                raise
+            self.state, self._source_detail = RUNNING, ""
 
     def _hear(self, stream, decoder):
         try:
@@ -1048,32 +1083,28 @@ class Receiver:
             _children.add(proc)
         self.proc, self.feed, self.state, self._blind = proc, feed, RUNNING, here is None
         self.decoder, self._said, self._binary = None, said, binary
+        self._source_detail = ""
 
     def _end(self):
-        proc, self.proc = self.proc, None
-        listener, self._listener = self._listener, None
-        if proc is not None:
-            end(proc, self.kill)
-            if self.state in (RUNNING, SYSTEM):
+        with self._cleanup:
+            self._ending = True
+            ended = end_reader(self.proc, self._listener, self.kill)
+            if self.proc is not None and self.state in (RUNNING, SYSTEM):
                 self.feed = None
-        if listener is not None:
-            listener.join(STOP_WAIT)
             # The last complete frames may still be in the pipe when Stop is
             # pressed. Merge them through the normal gate before discarding
             # the decoder, just as for an unexpected receiver exit.
             try:
-                self._heard()
+                if self.decoder is not None:
+                    self._heard()
             except Exception:
                 faults.note("Aircraft")
-            self.decoder = None
-            stream = getattr(proc, "stdout", None)
-            if stream is not None and not listener.is_alive():
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-                if isinstance(proc, hackrf.Transport):
-                    proc.close()
+            if not ended:
+                self.state = FAILED
+                self._source_detail = "The aircraft receiver is still stopping"
+                return
+            self.proc = self._listener = self.decoder = None
+            self._ending = False
 
     def _read(self):
         if self.decoder is not None:

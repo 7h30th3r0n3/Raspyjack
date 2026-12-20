@@ -23,6 +23,7 @@ def scout_error(value):
         ui_message('GPIO connection changed. Try again.'),
         ui_message('Returning the Scout to idle was not confirmed.'),
         ui_message('Check cancelled'),
+        ui_message('Scout connection was cancelled'),
         ui_message('Check unavailable'),
         ui_message('Port in use'),
         ui_message('USB device changed'),

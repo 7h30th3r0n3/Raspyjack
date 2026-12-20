@@ -16,7 +16,7 @@ import urllib.parse
 
 from quartermaster import __version__
 from quartermaster.alerts import tones
-from quartermaster.logbook import wigle
+from quartermaster.logbook import unlocated, wigle
 from quartermaster.online import accounts as keys, uploads
 from quartermaster.system import diagnostics
 
@@ -25,7 +25,7 @@ MAX_BODY = 32 * 1024
 MAX_SOUND_BODY = 2 * 1024 * 1024     # the phone sends 6 seconds at 22050 Hz, about 260 KB
 MAX_WRONG_PINS = 5
 MAX_CONNECTIONS = 16
-LOG_NAME = re.compile(r"quartermaster_[0-9]{8}-[0-9]{6}(-[0-9]+)?\.(wigle|summary)\.csv")
+LOG_NAME = re.compile(r"quartermaster_[0-9]{8}-[0-9]{6}(-[0-9]+)?\.(wigle|summary|nofix(?:-[1-9][0-9]*)?)\.csv")
 PERFORMANCE_NAME = re.compile(r"quartermaster_[0-9]{8}-[0-9]{6}(-[0-9]+)?\.performance\.json")
 HINTS = {
     "wigle": "On wigle.net open Account, then Show My Token. Paste the API Name and API Token, "
@@ -307,13 +307,18 @@ class SetupServer:
                      "<textarea name=\"ignore\" spellcheck=\"false\">%s</textarea><button>Save list</button></form>"
                      % (hidden, _escape(ignore)))
         rows = []
-        logs = [p for p in sorted(self.logs_dir.glob(wigle.LOG_GLOB), reverse=True) if LOG_NAME.fullmatch(p.name)]
+        logs = sorted([p for p in self.logs_dir.glob(wigle.LOG_GLOB) if LOG_NAME.fullmatch(p.name)] +
+                      unlocated.local_logs(self.logs_dir), reverse=True)
         for path in logs[:60]:
-            marks = self.marks(path.name) if self.marks else {}
-            sent = ", ".join(keys.SERVICE_NAMES[s] for s, m in marks.items() if m == "done") or "not sent yet"
-            summary = path.name.replace(".wigle.csv", ".summary.csv")
+            marks = self.marks(path.name) if self.marks and not unlocated.is_local(path) else {}
+            sent = "local only, never uploaded" if unlocated.is_local(path) else \
+                ", ".join(keys.SERVICE_NAMES[s] for s, m in marks.items() if m == "done") or "not sent yet"
+            summary = unlocated.summary_path(path).name
             extra = " · <a href=\"/log/%s\">summary</a>" % summary if (self.logs_dir / summary).exists() else ""
-            report = path.name.replace(".wigle.csv", ".performance.json")
+            for local in unlocated.companions(path):
+                if ".nofix" in local.name:
+                    extra += " · <a href=\"/log/%s\">local rows</a>" % local.name
+            report = unlocated.base(path).name.replace(".wigle.csv", ".performance.json")
             if (self.logs_dir / report).is_file():
                 extra += " · <a href=\"/log/%s\">performance</a>" % report
             rows.append("<tr><td><a href=\"/log/%s\">%s</a>%s</td><td>%d KB</td><td>%s</td></tr>"

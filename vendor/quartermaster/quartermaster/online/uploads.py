@@ -25,7 +25,7 @@ import zlib
 
 from quartermaster import __version__
 from quartermaster.aircraft import adsb
-from quartermaster.logbook import wigle
+from quartermaster.logbook import unlocated, wigle
 from quartermaster.lora import mesh
 from quartermaster.online import accounts as keys
 from quartermaster.system import faults
@@ -114,6 +114,8 @@ def _request(method, url, headers, parts=(), timeout=60, agent=USER_AGENT):
 
 def sites(name):
     """The sites a file is for: aircraft and mesh files are not for WiGLE."""
+    if unlocated.is_local(name) or re.search(r"\.(?:summary|nofix(?:-[0-9]+)?)\.csv\Z", str(name)):
+        return ()
     return AIRCRAFT_SERVICES if adsb.is_aircraft(name) or mesh.is_mesh(name) else SERVICES
 
 
@@ -1006,6 +1008,7 @@ class Uploader:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._manual = False
+        self._wake_lock = threading.Lock()
         self._thread = None
         self._pass = threading.Lock()
         self._with_rows = set()
@@ -1028,8 +1031,9 @@ class Uploader:
             self._thread.join(timeout=3)
 
     def kick(self, manual=False):
-        self._manual = self._manual or manual
-        self._wake.set()
+        with self._wake_lock:
+            self._manual = self._manual or manual
+            self._wake.set()
 
     def send_again(self, name=None):
         self.ledger.reopen(name)
@@ -1046,8 +1050,11 @@ class Uploader:
             self._wake.wait(delay)
             if self._stop.is_set():
                 return
-            manual, self._manual = self._manual, False
-            self._wake.clear()
+            # Consume the request and wakeup together. A click arriving here must
+            # either join this pass or wake the next one, even with Auto off.
+            with self._wake_lock:
+                manual, self._manual = self._manual, False
+                self._wake.clear()
             if manual:
                 self._job_polls.clear()
             pending_only = not manual and not self.cfg.get("auto_upload", True)

@@ -8,7 +8,7 @@ import time
 
 from quartermaster.system.language import message as ui_message
 from quartermaster.aircraft import adsb
-from quartermaster.logbook import wigle
+from quartermaster.logbook import unlocated, wigle
 from quartermaster.lora import mesh
 from quartermaster.online import accounts, uploads
 from quartermaster.system import faults
@@ -30,10 +30,17 @@ _counts = {}
 _counting = threading.Lock()
 
 
+def entry_active(app, entry):
+    check = getattr(app, "is_active_log", None)
+    return bool(check(entry["path"])) if check is not None else entry["path"] == app.active_log()
+
+
 def upload_entry(app, entry):
     """Upload a saved file only when it has a configured destination and still needs sending."""
+    if entry.get("local") or unlocated.is_local(entry["path"]):
+        return app.toast(ui_message("Local records without GPS are never uploaded"), AMBER, 5)
     ready = accounts.ready(app.accounts())
-    if ready and entry["path"] == app.active_log():
+    if ready and entry_active(app, entry):
         return app.toast(ui_message("Still recording. It is sent after the wardrive stops."), AMBER)
     relevant = set(ready).intersection(uploads.sites(entry["name"]))
     if not relevant and (entry.get("aircraft") or entry.get("mesh")):
@@ -116,9 +123,12 @@ class Logs(Screen, ListMixin):
                 ui_message("Start a wardrive from the menu. Each one is saved as a WiGLE file in quartermaster/logs."))
 
     def hints(self, app):
-        if not self.files(app):
+        files = self.files(app)
+        if not files:
             return [("Tab", ui_message("Type")), ("S", ui_message("Sites")), ("Esc", ui_message("Back"))]
-        return [("OK", ui_message("Details")), ("U", ui_message("Upload now")), ("Tab", ui_message("Type")), ("S", ui_message("Sites")), ("Esc", ui_message("Back"))]
+        self.clamp(len(files), self.VISIBLE)
+        send = [] if files[self.index].get("local") else [("U", ui_message("Upload now"))]
+        return [("OK", ui_message("Details"))] + send + [("Tab", ui_message("Type")), ("S", ui_message("Sites")), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         files = self.files(app)
@@ -128,8 +138,13 @@ class Logs(Screen, ListMixin):
         if not files:
             empty_state(c, "folder", *self.empty_words())
             return
-        if self.kind == "all":
-            upload_line(c, app, status, "" if app.square else ui_message("Press U to send"))
+        local_only = all(entry.get("local") for entry in files)
+        if local_only:
+            c.text((8, TOP - 2), ui_message("Local records without GPS are never uploaded"),
+                   font("bold", 10), AMBER, width=W - 16)
+        elif self.kind == "all":
+            self.clamp(len(files), self.VISIBLE)
+            upload_line(c, app, status, "" if app.square or files[self.index].get("local") else ui_message("Press U to send"))
         else:
             sites = ui_message("WiGLE + WDGWars + Wardrift") if self.kind == "wifi" else ui_message("WDGWars + Wardrift")
             c.text((8, TOP - 2), sites, font("bold", 10), MUTED, width=W - 100)
@@ -137,8 +152,9 @@ class Logs(Screen, ListMixin):
         c.line((8, TOP + 11, W - 8, TOP + 11))
         c.text((11, TOP + 14), plural(len(files), "log"), font("bold", 7), FAINT)
         c.text((116, TOP + 14), TYPE_NAMES[self.kind], font("bold", 7), GOLD)
-        for x, service in zip(self.COLUMNS, uploads.SERVICES):
-            c.text_center(x, TOP + 14, SITE_SHORT[service], font("bold", 7), FAINT)
+        if not local_only:
+            for x, service in zip(self.COLUMNS, uploads.SERVICES):
+                c.text_center(x, TOP + 14, SITE_SHORT[service], font("bold", 7), FAINT)
         self.clamp(len(files), self.VISIBLE)
         saved = app.accounts()
         for row, entry in enumerate(files[self.top:self.top + self.VISIBLE]):
@@ -153,10 +169,13 @@ class Logs(Screen, ListMixin):
                 c.pill(116, y + 2, "AIR", font("monob", 8), BG, GOLD, height=11)
             elif entry.get("mesh"):
                 c.pill(116, y + 2, "MESH", font("monob", 8), BG, CYAN, height=11)
+            elif entry.get("local"):
+                c.pill(116, y + 2, "LOCAL", font("monob", 8), BG, AMBER, height=11)
             c.text_right(196, y + 3, size_text(entry["size"]), font("mono", 9), MUTED)
-            marks = app.uploader.marks(entry["name"], saved)
-            for x, service in zip(self.COLUMNS, uploads.SERVICES):
-                upload_mark(c, x, y + 4, marks[service])
+            if not local_only:
+                marks = app.uploader.marks(entry["name"], saved)
+                for x, service in zip(self.COLUMNS, uploads.SERVICES):
+                    upload_mark(c, x, y + 4, marks[service])
         self.scrollbar(c, len(files), self.VISIBLE, y0=self.LIST_TOP)
 
     def handle(self, key, app):
@@ -173,7 +192,7 @@ class Logs(Screen, ListMixin):
         if key == "ENTER" and files:
             app.push(LogDetail(files[self.index]))
         elif key == "U" and files:
-            if self.kind == "all":
+            if self.kind == "all" and not files[self.index].get("local"):
                 app.upload_now()
             else:
                 upload_entry(app, files[self.index])
@@ -186,7 +205,8 @@ class Logs(Screen, ListMixin):
 
 class LogDetail(Details):
     def __init__(self, entry):
-        super().__init__(ui_message("AIRCRAFT LOG") if entry.get("aircraft") else ui_message("MESH LOG") if entry.get("mesh") else "LOG")
+        super().__init__(ui_message("LOCAL RECORDING") if entry.get("local") else
+                         ui_message("AIRCRAFT LOG") if entry.get("aircraft") else ui_message("MESH LOG") if entry.get("mesh") else "LOG")
         self.entry = entry
         self.counts = None
         self.worker = None
@@ -202,7 +222,7 @@ class LogDetail(Details):
             return
         entry, path = self.entry, self.entry["path"]
         summary = adsb.summary_path(path) if entry.get("aircraft") else mesh.summary_path(path) \
-            if entry.get("mesh") else path.with_name(path.name.replace(".wigle.csv", ".summary.csv"))
+            if entry.get("mesh") else unlocated.summary_path(path)
         key = count_stamp(path), count_stamp(summary)
         if key in _counts:
             self.counts = _counts[key]
@@ -259,11 +279,12 @@ class LogDetail(Details):
     @property
     def wardrive(self):
         """Whether this is the log of a wardrive, which has a report, and not what was heard of aircraft or LoRa."""
-        return not (self.entry.get("aircraft") or self.entry.get("mesh"))
+        return not (self.entry.get("aircraft") or self.entry.get("mesh") or self.entry.get("local"))
 
     def hints(self, app):
         report = [("R", ui_message("Report")), ("P", ui_message("Performance"))] if self.wardrive else []
-        return report + [("U", ui_message("Upload again")), ("D", ui_message("Delete")), ("Esc", ui_message("Back"))]
+        send = [] if self.entry.get("local") else [("U", ui_message("Upload again"))]
+        return report + send + [("D", ui_message("Delete")), ("Esc", ui_message("Back"))]
 
     def rows(self, app):
         entry = self.entry
@@ -277,8 +298,17 @@ class LogDetail(Details):
         if self.counts is not None and self.counts[1] is not None:
             rows.append((ui_message("Aircraft") if aircraft else ui_message("Mesh nodes") if heard else ui_message("Devices"),
                          "{:,}".format(self.counts[1])))
-        if path == app.active_log():
-            rows.append(("", ui_message("Still recording. It is sent after the wardrive stops."), AMBER))
+        if entry_active(app, entry):
+            rows.append(("", ui_message("Local recording is still running") if entry.get("local") else
+                         ui_message("Still recording. It is sent after the wardrive stops."), AMBER))
+            return rows
+        if not (aircraft or heard):
+            for local in unlocated.companions(path):
+                if ".nofix" in local.name:
+                    rows.append((ui_message("Local rows"), local.name))
+        if entry.get("local"):
+            rows += [("", ui_message("Local records without GPS are never uploaded"), AMBER),
+                     ("", ui_message("Download it from Settings > Keys > Phone setup."), FAINT)]
             return rows
         marks = app.uploader.marks(entry["name"], app.accounts())
         for service in uploads.SERVICES:
@@ -305,20 +335,20 @@ class LogDetail(Details):
 
     def handle(self, key, app):
         if key == "P" and self.wardrive:
-            if self.entry["path"] == app.active_log():
+            if entry_active(app, self.entry):
                 app.toast(ui_message("Performance is saved when the wardrive stops"), AMBER)
             else:
                 from quartermaster.ui.screens.performance import DrivePerformance
                 app.push(DrivePerformance(self.entry["path"]))
         elif key == "R" and self.wardrive:
-            if self.entry["path"] == app.active_log():
+            if entry_active(app, self.entry):
                 app.toast(ui_message("Still recording. The report is ready after the wardrive stops."), AMBER)
             else:
                 app.push(LogReport(self.entry))
         elif key == "U":
             upload_entry(app, self.entry)
         elif key == "D":
-            if self.entry["path"] == app.active_log():
+            if entry_active(app, self.entry):
                 app.toast(ui_message("Stop the wardrive before deleting its log"), AMBER)
             else:
                 app.confirm(ui_message("Delete this log?"), ui_message("The file is removed from this device. Sites that already have "

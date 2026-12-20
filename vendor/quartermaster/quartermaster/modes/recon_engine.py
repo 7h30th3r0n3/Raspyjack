@@ -20,11 +20,12 @@ import zlib
 
 from quartermaster.alerts import drive_watch, recon, tones
 from quartermaster.logbook import wigle
+from quartermaster.logbook.wifi_names import NameHistory
 from quartermaster.logbook.gnss import gps_epoch
 from quartermaster.logbook.tracker import distance_m
 from quartermaster.logbook.timed_position import TimedPositions, timed
 from quartermaster.modes.engine import BANDS, DEFAULT_ROOT, MIN_FREE_BYTES, _ScoutSession, _stop_deep, _stop_source
-from quartermaster.radio import deepscan
+from quartermaster.radio import selected_scan, deepscan
 from quartermaster.radio.ble import BleScanner, fresh_observation, poll_delay
 from quartermaster.system import radio_choices
 from quartermaster.radio.wifi import ScanUnavailable, WifiFleet
@@ -87,17 +88,24 @@ class AlertSound:
 
 class Recon:
     def __init__(self, cfg, gps, root=DEFAULT_ROOT, adapters=None, ble=None, fleet=WifiFleet, sound=None,
-                 clock=time.time, nodes=None, deep=deepscan.DeepScan, *, display_profile="cardputer", scout=None):
+                 clock=time.time, nodes=None, deep=deepscan.DeepScan, *, display_profile="cardputer", scout=None,
+                 wifi_names=None):
         self.cfg = dict(cfg)
         self.deep_class, self.deep = deep, None
         self.nodes = nodes
         self.gps = gps
         self.root = Path(root)
+        self._own_wifi_names = wifi_names is None
+        self.wifi_names = wifi_names if wifi_names is not None else NameHistory(self.root, clock=clock)
         self.adapters = adapters
         self.ble = ble
         self._own_ble = ble is None
         self.fleet_class = fleet
         self.fleet = None
+        self._selected_scans = None
+        self._closed_selected_scans = None
+        self._popular_channels = None
+        self._scan_recovery = None
         self.sound = sound or AlertSound()
         self.clock = clock
         self.node_clock = getattr(nodes, "clock", None) or time.monotonic
@@ -123,6 +131,9 @@ class Recon:
         self._synced = 0.0
         self._stop = threading.Event()
         self._threads = []
+        self._ble_thread = None
+        self._ble_finished = threading.Event()
+        self._ble_finished.set()
         self._hotplug = False
         self._scout = _ScoutSession(self, scout, display_profile == "cardputer" and self.cfg.get("wifi", True))
 
@@ -142,6 +153,7 @@ class Recon:
             raise RuntimeError("Recon is still finishing its recording")
         ownership.claim("recon")
         try:
+            self.wifi_names.start()
             directory = self.root / "recon"
             directory.mkdir(parents=True, exist_ok=True, mode=0o700)
             self._hotplug = self._hotplug or self.adapters is None
@@ -149,6 +161,8 @@ class Recon:
                 hardware.forget_radios()
                 self.adapters = hardware.wifi_adapters()
             self.errors.clear()
+            self._closed_selected_scans = None
+            self._popular_channels = None
             self._scout_positions.clear()
             self._remember_position(self.gps.snapshot())
             self.devices.clear()
@@ -161,17 +175,28 @@ class Recon:
             stamp = time.strftime("%Y%m%d-%H%M%S", time.gmtime(gps_epoch(self.gps.snapshot(), self.clock())))
             self.log_path = directory / ("recon_%s.jsonl" % stamp)
             self._log = None
-            self._stop.clear()
-            self._accepting_observations = True
-            self.started = time.monotonic()
-            self.state = "running"
-            self.fleet = self.fleet_class(self._deep_scan(self._usable()), self._wifi_sink, 0.0)
+            # A timed-out scan may still be returning from the previous session. Never clear its stop token.
+            with self._observations:
+                self._stop = threading.Event()
+                self._ble_thread = None
+                self._ble_finished = threading.Event()
+                self._accepting_observations = True
+                self.started = time.monotonic()
+                self.state = "running"
+            usable = self._priority_roles(self._usable())
+            self._selected_roles(usable)  # Reserve before recovering old selected leases.
+            self._reserve_selected(usable)
+            self._scan_recovery = selected_scan.RecoveryGroup(selected=[a["interface"] for a in usable
+                if a.get("external") and "scan_selection" in a])
+            usable = [a for a in usable if not self._scan_recovery.blocked(a)]
+            self.fleet = self.fleet_class(self._selected_roles(self._deep_scan(usable)), self._wifi_sink, 0.0)
             self.fleet.start()
             if self.nodes is not None:
                 self.nodes.attach(self, self._wifi_sink, self._node_ble)
             if hasattr(self.sound, "prepare"):
                 self.sound.prepare(self.cfg)
-            self._threads = [threading.Thread(target=self._housekeeping, daemon=True, name="recon-housekeeping")]
+            self._threads = [threading.Thread(target=self._housekeeping, args=(self._stop,), daemon=True,
+                                              name="recon-housekeeping")]
             source = self.cfg.get("ble_source", "auto")
             assignments = radio_choices.bluetooth_options(self.cfg)
             if self._own_ble and self.ble is not None and (getattr(self.ble, "source", "auto") != source or
@@ -183,7 +208,10 @@ class Recon:
                 if assignments:
                     args["assignments"] = assignments
                 self.ble = BleScanner(**args)
-            self._threads.append(threading.Thread(target=self._ble_loop, daemon=True, name="recon-ble"))
+            self._ble_thread = threading.Thread(target=self._ble_worker,
+                                                args=(self._stop, self.ble, self._ble_finished), daemon=True,
+                                                name="recon-ble")
+            self._threads.append(self._ble_thread)
             for thread in self._threads:
                 thread.start()
             self._scout.start(BANDS.get(self.cfg.get("wifi_bands", "all")))
@@ -192,6 +220,8 @@ class Recon:
                 _stop_source("Cleaning up a failed Recon start", self.stop)
             else:
                 ownership.release("recon")
+                if self._own_wifi_names:
+                    _stop_source("Closing Recon network name history", self.wifi_names.close, timeout=0.0)
             raise
 
     def _deep_scan(self, usable):
@@ -199,15 +229,16 @@ class Recon:
         self.deep = None
         if self.deep_class is None or not deepscan.wanted(self.cfg):
             return usable
+        ordinary, selected = selected_scan.split(usable)
         try:
             deep = self.deep = self.deep_class(self.cfg)
             if not deep.open():
-                return deep.scanners(usable)
-            deep.plan_roles(usable, self._node_bands())
+                return deep.scanners(ordinary) + selected
+            deep.plan_roles(ordinary, self._node_bands())
             deep.start(self._wifi_sink, self._deep_frame)
-            managed = deep.managed(usable)
+            managed = deep.managed(ordinary)
             deep.tune(managed)
-            return deep.scanners(managed)
+            return deep.scanners(managed) + selected
         except Exception:
             faults.note("Starting Deep scan in Recon")
             if self.deep is not None:
@@ -227,36 +258,84 @@ class Recon:
                 "frame": frame, "hopping": bool(event.get("hopping"))}
         self._observe("wifi", item)
 
+    def _selected_scan_status(self):
+        plans = self._selected_scans or self._closed_selected_scans
+        return plans.status if plans is not None else []
+
+    def _reserve_selected(self, adapters):
+        if self._selected_scans is not None:
+            self._selected_scans.reserve(adapters)
+
+    def _selected_roles(self, adapters):
+        if self._selected_scans is None and any("scan_selection" in a for a in adapters):
+            self._selected_scans = selected_scan.Selections()
+        result = self._selected_scans.attach(adapters) if self._selected_scans is not None else adapters
+        if getattr(self, "_popular_channels", None) is not None:
+            self._popular_channels.observe(result)
+        return result
+
+    def _priority_roles(self, adapters):
+        if self.cfg.get("wifi_channel_priority", "auto") != "popular":
+            return adapters
+        if self._popular_channels is None:
+            self._popular_channels = selected_scan.Popular(self.cfg, self.root / "logs")
+        return self._popular_channels.attach(adapters)
+
+    def _channel_priority_status(self):
+        priority = getattr(self, "_popular_channels", None)
+        return priority.status if priority is not None else {"state": "off"}
+
     def _usable(self):
         return radio_choices.wifi_adapters([a for a in self.adapters if a.get("bands") or not a.get("phy")], self.cfg)
 
-    def _housekeeping(self):
+    def _housekeeping(self, session=None):
+        session = self._stop if session is None else session
         upkeep = time.monotonic()
-        while not self._stop.wait(.5):
+        while not session.wait(.5):
             try:
-                self._remember_position(self.gps.snapshot())
+                fix = self.gps.snapshot()
+                with self._observing(session) as admitted:
+                    if not admitted:
+                        return
+                    self._remember_position(fix)
                 if time.monotonic() - upkeep >= 4:
-                    self._follow_adapters()
+                    self._follow_adapters(session)
                     upkeep = time.monotonic()
             except Exception:
-                faults.note("Recon upkeep")
+                if not session.is_set():
+                    faults.note("Recon upkeep")
 
-    def _follow_adapters(self):
-        if self._hotplug and hasattr(self.fleet, "refresh"):
+    def _follow_adapters(self, session=None):
+        session = self._stop if session is None else session
+        fleet, deep = self.fleet, self.deep
+        if (self._hotplug or self._popular_channels is not None) and hasattr(fleet, "refresh"):
             try:
-                self.adapters = hardware.wifi_adapters()
-                usable = self._usable()
-                if self.deep is not None:
-                    usable = self.deep.follow(usable, self.adapters, self._node_bands())
-                self.fleet.refresh(usable)
+                adapters = hardware.wifi_adapters() if self._hotplug else self.adapters
+                # Discovery can outlive the bounded stop. Apply it only to the session that requested it.
+                with self._observing(session) as admitted:
+                    if not admitted:
+                        return
+                    self.adapters = adapters
+                    usable = self._priority_roles(self._usable())
+                    usable = self._selected_roles(usable)
+                    self._reserve_selected(usable)
+                    if self._scan_recovery is not None:
+                        usable = [a for a in usable if not self._scan_recovery.blocked(a)]
+                    if deep is not None:
+                        ordinary, selected = selected_scan.split(usable)
+                        usable = deep.follow(ordinary, adapters, self._node_bands()) + selected
+                    fleet.refresh(self._selected_roles(usable))
             except OSError:
                 pass
-        errors = [("%s: %s" % (s["label"], s["error"]) if s.get("method") == "node" else s["error"])
-                  for s in self.radio_status() if s.get("error")]
-        if errors:
-            self.errors["wifi"] = errors[0]
-        else:
-            self.errors.pop("wifi", None)
+        with self._observing(session) as admitted:
+            if not admitted:
+                return
+            errors = [("%s: %s" % (s["label"], s["error"]) if s.get("method") == "node" else s["error"])
+                      for s in self.radio_status() if s.get("error")]
+            if errors:
+                self.errors["wifi"] = errors[0]
+            else:
+                self.errors.pop("wifi", None)
 
     def stop(self):
         with self._observations:
@@ -271,12 +350,23 @@ class Recon:
             _stop_source("Stopping Recon Wi-Fi scans", self.fleet.stop)
         if self.deep is not None:
             _stop_deep(self.deep, "Stopping Deep scan in Recon")
+        if self._selected_scans is not None:
+            _stop_source("Restoring Recon selected Wi-Fi bands", self._selected_scans.close)
+            self._closed_selected_scans = self._selected_scans
+            self._selected_scans = None
+        if self._popular_channels is not None:
+            _stop_source("Stopping Recon channel priority", self._popular_channels.close)
+        if self._scan_recovery is not None:
+            _stop_source("Restoring previous Recon scan ownership", self._scan_recovery.close)
         deadline = time.monotonic() + STOP_TIMEOUT
         for thread in self._threads:
             if thread.ident is not None:
                 _stop_source("Joining a Recon worker", thread.join, timeout=max(0.0, deadline - time.monotonic()))
-        if self.ble is not None:
-            _stop_source("Stopping Recon Bluetooth scans", self.ble.close)
+        if self._ble_thread is None or self._ble_thread.ident is None:
+            # A constructor/start failure never entered the worker's finalizer.
+            if self.ble is not None:
+                _stop_source("Stopping Recon Bluetooth scans", self.ble.close)
+            self._ble_finished.set()
         # Sources finish callbacks already handed to us before this gate closes. If storage outlives the
         # bounded join, the last admitted observer closes the file; stop must not close between its chunks.
         with self._observations:
@@ -289,6 +379,7 @@ class Recon:
     def _finish_stop(self):
         with self._observations:
             if self.state != "stopping" or self._accepting_observations or self._active_observations or \
+                    not self._ble_finished.is_set() or \
                     self._finishing_stop:
                 return
             self._finishing_stop = True
@@ -300,6 +391,9 @@ class Recon:
                     pass
                 self._log = None
         ownership.release("recon")
+        if self._own_wifi_names:
+            # Persistence belongs to its worker; finishing a scan or releasing radios never waits on storage.
+            _stop_source("Closing Recon network name history", self.wifi_names.close, timeout=0.0)
         with self._observations:
             self.state = "idle"
             self._finishing_stop = False
@@ -329,25 +423,46 @@ class Recon:
         except Exception:
             faults.note("Recon, a %s device" % transport)
 
-    def _ble_loop(self):
+    def _ble_worker(self, session, scanner, finished):
+        try:
+            self._ble_loop(session, scanner)
+        finally:
+            # A pending BlueZ call can reopen discovery before returning. Close only after it settles, and
+            # retain ownership until this finalizer completes so no new session can share its connection.
+            _stop_source("Stopping Recon Bluetooth scans", scanner.close)
+            finished.set()
+            self._finish_stop()
+
+    def _ble_loop(self, session=None, scanner=None):
+        session = self._stop if session is None else session
+        scanner = self.ble if scanner is None else scanner
         last_rssi = {}
         interval = self.cfg.get("ble_interval", BLE_INTERVAL)
-        while not self._stop.is_set():
+        while not session.is_set():
             began = time.monotonic()
             try:
-                seen = self.ble.scan()
-                self.errors.pop("ble", None)
-                self._ble_batch(seen, last_rssi)
+                seen = scanner.scan()
+                with self._observing(session) as admitted:
+                    if not admitted:
+                        return
+                    self.errors.pop("ble", None)
+                    self._ble_batch(seen, last_rssi)
             except ScanUnavailable as exc:
-                self.errors["ble"] = str(exc)
-                self._stop.wait(5)
+                with self._observing(session) as admitted:
+                    if not admitted:
+                        return
+                    self.errors["ble"] = str(exc)
+                session.wait(5)
                 continue
             except Exception:
-                faults.note("Recon Bluetooth scan")
-                self.errors["ble"] = "Bluetooth scan failed. Trying again."
-                self._stop.wait(5)
+                with self._observing(session) as admitted:
+                    if not admitted:
+                        return
+                    faults.note("Recon Bluetooth scan")
+                    self.errors["ble"] = "Bluetooth scan failed. Trying again."
+                session.wait(5)
                 continue
-            self._stop.wait(poll_delay(interval, began, time.monotonic()))
+            session.wait(poll_delay(interval, began, time.monotonic()))
 
     def _ble_batch(self, seen, previous=None, *, partial=False):
         with self._observing() as admitted:
@@ -382,9 +497,10 @@ class Recon:
             records.clear()
 
     @contextmanager
-    def _observing(self):
+    def _observing(self, session=None):
         with self._observations:
-            admitted = self._accepting_observations
+            admitted = self._accepting_observations and (session is None or
+                                                        session is self._stop and not session.is_set())
             if admitted:
                 self._active_observations += 1
         try:
@@ -467,7 +583,13 @@ class Recon:
             device["rssi"] = rssi
             device["rssi_history"].append((now, rssi))
             if transport == "wifi":
-                device["name"] = item.get("ssid") or (device.get("name", "") if item.get("frame") else "")
+                # A blank reading does not erase a name actually heard in this session. Classification above
+                # still uses this observation's own fields, never a name remembered from another session.
+                name = item.get("ssid")
+                if name:
+                    self.wifi_names.observe(address, name, now)
+                device["name"] = name or device.get("name", "")
+                device["previous_name"] = "" if device["name"] else self.wifi_names.lookup(address, now)
             else:
                 device["name"] = item.get("name") or result.get("name", "") or (
                     device.get("name", "") if partial else "")

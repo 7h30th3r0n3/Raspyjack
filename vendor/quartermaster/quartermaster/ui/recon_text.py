@@ -131,6 +131,7 @@ EVIDENCE = (
     ui_message("%s OUI; product/activity unverified"),
     ui_message("%s OUI; speaker with microphones, activity unverified"),
     ui_message("%s company ID; a camera of that maker, activity unknown"),
+    ui_message("%s camera-vendor identifier; model/recording unknown"),
     ui_message("%s shared OUI; research address match, product unknown"),
     ui_message("%s toy service; heard, never contacted"),
     ui_message("%s; product unverified"),

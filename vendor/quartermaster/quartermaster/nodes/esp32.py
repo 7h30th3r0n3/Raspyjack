@@ -50,6 +50,7 @@ FORGET_SECONDS = 60.0
 
 NO_SERIAL = "Nodes need python3-serial. Reinstall Quartermaster."
 UNPLUGGED = "Unplugged"
+SCOUT_INTERRUPTED = "Connection interrupted"
 SILENT = "Stopped answering. Plug it in again."
 NOT_PLUGGED = "Not plugged in"
 UPDATING = "Being updated"
@@ -437,7 +438,8 @@ class NodeLink:
                         source._flush()
                     except Exception:
                         faults.note("Scout accepted records")
-            self._close((self._ending or "") if cancelled else UNPLUGGED)
+            error = SCOUT_INTERRUPTED if self.transport == "scout-gpio-poll-v2" else UNPLUGGED
+            self._close((self._ending or "") if cancelled else error)
             return False
         now = self.clock()
         if self.closed:

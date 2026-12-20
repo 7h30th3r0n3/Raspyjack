@@ -1,7 +1,7 @@
 # Scout Cap implementation and maintainer guide
 
 This explains the CardputerZero Scout integration submitted with Quartermaster
-1.5.9: the hardware route, transport choices, application ownership, fixes and
+1.5.11: the hardware route, transport choices, application ownership, fixes and
 acceptance evidence. Start with the [user guide](scout-cap.md) for installation
 and daily use. The [pinned source and notices](../vendor/quartermaster/PROVENANCE.md)
 identify the application and firmware being described.
@@ -115,12 +115,18 @@ link blocked; they do not replay the original ambiguous request, reset the cap,
 change pin routing or cut a GPS-owned supply. A firmware-side transmit failure
 can still require the documented physical restart.
 
-Slow read-only host clock queries receive a bounded retry before the serial
-request. Partial UART writes use the remaining original 500 ms exchange budget,
-not a new timeout for every burst. A clean requested stop is distinct from a
-failed exchange; failed or partial closes retain fault information and release
-the owned host resources. Accepted Scout batches are delivered before a failed
-source is removed, with recording-generation checks still in force.
+In 1.5.11, slow read-only host clock queries may be retried up to six times
+within a three-second decision budget before serial transmission. Late results
+are rejected; this does not extend the original 500 ms exchange deadline.
+Paced UART requests use the already verified nonblocking descriptor. A complete
+burst needs no serial reconfiguration or extra readiness wait; a partial or
+uncertain write ends the exchange without replaying bytes. Recovery shows the
+supervised lease-wait countdown separately from verification. Cancelling keeps
+the recovery requirement and does not claim a transport failure unless cleanup
+fails. A clean requested stop remains distinct from a failed exchange; failed
+or partial closes retain fault information and release the owned host resources.
+Accepted Scout batches are delivered before a failed source is removed, with
+recording-generation checks still in force.
 
 The current protocol has a **65,535-native-record session limit**, including
 status/control records as well as observations, and a separate command sequence
@@ -239,12 +245,14 @@ An [engineering note](https://github.com/valleytechsolutions/scout-cap-firmware/
 
 ## Verification and acceptance
 
-The Quartermaster 1.5.9 integration was exercised on Debian 12 / Python 3.11
-(Pillow 9.4.0, NumPy 1.24.2) and Debian 13 / Python 3.13 (Pillow 11.1.0,
-NumPy 2.2.4): **47 tests passed on each, with no skips**. These are 29 launcher
+The Quartermaster 1.5.11 integration was exercised on Debian 13 / Python 3.13.5
+(Pillow 11.1.0, NumPy 2.2.4): **47 tests passed, with no skips**. These are 29 launcher
 and Waveshare checks, 12 readiness-helper checks and 6 shared input-return
 checks. Both platform packages were built. The Waveshare tests used the extracted
 Pi package with both display sizes, both flip settings and repeated launch/quit.
+The CardputerZero and Pi package payloads and control files also matched
+independent builds of the pinned upstream source, including permissions and
+ownership; archive compression and timestamps were excluded from that comparison.
 Reproduce the suites from the RaspyJack checkout:
 
 ```sh

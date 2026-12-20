@@ -86,13 +86,15 @@ class Ends:
 
 
 class Device:
-    __slots__ = ("kind", "mac", "name", "security", "capabilities", "channel", "frequency", "band", "first_seen",
+    __slots__ = ("kind", "mac", "name", "previous_name", "security", "capabilities", "channel", "frequency", "band", "first_seen",
                  "last_seen", "sightings", "rssi", "best", "worst", "logged_best", "logged_worst", "logged_at",
-                 "logged_pos", "rows", "extra", "ignored", "order", "ends", "part", "sent", "fresh")
+                 "logged_pos", "rows", "extra", "ignored", "order", "ends", "part", "sent", "fresh",
+                 "unlocated_best", "unlocated_worst", "local_at", "local_best", "local_worst")
 
     def __init__(self, kind, mac, now, order=0):
         self.kind, self.mac, self.order = kind, mac, order
         self.name = self.security = self.capabilities = self.band = ""
+        self.previous_name = ""            # display hint only; never an observed SSID or upload name
         self.channel = self.frequency = None
         self.first_seen = self.last_seen = now
         self.sightings = 0
@@ -107,6 +109,8 @@ class Device:
         self.ends = self.part = None       # with extremes: Ends of every sighting, and of those in the open log
         self.sent = ()                     # the points of ends that are logged
         self.fresh = False                 # ends has changed since its chosen points were last all handed out
+        self.unlocated_best = self.unlocated_worst = None
+        self.local_at = self.local_best = self.local_worst = None
 
 
 class Tracker:
@@ -129,12 +133,13 @@ class Tracker:
         self.security = {}
         self.sightings = 0
 
-    def observe(self, kind, mac, rssi, now, fix=None, **fields):
+    def observe(self, kind, mac, rssi, now, fix=None, *, time_span=False, **fields):
         """Record one sighting and return (device, is_new, reason).
 
         reason says why the sighting earns a log row: "new", "stronger", "weaker" or "moved".
         It is None when the sighting adds nothing, or when there is no usable fix. With extremes, there is no
-        "moved", and "weaker" means weaker than any logged sighting that may stand for the far edge."""
+        "moved", and "weaker" means weaker than any logged sighting that may stand for the far edge.
+        With time_span, retain the earliest/latest timestamps when local reports arrive out of order."""
         key = (kind, mac)
         with self.lock:
             device = self.devices.pop(key, None)
@@ -154,7 +159,11 @@ class Tracker:
                     label = fields.get("security") or "OPEN"
                     self.security[label] = self.security.get(label, 0) + 1
             self.devices[key] = device
-            device.last_seen = now
+            if time_span:
+                device.first_seen = min(device.first_seen, now)
+                device.last_seen = max(device.last_seen, now)
+            else:
+                device.last_seen = now
             device.sightings += 1
             self.sightings += 1
             device.rssi = rssi
@@ -164,6 +173,9 @@ class Tracker:
                     setattr(device, name, value)
             if fields.get("name"):
                 device.name = fields["name"]
+                device.previous_name = ""
+            elif not device.name:
+                device.previous_name = fields.get("previous_name", "")
             if fields.get("ignored"):
                 device.ignored = True
             if device.ignored or not fix or not fix.get("valid") or rssi is None:

@@ -61,9 +61,10 @@ The top right of every screen shows the GPS:
 
 A first fix can take a few minutes. Give the GPS a clear view of the sky, for example on the dashboard.
 
-## Waiting for a GPS fix: nothing is logged until then
+## Waiting for a GPS fix
 
-You can start a wardrive before the GPS has a fix. Until the first good fix, the wardrive waits:
+You can start a wardrive before the GPS has a fix. With **Settings > Logging > Record without GPS**
+set to **Off**, its default, the wardrive waits until the first good fix:
 
 - The radios start so that they are ready, but nothing is counted or logged, and no log file is made. Aircraft and mesh logs wait too.
 - The screen says **Waiting for GPS fix**, with the GPS it is using and how many satellites it sees. With no GPS found, it tells you what to plug in.
@@ -77,6 +78,11 @@ At the first fix, the timer starts at 00:00:00, the counters start from zero and
 If the fix is lost later in the drive, logging pauses and the screen says "GPS fix lost. Logging pauses until it is back." The timer keeps running.
 
 If you stop a wardrive before there was ever a fix, nothing is saved. The summary says **Nothing: GPS never had a fix**.
+
+To keep local Wi-Fi and Bluetooth observations before or between usable fixes, choose **Summary only**
+or **Summary + local rows** instead. The timer and counts then start immediately, and the screen says
+**No usable GPS fix. Keeping local records only.** Unlocated observations stay out of WiGLE uploads.
+See [Record without a GPS fix](local-recordings.md) for files, downloads and the behavior when GPS returns.
 
 ## The country
 

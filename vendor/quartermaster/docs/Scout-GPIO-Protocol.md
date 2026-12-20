@@ -44,8 +44,13 @@ not permitted inside an active framed exchange. A failed device write/drain disa
 restart; it does not trigger an automatic reset.
 
 The host uses four-byte request bursts with a one-millisecond gap, one outstanding request, fixed raw reads,
-and a maximum 500 ms exchange deadline. A guard runs between transactions, never while waiting for the
-reply. These are implementation choices verified for the current host, not general UART timing guarantees.
+and a maximum 500 ms deadline through reception of the complete reply. Only after that check passes, the
+nonblocking surplus-byte check and full frame validation have a separate 100 ms host completion budget.
+This allowance adds no blocking read, retry or serial write. The recorded receive timestamp is the same
+monotonic sample that passed the complete-read deadline; subsequent validation and delivery delay remains
+in the observation-age calculation. Partial or late replies, extra bytes, invalid frames and exceeded
+completion budgets still terminate the transport. A guard runs between transactions, never while waiting
+for the reply. These are host implementation choices, not general UART timing guarantees.
 
 ## Wire format
 

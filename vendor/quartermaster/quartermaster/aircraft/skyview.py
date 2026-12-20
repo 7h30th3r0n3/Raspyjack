@@ -470,6 +470,8 @@ class Viewer:
         self._stop = threading.Event()
         self._thread = None
         self._recovered = False
+        self._ending = False
+        self._cleanup = threading.RLock()
 
     def start(self):
         self._stop.clear()
@@ -490,7 +492,7 @@ class Viewer:
         Returns the name of the capture saved, or ""."""
         self._stop.set()
         thread, self._thread = self._thread, None
-        if thread is not None:
+        if thread is not None and thread.ident is not None:
             thread.join(STEP_SECONDS + adsb.STOP_WAIT + 5)
         self._detach()
         self._end()
@@ -528,10 +530,15 @@ class Viewer:
             receiver.tap = None
 
     def _connect(self):
+        if self._ending:
+            self._end()
+            return
         drive = self.drive()
         if drive is not None:
             if self.proc is not None:
                 self._end()
+                if self._ending:
+                    return
             receiver = getattr(drive, "aircraft", None)
             self.shared = True
             if receiver is None:
@@ -563,20 +570,23 @@ class Viewer:
         found = adsb.system_feed(self.feeds, self.clock())
         if found is not None:
             self.feed, self.state = found, adsb.SYSTEM
+            self._source_detail = ""
             return
         self.feed = None
         if not self.dongles():
             self.state = adsb.NO_DONGLE
+            self._source_detail = ""
             return
         binary = adsb.find_rtl_adsb(self.which)
         if not binary:
             self.state = adsb.NO_TOOLS
+            self._source_detail = ""
             return
         if self._failed_at is not None and self.mono() - self._failed_at < RETRY_SECONDS:
             return
         try:
             self._listen(binary)
-        except (OSError, subprocess.SubprocessError):
+        except (OSError, subprocess.SubprocessError, RuntimeError):
             faults.note("Starting the aircraft viewer")
             self.state, self._failed_at = adsb.FAILED, self.mono()
 
@@ -589,11 +599,8 @@ class Viewer:
             proc = self.launcher(adsb.rtl_command(binary, prefix), stdin=subprocess.DEVNULL,
                                  stdout=subprocess.PIPE, stderr=log, cwd=str(out), close_fds=True,
                                  start_new_session=True)
-        with adsb._children_lock:
-            adsb._children.add(proc)
-        listener = threading.Thread(target=self._hear, args=(proc.stdout,), daemon=True, name="rtl_adsb-viewer")
-        self.proc, self._listener, self._said, self.state = proc, listener, said, adsb.RUNNING
-        listener.start()
+        self._said = said
+        self._start_reader(proc, "rtl_adsb-viewer")
 
     def _connect_hackrf(self):
         found = self.hackrfs()
@@ -628,17 +635,29 @@ class Viewer:
             return
         try:
             proc = hackrf.Transport(tools, device["serial"], prefix=adsb.calm(None, self.tools), launcher=self.launcher)
-        except (hackrf.Unavailable, OSError, subprocess.SubprocessError) as exc:
+            self._said = None
+            self._start_reader(proc, "hackrf-viewer")
+        except (hackrf.Unavailable, OSError, subprocess.SubprocessError, RuntimeError) as exc:
             self.state = adsb.BUSY if isinstance(exc, hackrf.Busy) else adsb.FAILED
             self._source_detail = str(exc) if isinstance(exc, hackrf.Unavailable) else "Could not start HackRF reception"
             self._failed_at = self.mono()
             return
-        with adsb._children_lock:
-            adsb._children.add(proc)
-        listener = threading.Thread(target=self._hear, args=(proc.stdout,), daemon=True, name="hackrf-viewer")
-        self.proc, self._listener, self._said, self.state = proc, listener, None, adsb.RUNNING
         self._hackrf_serial, self._source_detail = device["serial"], "Listening with HackRF (experimental)"
-        listener.start()
+
+    def _start_reader(self, proc, name):
+        with self._cleanup:
+            self.proc = proc
+            with adsb._children_lock:
+                adsb._children.add(proc)
+            try:
+                self._listener = threading.Thread(target=self._hear, args=(proc.stdout,), daemon=True, name=name)
+                self._listener.start()
+            except BaseException:
+                self.state, self._failed_at = adsb.FAILED, self.mono()
+                self._source_detail = "Could not start the aircraft reader"
+                self._end()
+                raise
+            self.state, self._source_detail = adsb.RUNNING, ""
 
     def _hear(self, stream):
         try:
@@ -649,20 +668,14 @@ class Viewer:
             faults.note("Aircraft viewer")
 
     def _end(self):
-        proc, self.proc = self.proc, None
-        listener, self._listener = self._listener, None
-        if proc is not None:
-            adsb.end(proc, self.kill)
-        if listener is not None:
-            listener.join(adsb.STOP_WAIT)
-            stream = getattr(proc, "stdout", None)
-            if stream is not None and not listener.is_alive():
-                try:
-                    stream.close()
-                except OSError:
-                    pass
-                if isinstance(proc, hackrf.Transport):
-                    proc.close()
+        with self._cleanup:
+            self._ending = True
+            if not adsb.end_reader(self.proc, self._listener, self.kill):
+                self.state = adsb.FAILED
+                self._source_detail = "The aircraft receiver is still stopping"
+                return
+            self.proc = self._listener = None
+            self._ending = False
 
     def _drain(self):
         """Decode what was heard since the last look, and write it to the capture when one runs."""
