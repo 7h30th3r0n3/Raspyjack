@@ -251,8 +251,9 @@ and Waveshare checks, 12 readiness-helper checks and 6 shared input-return
 checks. Both platform packages were built. The Waveshare tests used the extracted
 Pi package with both display sizes, both flip settings and repeated launch/quit.
 The CardputerZero and Pi package payloads and control files also matched
-independent builds of the pinned upstream source, including permissions and
-ownership; archive compression and timestamps were excluded from that comparison.
+independent builds of the pinned upstream source and both official 1.5.11 release
+packages, including bytecode, permissions and ownership; archive compression and
+timestamps were excluded from that comparison.
 Reproduce the suites from the RaspyJack checkout:
 
 ```sh
