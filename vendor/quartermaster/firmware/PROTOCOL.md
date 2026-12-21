@@ -23,8 +23,9 @@ A Quartermaster Node is an ESP32-C5, C3, C6 or S3 that scans Wi-Fi (2.4 and 5 GH
 | `@W` | seq, age ms, BSSID, RSSI, channel, frequency MHz, auth mode, pairwise cipher, group cipher, flags (hex), SSID (hex) | a network to report |
 | `@B` | seq, age ms, address, address type (`0` public, `1` random), RSSI, flags (hex), manufacturer id (hex, 4 digits, or empty), name (hex) | a Bluetooth LE device to report |
 | `@S` | seq, uptime ms, sweeps, last sweep ms, networks reported, devices reported, lines dropped, plan version, free heap bytes, state | every 2 s while running |
-| `@A` | seq, command, `ok` or `err`, detail | in reply to every host command |
+| `@A` | seq, command, `ok` or `err`, detail | in reply to ordinary host commands; `COORD` uses its correlated `@Q` result |
 | `@L` | seq, text | a note worth showing, such as a failed scan |
+| `@Q` | `1`, token, boot, activity epoch, plan version, 2.4 GHz bitmap (decimal), 5 GHz bitmap (decimal), BLE, country, role, running, allowed, remaining lease ms, uptime ms | correlated native wireless coordination result when `coord1` is advertised; does not consume `seq` |
 
 - `node id` is lower-case hex. `chip revision` is major.minor. `board` is the node's own guess: on the C5 `stamp-c5` (4 MB flash inside the chip package, no PSRAM), `c5-8mb` (8 MB flash) or `c5` (anything else, such as a 4 MB board with external flash); on the other chips `c3`, `c6` or `s3`. `capabilities` is a `+` list: `wifi24`, `wifi5` (C5 only), `ble`; `ble` is left out after the node has refused Bluetooth for lack of memory. `state` is `idle` or `run`. `plan version` is the version of the plan in use, `0` before the first. `country` is the country in use.
 - The experimental Scout build reports `board=scout-c5` explicitly. It uses the same protocol over native USB,
@@ -72,6 +73,7 @@ The node remembers up to 2048 networks and 1024 Bluetooth devices, each with the
 | `#PLAN` | version (1 or more), country, 2.4 GHz bitmap (hex), 5 GHz bitmap (hex), active min ms (0 to 1500), active max ms (1 to 1500, not below min), passive ms (1 to 1500), BLE (`0` or `1`) | the channels to scan. The bitmaps are ESP-IDF 5.5 `wifi_scan_channel_bitmap_t` (`ghz_2_channels`, bit n = channel n, bit 0 skips the band; `ghz_5_channels`, bit 1 = 36 to bit 28 = 177, bit 0 skips the band). A plan takes effect at the next sweep (BLE at once) and is kept until reboot. The reply's detail is the version; a refused plan names the first bad field: `args`, `version`, `country`, `bitmap`, `time` or `ble`. |
 | `#START` | | scan with the current plan. Without a plan the node scans every channel its country allows (the country of the last plan, kept on the node, else `01`), active 30 to 80 ms, passive 110 ms, without BLE |
 | `#STOP` | | stop scanning |
+| `#COORD` | token (16 hex), expected boot (8 hex), activity epoch (8 hex), expected plan (uint32 decimal), absolute leaf deadline (uint32 decimal ms) | optional `coord1` probe or bounded wireless Wi-Fi lease; see [Native wireless coordination](#native-wireless-coordination-coord1) |
 | `#IDENT` | seconds (1 to 60, 5 if left out) | blink the status LED. The reply's detail is the seconds, or `seconds` when refused |
 | `#LED` | `none`, `gpio` or `ws2812`, GPIO number, `1` if active low | the status LED, saved on the node. Allowed GPIOs: C5 0 to 10 and 23 to 28 (11 to 22 are UART0, USB, flash and PSRAM); C3 0 to 10; C6 0 to 11, 14, 15 and 18 to 23; S3 0 to 18, 21, 38 to 42 and 45 to 48. Active low is optional, `0` if left out, and ignored for `ws2812`. `none` needs no other argument. A refusal names `args`, `kind`, `gpio` or `active_low`, or `storage` when it could not be saved |
 | `#BOOTLOADER` | | restart into the ROM download mode, for flashing |
@@ -125,7 +127,7 @@ A hub has at most 17 air nodes (firmware 1.1.x: 8). An air node belongs to one h
 | `#PAIR` | seconds (0 to 600, 60 if left out) | hub only. Open a pairing window for that long; `0` closes it. The reply's detail is the seconds; it is followed by `@C` and `@N`. A refusal names `role` or `seconds`. |
 | `#ADMIT` | node id | hub only. Admit a node that asked to join (`@J`) in the last 30 s while the window was open. This also admits Dual Band Wardriver and Piglet nodes (see "Other wardriver nodes"). The hub hands it the key; the node then shows in `@N` as `new` and, once heard, `up`. The window stays open at least 30 s more. Admitting a node that is already admitted hands it the key again (after a reset of the node). If joins with two different keys arrive under one node id while the window is open, the hub stops answering that node id and refuses to admit it with `node` until the window has closed and is opened again. The reply's detail is the node id in lower case. A refusal names `role`, `node` (not asking to join), `full` (17 nodes) or `radio`. |
 | `#FORGET` | node id | hub only. Remove a node. The hub tells the node at its next contact within 60 s; the node then forgets its hub and asks to join again. A node that does not get in touch within those 60 s keeps its pairing and searches for ever: clear it with `#UNPAIR` over USB or by holding BOOT. The reply's detail is the node id in lower case. A refusal names `role` or `node`. |
-| `#TO` | node id, command, the command's arguments | hub only. Pass a command to an air node: `#TO,a0b1c2d3e4f5,IDENT,5` carries `#IDENT,5`. Allowed: `HELLO`, `PLAN`, `IDENT`, `LED` and `REBOOT`. The checksum, if any, is for the whole `#TO` line. `ok` means queued and its detail is the node id in lower case; the node's own `@A` arrives later in an `@R`. Up to 4 commands wait per node; they are delivered in order, each once, at the node's next contact (within about 1 s while it scans, 2 s while idle). A refusal names `role`, `args`, `node`, `command` or `busy` (4 waiting). |
+| `#TO` | node id, command, the command's arguments | hub only. Pass a command to an air node: `#TO,a0b1c2d3e4f5,IDENT,5` carries `#IDENT,5`. Allowed: `HELLO`, `PLAN`, `IDENT`, `LED`, `REBOOT` and optional `COORD` on `coord1` firmware. The checksum, if any, is for the whole `#TO` line. `ok` means queued and its detail is the node id in lower case; the node's own `@A`, or correlated `@Q` for `COORD`, arrives later in an `@R`. Up to 4 commands wait per node; they are delivered in order, each once, at the node's next contact (within about 1 s while it scans, 2 s while idle). A refusal names `role`, `args`, `node`, `command` or `busy` (4 waiting). |
 
 - `node id` is the air node's own node id, as in its `@H`: 12 lower-case hex digits (upper case is accepted from the host).
 - On a hub, `#START` and `#STOP` start and stop all its air nodes; the hub itself scans nothing. `#PLAN` is refused with `err,hub`: send a plan to each air node with `#TO`. `#HELLO` is answered with `@A`, optional `@I` immediately before `@H`, `@C` and one `@N` per admitted node. `#IDENT`, `#LED`, `#BOOTLOADER` and `#REBOOT` work on the hub itself.
@@ -169,9 +171,155 @@ To read it, take the text after the second comma up to the last `*`, add `*`, th
 - **In touch**: it follows the hub's state, which comes with every answer of the hub. When the hub runs it scans with its plan (without one, every channel of its country, as for `#START`); when the hub is idle it stops. While scanning it hands its lines to the hub after every few channels (about 0.6 s of scanning) and the LED blinks briefly at each handover. While idle it checks in every 2 s.
 - If the hub has not answered for 60 s, it stops scanning, says `wireless: no hub for 60 s, stopped` in an `@L` that is relayed later, and searches. An air node does not stop after 30 s without a host line.
 - A plan is kept until the node restarts. After a restart the relayed `@H` shows plan version `0`; send the plan again.
-- An air node refuses commands other than `HELLO`, `PLAN`, `IDENT`, `LED` and `REBOOT` with `err,air`. After `#REBOOT` it restarts once its reply has reached the hub, or after 3 s.
+- An air node refuses commands other than `HELLO`, `PLAN`, `IDENT`, `LED`, `REBOOT` and optional `COORD` on `coord1` firmware with `err,air`. After `#REBOOT` it restarts once its reply has reached the hub, or after 3 s.
 - It keeps its lines in a buffer (32 KB with PSRAM, 16 KB without; 8 KB before 1.2.0) until the hub has them. Lines it carries for other air nodes go in the same buffer. When the buffer is full, new lines are dropped and counted in `lines dropped`.
 - Holding the BOOT button (GPIO 28 on the C5, 9 on the C3 and C6, 0 on the S3) for 2 s clears the pairing on any node, in any role, and says `wireless: pairing cleared` in an `@L`. An air node then asks to join again. A hold only counts once the button has been seen up since the node started, and the button is not read while the status LED is set to GPIO 28. `#UNPAIR` over USB does the same.
+
+### Native wireless coordination (`coord1`)
+
+The local 1.3.3 candidate adds the `coord1` capability to `@H`. Quartermaster 1.5.12~rc4 can use native
+wireless leaves in its shared USB/node channel plan only when both the hub and each participating leaf
+advertise this capability and return valid current receipts. A version string alone is insufficient.
+Older native firmware and third-party compatibility nodes retain their existing independent scan paths.
+Installing the host does not flash a board, and a generic node image is not a Scout image. Pairing and
+the existing wireless transport remain unchanged. Physical acceptance of the new coordinated cluster
+path is separate from protocol and software tests.
+
+Candidate outputs are separately versioned: generic native nodes use `1.3.3-rc2`, Scout native USB uses
+`1.3.3-scout.2`, and Scout GPIO uses `1.3.3-scout-gpio-exp.1`. Existing bundled flasher images and the
+published GPIO equivalence reference remain unchanged. Building a candidate neither replaces those
+assets nor establishes successful physical flashing, radio reception or cluster reliability.
+
+The command body is:
+
+```text
+#COORD,<token>,<expected_boot>,<activity_epoch>,<expected_plan>,<absolute_deadline_ms>
+```
+
+`token` is exactly 16 hexadecimal characters. Boot and activity epoch are eight hexadecimal characters.
+The last two fields are unsigned 32-bit decimal integers. A wireless command is sent through the hub as
+`#TO,<node_id>,COORD,...` with the same five arguments. The normal line framing applies; the Scout GPIO
+path requires its existing canonical checked command form. These values correlate requests and node
+incarnations; they do not replace pairing or transport protection.
+
+| Operation | Fields and effect |
+| --- | --- |
+| Probe | Epoch, expected plan and deadline are all zero. The expected boot may also be zero. Returns current state without arming or renewing a lease; works on a hub or leaf. |
+| Grant or renew | Requires the current nonzero boot, nonzero activity epoch, exact current plan version and a future deadline no more than 10,000 ms away in the leaf's wrapping uptime clock. A different epoch cannot replace a still-live lease. Repeating a deadline does not add time. |
+| Revoke | Uses the current boot and activity epoch with deadline zero. A matching epoch becomes revoked; another grant in that same epoch is refused. A delayed revoke for another epoch does not revoke the current lease. |
+
+The correlated response body is:
+
+```text
+@Q,1,<token>,<boot>,<activity_epoch>,<plan>,<ch2_decimal>,<ch5_decimal>,<ble>,<country>,<role>,<running>,<allowed>,<remaining_ms>,<uptime_ms>
+```
+
+It uses the normal checksum and newline but has no observation sequence number. A relayed result uses
+the existing `@R,<node_id>,@Q,...` envelope. The token is copied from the syntactically valid command.
+There is no separate leaf `@A` for `COORD`; a result can report the unchanged current state when a lease
+request cannot be applied. The host must compare all expected fields, rather than treating a matching
+token or the hub's queued acknowledgement as success.
+
+The bitmaps have the same channel meaning as `PLAN`, but are **decimal** in this response. `ble`,
+`running` and `allowed` are zero or one. Role is `usb`, `hub` or `air`; a hub is never credited as a scanning
+leaf. `remaining_ms` is zero without a live lease and is at most 10,000. Before a first lease is armed,
+ordinary leaf Wi-Fi can still be permitted, so `allowed=1` alone is not ownership evidence.
+
+Firmware captures the plan and scan generations together. Its result permits an active batch of the
+current generation, but cannot qualify a newer plan while an older-generation batch remains in flight.
+Expiry or revocation gates subsequent Wi-Fi batches. An air-node scan wait checks the lease every 50 ms
+and requests a driver stop when it expires; the driver completion time is not guaranteed by that check
+interval. This lease does not stop Bluetooth or the ESP-NOW contact path. Once armed, an expired lease
+does not silently revert the leaf to unrestricted Wi-Fi scanning.
+
+The host binds a request to the recording, hub object and boot, leaf object and boot, activity epoch and
+exact plan signature, including country and BLE. It accepts a response only within four seconds of the
+request and subtracts the complete round-trip duration from the reported remaining time. Running
+evidence expires after at most eight seconds even if a larger lease remainder is reported. Stop, a new
+recording or replacement link invalidates the old request context. A receipt confirms operational plan
+ownership, not completion of a whole sweep or reception on every channel.
+
+Routine requests share a four-per-second budget with a burst of four, at most eight outstanding
+correlations and at most eight queued coordination commands per host hub link. Revocations also obey
+the queue occupancy limit; a host cannot rely on a queued revoke having arrived, so the absolute lease
+deadline remains the boundary. The hub's existing per-leaf command queue still applies. Queue saturation
+defers coordination work without removing observations or ordinary commands. Under delayed or saturated
+traffic, the host must stop crediting expired work and use its normal reassignment/fallback path.
+
+Maximum-width valid messages fit the existing transport bounds: a native `@Q` is 100 bytes, a relayed
+`@Q` 116 bytes, a direct `#COORD` 67 bytes and its `#TO` envelope 83 bytes, including checked framing and
+newline. The 240-byte GPIO limit and 96-byte leaf command buffer remain unchanged. Scout carries `Q` as
+opaque priority control; it does not rewrite its fields as observation ages or attach GPS data to it.
+
+### Observation clock evidence (`obsclock1`)
+
+This optional capability adds source-clock evidence without changing ordinary `W`/`B` framing,
+pairing, radio protection or `coord1` assignment receipts. It is present in the separate native
+1.3.3-rc2 and Scout USB 1.3.3-scout.2 candidates. The existing FLOW2 GPIO observation protocol and
+bundled firmware do not acquire this extension. Companion hub firmware forwards these records
+unchanged; legacy leaves still communicate, but cannot acquire source-clock evidence through it.
+
+The checked command and response bodies are:
+
+```text
+#CLOCK,<session16>,<token16>*HH\n
+@T,1,<session16>,<token16>,<boot8>,<uptime8>*HH\n
+```
+
+Session and request token are exactly 16 lowercase hexadecimal characters and must be nonzero.
+Boot is a nonzero eight-character lowercase hexadecimal incarnation identifier. Uptime is eight
+lowercase hexadecimal characters representing the source's wrapping millisecond clock. `T` has
+no observation sequence number. A leaf command uses the existing `TO,<node_id>,CLOCK,...` form;
+its reply uses the existing `R,<node_id>,@T,...` envelope. The reply is sampled while handling the
+command and retains that sample through all queues. A new request never restamps an old reply.
+
+Native clock replies enter the front of the existing uplink queue without evicting observations.
+When a fresh clock command arrives in an AIR acknowledgement, the node allows up to ten
+milliseconds for the reply to become available, within the existing 150 ms handover budget.
+This also applies to an empty polling exchange; a poll does not consume the next data sequence.
+Full queues, a busy peer, RF loss or sustained output backlog can still prevent a timely reply.
+The host keeps the same timing limits and leaves observations unplaced when proof is missing.
+
+After successful negotiation, a Wi-Fi observation with known source timing uses:
+
+```text
+@O,1,<session16>,<boot8>,<earliest8>,<latest8>,W,<unchanged W fields>*HH\n
+```
+
+The ordinary Wi-Fi fields, including its sequence number and original age field, follow `W,`
+without a nested `@` or inner checksum. The usual outer checksum covers the entire body. The
+source interval contains the complete driver scan that supplied the record; it is not the
+serial arrival time or an assumed exact RF midpoint. Relaying preserves the complete interval,
+session and source boot. It does not add hub queue time to the embedded legacy age or rewrite
+the source clock. The host computes conservative age from the mapped interval when available.
+
+Native firmware captures the timing generation before starting the driver and checks it again
+when serializing. PLAN, START, STOP and explicit role changes retire old negotiation. A batch
+from a retired generation can emit ordinary `W`, but cannot be labeled with a new session.
+Cancelled scans without unambiguous completion do not produce trusted intervals. An unresolved
+late-completion ambiguity remains latched until firmware restart; the host cannot clear it by
+sending another clock token. Companion also retires timing on accepted plan changes, session
+exit, transport detach, host timeout and radio-ownership loss.
+
+The host needs two consistent correlated samples per source. Each mapping includes full request
+roundtrip, timestamp quantization and an explicit 10,000 ppm rate assumption. It limits a reply
+to 500 ms roundtrip, anchor age to five seconds, mapped observation age to 15 seconds and total
+placement uncertainty to one second. It schedules at most four probes per second per physical
+connection, one pending at a time, fairly across sources, with roughly two-second per-source
+refreshes. Ordinary controls take priority and idle applications do not probe. A larger cluster
+or slow link may not maintain fresh evidence for every source; that produces unplaced records,
+not fabricated positions or unbounded control traffic.
+
+Timing evidence and current historical GPS must both pass before a record receives a position.
+Missing or over-wide timing remains unplaced. Provably stale, future or pre-session records are
+discarded. Bluetooth has no `O` envelope in this extension. Its existing ordinary native USB/hub
+behavior remains separate, while Companion-routed BLE and legacy leaf records remain unplaced.
+The policy assumes wireless leaves travel with the host; timing cannot prove physical colocation.
+
+The existing bounds remain: 240-byte host lines, 210-byte native air records and 96-byte leaf
+commands. Maximum-width atomic Wi-Fi and relay records are tested against these limits. Clock
+and interval metadata must never be emitted as separate pieces that could attach to another
+observation. No change to scan channels, dwell times or GPS ownership is required by this extension.
 
 ### Radio
 

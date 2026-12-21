@@ -7,6 +7,7 @@ import re
 
 from quartermaster.system.language import message as ui_message
 from quartermaster.system.language import choices as language_choices
+from quartermaster.system.scan_policy import visit_mode
 
 PATH = Path(os.environ.get("QUARTERMASTER_CONFIG", str(Path.home() / ".config" / "quartermaster" / "config.json")))
 ON_OFF = [(True, ui_message("On")), (False, ui_message("Off"))]
@@ -32,8 +33,9 @@ SECTIONS = [
         ("wifi_pause", ui_message("Pause between sweeps"), [(0.0, ui_message("None")), (1.0, "1 s"), (3.0, "3 s"), (10.0, "10 s")],
          ui_message("None is fastest. A pause saves battery.")),
         ("wifi_channel_priority", ui_message("Channel priority"), [("auto", ui_message("Auto")),
-         ("popular", ui_message("Popular + full sweeps"))],
-         ui_message("Experimental USB channel revisits between full sweeps. Other channels can be missed while moving.")),
+         ("popular", ui_message("Popular + full sweeps")),
+         ("coordinated", ui_message("Full + popular (2 USB)"))],
+         ui_message("Split enabled channels between eligible radios. Each radio scans its full assigned share.")),
         ("power_guard", ui_message("Power guard"), ON_OFF,
          ui_message("Starts USB radios one by one and eases extra adapters when USB power runs short, so the GPS keeps going.")),
         ("hub_power", ui_message("USB hub power"), [(False, ui_message("Auto")), (True, ui_message("Hub has power"))],
@@ -352,6 +354,7 @@ def load(path=PATH):
         return cfg
     from quartermaster.system.radio_choices import entries
     cfg["radio_assignments"] = entries(data.get("radio_assignments"))
+    data = dict(data, wifi_channel_priority=visit_mode(data.get("wifi_channel_priority")))
     for key, _, choices, _ in SETTINGS:
         if choices and key in data and any(data[key] == v and type(data[key]) is type(v) for v, _ in choices):
             cfg[key] = data[key]

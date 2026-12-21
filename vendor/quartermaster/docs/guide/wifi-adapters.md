@@ -46,25 +46,19 @@ change Scout Cap firmware, its node band setting, or GPS.
 Older retired band preferences remain ignored. A new selection must be made in this version before a
 manual limit applies; installing the update does not revive a previously removed band preference.
 
-With Monitor mode Off, Auto keeps each adapter's ordinary supported-band scan path. With two tri-band
-USB adapters on Auto, both can scan their enabled 2.4, 5 and 6 GHz channels. Quartermaster does not
-automatically restrict either one to 5 and 6 GHz or assign all 2.4 GHz work exclusively to the built-in radio.
-The driver, firmware, country settings and connection state still determine the physical sweep.
+With Monitor mode Off, all Channel priority choices coordinate eligible radios within their permitted
+frequencies. **Auto** scans full assigned shares. **Popular + full sweeps** adds revisits within USB shares;
+**Full + popular (2 USB)** selects one eligible USB for revisits while others scan full shares. There is no
+fixed rule assigning every 2.4 GHz channel to the internal radio: fresh completion evidence and each
+radio's enabled bands determine the allocation. Disabled radios remain excluded.
 
-An earlier development candidate tried an automatic 5/6 GHz-only USB role. That automatic restriction is
-no longer activated. Recovery records from that candidate are still honored before an affected adapter
-resumes scanning. An uncertain recovery pauses only that adapter; other radios, Scout and GPS keep their
-independent paths. Deliberate band selections remain available as described below.
-
-This restoration changes no saved settings, does not select only popular channels or shorten dwell times,
-and leaves Monitor mode separately selectable. Completion notifications, persistent NetworkManager
-requests and temporary USB auto-connect protection remain available. Compare network yield on hardware
-before treating a different band choice as an improvement.
-
-The separate **Channel priority** experiment is Off in effect when its default **Auto** is selected.
-**Popular + full sweeps** can revisit learned channels on one eligible disconnected USB adapter, while
-retaining full sweeps and explicit band limits. It does not change the other adapters or the Monitor setting.
-See [eligibility, status and coverage limits](channel-priority.md) before enabling it.
+Older automatic 5/6 GHz restriction records are still restored before an affected radio is reused.
+Current deliberate band selections remain hard limits during qualification, assignment and recovery.
+Native wireless nodes join the allocation only with matching `coord1` hub/leaf firmware and fresh
+end-to-end plan receipts. Unsupported and older receivers retain independent operation and are reported
+separately; no automatic firmware update occurs. Monitor and Direct scans keep their existing owners rather than being silently disabled. Radio tuning
+uses the shared USB scan owner and is restored with that lease. GPS and Bluetooth
+retain their existing roles. See [visit modes and coverage limits](channel-priority.md).
 
 The **Hardware** screen shows each Wi-Fi adapter and its current scan status. For an explicit selection, requested bands are shown as a
 request until scanning is ready. Active badges then show the actual assigned scan bands; an error does not
@@ -77,8 +71,8 @@ The available Wi-Fi choices depend on the adapter's reported bands and enabled f
 
 | Choice | Meaning |
 | --- | --- |
-| **Auto** | Use ordinary supported-band scanning and follow the separate Monitor setting. No automatic 5/6 GHz-only assignment is made. |
-| **All supported bands** | Explicitly use normal scanning across all enabled bands reported for this adapter, even when other Auto radios use Monitor mode. The menu shows which bands it supports. |
+| **Auto** | Allow all enabled supported bands and follow the separate Monitor setting. With exact sharing active, the coordinator assigns a share within those bands; Auto is not a fixed 5/6 GHz-only restriction. |
+| **All supported bands** | Explicitly allow all enabled bands reported for this adapter and use managed scans, even when other Auto radios use Monitor mode. With exact sharing active, the assigned share stays within that complete allowed set. |
 | **2.4 GHz only**, **5 GHz only**, **6 GHz only** | Restrict this USB adapter to the chosen band. Only supported options appear. |
 | **2.4 + 5 GHz**, **2.4 + 6 GHz**, **5 + 6 GHz** | Restrict this USB adapter to the chosen pair. Only supported options appear. |
 | **Disabled** | Leave this adapter out of Quartermaster scanning without disconnecting its network. |
@@ -94,7 +88,9 @@ adapter identity and enabled channels before acquiring it. It refuses to take a 
 adapter or one carrying the internet route. Scans on the same physical radio are serialized, and the owner
 waits for completion and cleanup before returning it to NetworkManager. A selected-band error is shown for
 that adapter; it does not silently fall back to scanning bands the user excluded. Other adapters and the
-independent Scout/GPS paths can continue. Auto uses the ordinary scan backend and its existing fallback rules.
+Scout and GPS paths can continue. The adapter's **Auto** choice is a capability constraint, distinct from
+the **Channel priority > Auto** visit mode. Both permit exact sharing when its ownership requirements
+are met; independent fallback resumes only after the existing cleanup checks pass.
 
 Explicitly assigned adapters use normal managed scans even if USB monitor mode is On or Debug. Auto
 adapters continue following the separate monitor setting. Restore an adapter to Auto to let the monitor
@@ -165,9 +161,11 @@ If both the app and its cleanup worker are forcibly killed, the USB may remain r
 Wardrive or Recon start retries the private recovery record. Opening only the idle app does not run this
 recovery. Normal Stop + save and an ordinary app exit use the separate cleanup worker.
 
-**Settings > Diagnostics > Radio assignments** shows **All** for ordinary Auto scanning. When explicit
-selections are present, this row is labelled **Automatic allocation**. **Recovery** means an unfinished
-reservation has not yet been returned safely. These statuses are separate from
+**Settings > Diagnostics > Radio assignments** is the existing ownership/recovery summary. Its **All**
+label does not mean every radio is scanning every channel, and does not disable shared allocation.
+When explicit selections are present, this row is labelled **Automatic allocation**. **Recovery** means
+an unfinished reservation has not yet been returned safely. The separate **Channel priority** group
+shows the current sharing phase, visit mode and participant counts. These statuses are separate from
 the USB auto-connect counts. The **Selected Wi-Fi adapters** group separately counts **Ready**, **Waiting**,
 **Unavailable** and **Stopped** explicit selections. Ready describes scan readiness, not a guaranteed
 discovery on every sweep. Hardware provides the adapter-specific requested/active bands and errors.

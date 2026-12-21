@@ -17,7 +17,8 @@ The following table describes the available paths and their acceptance status.
 | --- | --- | --- |
 | Seated cap, existing host GPS setup | GPS status and positions through the host GPS reader | GPS lock retained during a factory C5 identification check |
 | Seated cap, Pingequa `1.1.0`, prepared GPIO UART | Explicit C5 identity check and host GPS status | Verified on one CardputerZero with a one-boot host configuration |
-| Seated cap, Pingequa firmware | Factory Wi-Fi records, scanning-node operation and ESP-NOW hub operation over GPIO | Not implemented |
+| Seated cap, Pingequa factory `1.1.0` firmware | Factory Wi-Fi records, scanning-node operation and ESP-NOW hub operation over GPIO | Not implemented |
+| Seated cap, Pingequa Companion with the draft Quartermaster hub extension | Separate opt-in SYNC-2W host candidate; see [Companion guide](Scout-Companion.md) | Distributed Python transport has not passed equivalent sustained-traffic acceptance; native timing runtime is not included; keep working FLOW2 installations on FLOW2 |
 | Seated cap, Quartermaster GPIO FLOW `1.3.2-scout-gpio-exp.3`, prepared host, 38400 baud | Explicit managed C5 connection; Scanner or dedicated Hub role | Cold-start identity/status and a short scanner wardrive with USB adapter replug passed on one setup; hub, Recon and wider loads remain unverified |
 | Detached cap, Pingequa firmware, USB | Explicit firmware and hardware information check | Factory `1.1.0` identified through native USB |
 | Detached cap, Quartermaster Scout node firmware, USB | Experimental scanner and cluster-hub software profile | Earlier Scout image writes and restarts checked; current `1.3.1-scout.1` image and remote-node traffic still need physical acceptance |
@@ -36,6 +37,21 @@ ordinary USB node update does not convert a Scout into a GPIO node.
 The GPIO guide includes [first installation using the CardputerZero itself](Scout-GPIO-Flow.md#first-installation-on-cardputerzero),
 updates, recovery and disabling the host setup. Flashing uses a USB data cable while detached; after setup,
 normal C5 data and GPS use the top connector with Scout USB unplugged.
+
+The alternative [Pingequa Companion integration](Scout-Companion.md) has a
+different transport, host approval and firmware requirement. It is not an
+in-place firmware replacement for FLOW2. Its guide explains the prerequisites,
+explicit approval, hub limitations and separate hardware acceptance plan.
+The current application package does not include its timing-qualified native
+runtime and constrained worker launcher. Results from a separately prepared
+host do not establish acceptance of a fresh package installation. Keep a
+working FLOW2 installation on its existing profile for this release.
+
+For a previously verified GPIO connection interrupted during Wardrive or Recon, see
+[automatic recovery and its limits](Scout-GPIO-Flow.md#automatic-recovery-of-a-previously-connected-scout).
+The host can attempt a bounded fresh-session recovery while other radios and GPS keep their existing
+settings. The mandatory quiet lease wait remains, and an absent cap or failed first connection is not
+automatically retried. Manual **Recover C5** still requires saving and stopping the activity first.
 
 ## Board, firmware and credits
 

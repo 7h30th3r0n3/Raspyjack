@@ -497,6 +497,7 @@ class DeepScan:
         self.timers = True
         self.tuned = []
         self.tuning = {}
+        self.tuning_owner = None
         self.eased = set()
         self.stats = {}
         self.counts = {"flock": 0, "deauth": 0, "networks": 0}
@@ -536,6 +537,11 @@ class DeepScan:
         return None
 
     def open(self):
+        if self.tuning_owner is not None:
+            # The individual managed scan leases own their helper sessions.
+            # Opening an idle legacy session consumes capacity and creates an
+            # unnecessary second lifetime for the same saved preference.
+            return False
         if not wanted(self.cfg):
             return False
         self.client, self.state, self.detail = self._connect()
@@ -951,7 +957,45 @@ class DeepScan:
         except (helper_client.HelperError, queue.Full):
             pass
 
+    def delegate_tuning(self, owner):
+        """The coordinated session owns tuning from startup through recovery."""
+        if owner is not None and not owner.incompatible:
+            self.tuning_owner = owner
+
+    def tuned_names(self):
+        if self.tuning_owner is not None:
+            return [name for name, state in self.tuning_owner.tuning_status().items()
+                    if state.get("state") == "applied"]
+        return list(self.tuned)
+
+    def reset_port(self, port):
+        """Retain Power guard's existing checked reset without a second tuning owner."""
+        if self._stop.is_set():
+            return False
+        client, temporary = self.client, False
+        if client is None:
+            if self.tuning_owner is None:
+                return None
+            client, state, _ = self._connect()
+            if client is None:
+                # Capacity/transport errors are temporary; Power guard must
+                # not permanently mark this physical port unsupported.
+                return None if state in ("missing", "no_group") else False
+            temporary = True
+        try:
+            if self._stop.is_set():
+                return False
+            client.request("usb_reset", port=port)
+        except helper_client.HelperError as exc:
+            return None if "unknown command" in str(exc) else False
+        finally:
+            if temporary:
+                client.close()
+        return True
+
     def tune(self, adapters):
+        if self.tuning_owner is not None:
+            return
         if self.client is None or not self.cfg.get("radio_tuning"):
             return
         for a in adapters:
@@ -967,6 +1011,8 @@ class DeepScan:
 
     def ease(self, name):
         """Undo Radio tuning on one adapter while it stays plugged in, as USB power runs short."""
+        if self.tuning_owner is not None:
+            return self.tuning_owner.ease_tuning(name)
         if self.client is None or name not in self.tuned:
             return False
         try:
@@ -1279,7 +1325,8 @@ class DeepScan:
         return {"state": self.state, "detail": self.detail, "monitor": self.monitor, "vif": self.vif,
                 "reasons": dict(self.roles.get("reasons", {})), "unavailable": self.roles.get("unavailable", ""),
                 "stats": dict(self.stats), "counts": dict(self.counts), "error": self.error, "debug": self.debug,
-                "tuning": dict(self.tuning), "plan": self.cfg.get("deep_scan_plan", "balanced"),
+                "tuning": (self.tuning_owner.tuning_status() if self.tuning_owner is not None else dict(self.tuning)),
+                "plan": self.cfg.get("deep_scan_plan", "balanced"),
                 "level": self.level, "all": self.all_mode, "listeners": listeners, "cap": self.cap,
                 "paused": sorted(self.paused), "joining": sorted(self.joining), "dropped": self.dropped,
                 "joined": self.joined, "queue_dropped": self.forward_dropped, "coverage": list(self.coverage),

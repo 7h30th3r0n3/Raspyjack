@@ -152,7 +152,7 @@ bool scout_record_control(const char *line, size_t size)
         if (size < 19 || line[15] != ',' || line[16] != '@' || line[18] != ',') return false;
         inner = 16;
     }
-    return line[inner + 1] == 'A' || line[inner + 1] == 'H' || line[inner + 1] == 'I';
+    return line[inner + 1] == 'A' || line[inner + 1] == 'H' || line[inner + 1] == 'I' || line[inner + 1] == 'Q';
 }
 
 typedef struct {

@@ -27,6 +27,7 @@ from quartermaster.system.scan_status import FAILURE_PHASES, checked_failure
 
 FEATURE = "exclusive_scan_v1"
 SELECTED_FEATURE = "selected_scan_v1"
+TUNING_FEATURE = "exclusive_tuning_v1"
 JOURNAL_KEY = re.compile(r"[0-9a-f]{32}\Z")
 MAX_REPLY = 8 * 1024 * 1024
 MAX_REQUEST = 8192
@@ -254,6 +255,21 @@ class Lease:
         row["scan_sent"] = True
         return self.client.request("exclusive_scan", timeout=RPC_TIMEOUT, iface=iface, freqs=freqs)
 
+    def tune(self, enabled):
+        """Use the already reserved radio; tuning never acquires a second owner."""
+        self.phase = "ownership"
+        if type(enabled) is not bool or self.row is None or self.row.get("session_live") is not True:
+            raise Pending("USB scan tuning ownership unavailable")
+        row = self.row
+        _, _, _, props = self._live(row["iface"], row["identity"])
+        if props["Managed"] or props["ActiveConnection"] != "/" or self.system.routed(row["iface"]):
+            raise Pending("USB scan tuning ownership changed")
+        if TUNING_FEATURE not in (getattr(self.client, "features", None) or ()):
+            # An older helper can still share channels. Do not send it an
+            # unknown mutation or imply the saved tuning preference applied.
+            return {"state": "unsupported"}
+        return self.client.request("exclusive_tune", timeout=RPC_TIMEOUT, iface=row["iface"], enabled=enabled)
+
     def close(self, recording=False):
         try:
             return self.recover(recording=recording)
@@ -309,6 +325,8 @@ def serve(sock, lease):
                             any(type(f) is not int or not (2412 <= f <= 2484 or 4900 <= f <= 7125) for f in freqs)):
                         raise ValueError("Invalid USB scan frequencies")
                     result = lease.scan(freqs)
+                elif command == "tune" and set(request) == {"cmd", "enabled"} and type(request["enabled"]) is bool:
+                    result = {"tuning": lease.tune(request["enabled"])}
                 else:
                     raise ValueError("Invalid USB scan request")
                 _send(sock, result)
@@ -378,6 +396,39 @@ class Proxy:
         self.purpose = "selected"
         self.lock = threading.Lock()
         self._waiting_process = None
+        self.tuning_desired = None
+        self.tuning_applied = None
+        self.tuning_status = {}
+
+    def set_tuning(self, enabled):
+        # This only queues intent. The scanner sends it under the same RPC
+        # lock as its next sweep, never from the UI or Power guard thread.
+        if type(enabled) is not bool:
+            raise ValueError("Invalid USB scan tuning intent")
+        self.tuning_desired = enabled
+
+    def _tune(self, *, disable_only=False):
+        desired = self.tuning_desired
+        if desired is None or desired is self.tuning_applied or disable_only and desired is not False:
+            return
+        result = self._call({"cmd": "tune", "enabled": desired}).get("tuning")
+        if not isinstance(result, dict) or result.get("state") not in ("applied", "eased", "unsupported", "declined"):
+            self.last_failure = {"phase": "ownership", "category": "invalid"}
+            raise Pending("USB scan tuning confirmation unavailable")
+        self.tuning_status = dict(result)
+        self.tuning_applied = desired
+
+    def apply_tuning_undo(self):
+        """An idle scanner may undo its existing lease's tuning, never acquire or enable it."""
+        if self.tuning_desired is not False:
+            return
+        with self.lock:
+            if self.state != "ready" or self.tuning_desired is not False:
+                return
+            try:
+                self._tune(disable_only=True)
+            except (Pending, Declined) as exc:
+                raise helper_client.HelperError(self.failure_message() if self.last_failure else str(exc)) from None
 
     def _call(self, value):
         if self.sock is None:
@@ -424,6 +475,8 @@ class Proxy:
                     type(self.expected_ifindex) is not int or self.expected_ifindex <= 0):
                 raise Declined("USB scan adapter identity not confirmed")
             self._start()
+            self.tuning_applied = None
+            self.tuning_status = {}
             self._call({"cmd": "open", "iface": self.iface,
                         "phy": self.expected_phy, "ifindex": self.expected_ifindex})
             if self.state != "ready":
@@ -482,6 +535,7 @@ class Proxy:
             raise helper_client.HelperError("Invalid managed scan request")
         with self.lock:
             try:
+                self._tune()
                 return self._call({"cmd": "scan", "freqs": args["freqs"]})
             except (Pending, Declined) as exc:
                 raise helper_client.HelperError(self.failure_message() if self.last_failure else str(exc)) from None

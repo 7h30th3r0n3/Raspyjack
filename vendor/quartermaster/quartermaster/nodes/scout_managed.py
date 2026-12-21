@@ -5,7 +5,7 @@ accepted firmware profile and request a connection on a worker. Existing GPIO,
 GPS, display, clock and power configuration is checked, never changed here.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import errno
 import math
 import os
@@ -34,7 +34,7 @@ RECOVERY_BYTES = 256
 # Clock queries run before a physical frame, including between retained DATA
 # and command fragments. FLOW2 keeps those fragments for its 30-second idle
 # lease. A short, separately bounded host-only retry must never replay a frame
-# or extend the 500 ms serial deadline. Each query still needs a fresh result.
+# or extend the request's serial deadline. Each query still needs a fresh result.
 CLOCK_ATTEMPTS = 6
 CLOCK_CHECK_SECONDS = 3.0
 WRITE_READY_WAITS = 8
@@ -57,6 +57,26 @@ class FirmwareProfile:
     allow_historical_placement: bool = False
     expected_factory_id: str | None = None
     baudrate: int = 115200
+    # Explicit application-owned image variants, never loaded from preferences.
+    # An established connection is pinned to the one image it actually verified.
+    compatible_firmware: tuple = ()
+
+    def image_capabilities(self, firmware):
+        if type(self.compatible_firmware) is not tuple or len(self.compatible_firmware) > 2:
+            return None
+        images = ((self.firmware, self.capabilities),) + self.compatible_firmware
+        found = {}
+        for item in images:
+            if type(item) is not tuple or len(item) != 2:
+                return None
+            version, caps = item
+            if not isinstance(version, str) or re.fullmatch(r"[0-9A-Za-z.-]{1,64}", version) is None or \
+                    version in found or not isinstance(caps, (tuple, frozenset)) or not 1 <= len(caps) <= 16 or \
+                    any(not isinstance(cap, str) or re.fullmatch(r"[a-z0-9-]{1,32}", cap) is None for cap in caps) or \
+                    "gpio-flow2" not in caps:
+                return None
+            found[version] = frozenset(caps)
+        return found.get(firmware) if isinstance(firmware, str) else None
 
     def identity_bound(self):
         value = self.expected_factory_id
@@ -64,11 +84,12 @@ class FirmwareProfile:
             value not in ("000000000000", "ffffffffffff")
 
     def matches(self, hello):
-        return self.identity_bound() and hello is not None and hello.get("protocol") == "1" and \
+        return self.identity_bound() and isinstance(hello, dict) and hello.get("protocol") == "1" and \
             (self.expected_factory_id is None or hello.get("id") == self.expected_factory_id) and \
-            hello.get("firmware") == self.firmware and \
+            self.image_capabilities(hello.get("firmware")) is not None and \
             (hello.get("chip"), hello.get("flash_mb"), hello.get("psram_mb"), hello.get("board")) == \
-            ("1.2", 4, 0, "scout-c5") and set(hello.get("capabilities", ())) == set(self.capabilities) and \
+            ("1.2", 4, 0, "scout-c5") and \
+            set(hello.get("capabilities", ())) == self.image_capabilities(hello.get("firmware")) and \
             hello.get("country") in planner.COUNTRIES and hello.get("state") in ("idle", "run")
 
 
@@ -295,8 +316,8 @@ class ScoutConnector:
 
     def available(self):
         return self.cardputer and self.enabled and isinstance(self.profile, FirmwareProfile) and \
-            self.profile.accepted is True and re.fullmatch(r"[0-9A-Za-z.-]{1,64}", self.profile.firmware) is not None and \
-            "gpio-flow2" in self.profile.capabilities and self.profile.identity_bound() and \
+            self.profile.accepted is True and self.profile.image_capabilities(self.profile.firmware) is not None and \
+            self.profile.identity_bound() and \
             type(self.profile.baudrate) is int and self.profile.baudrate in (38400, 115200)
 
     def _fresh_session(self):
@@ -394,6 +415,9 @@ class ScoutConnector:
             return _write_request(serial, data, timeout, self.monotonic, fd=fd)
 
         def read(size, timeout):
+            # Keep a silent read's wait capped at 500 ms. The separate one-second
+            # POLL/ACK/STATUS budget tolerates host wakeup stalls or split bursts;
+            # it never retries an empty read or starts another physical request.
             if fd is not None:
                 return _read_ready(fd, size, min(timeout, .5))
             serial.timeout = min(timeout, .5)
@@ -442,7 +466,7 @@ class ScoutConnector:
             if read(1, 0):
                 needs_recovery = True
                 raise ValueError("Scout GPIO has stale data; no command sent")
-            client = self.client_factory(Exchange(write, read, self.monotonic, timeout=.5,
+            client = self.client_factory(Exchange(write, read, self.monotonic, timeout=.5, reply_timeout=1.0,
                                                   before_transaction=guard), self._fresh_session())
             client.open()
             port = NodePort(client, policy, self.monotonic, on_closed=release, cancelled=self.cancelled)
@@ -464,9 +488,10 @@ class ScoutConnector:
                         raise ValueError("Scout identity is invalid")
                     identity = fields
                 elif kind == b"H":
-                    if len(fields) != 12 or fields[1] != b"1" or fields[3].decode("ascii") != self.profile.firmware or \
+                    expected = self.profile.image_capabilities(fields[3].decode("ascii")) if len(fields) == 12 else None
+                    if len(fields) != 12 or fields[1] != b"1" or expected is None or \
                             fields[4:8] != [b"1.2", b"4", b"0", b"scout-c5"] or \
-                            set(fields[8].decode("ascii").split("+")) != set(self.profile.capabilities) or \
+                            set(fields[8].decode("ascii").split("+")) != expected or \
                             fields[9].decode("ascii") not in planner.COUNTRIES or not fields[10].isdigit() or \
                             fields[11] != b"idle":
                         raise ValueError("Scout experimental firmware is not verified")
@@ -483,8 +508,9 @@ class ScoutConnector:
                         raise ValueError("Scout identity does not match the backed-up board")
                     port.verified_hello = [item.decode("ascii") for item in hello]
                     port.verified_identity = [item.decode("ascii") for item in identity]
-                    port.profile = self.profile
-                    port.verify_hello = self.profile.matches
+                    port.profile = replace(self.profile, firmware=hello[3].decode("ascii"),
+                        capabilities=self.profile.image_capabilities(hello[3].decode("ascii")), compatible_firmware=())
+                    port.verify_hello = port.profile.matches
                     if self.recovery:
                         if self.leases.port_mark(scout_gpio.PORT) != RECOVERY_MARK:
                             raise ValueError("Scout recovery ownership changed")

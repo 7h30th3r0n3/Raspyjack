@@ -2,6 +2,7 @@
 
 
 from dataclasses import dataclass
+import math
 import re
 import threading
 import time
@@ -40,6 +41,75 @@ def supported(app):
     return getattr(app, "cardputer", False) is True and getattr(app.nodes, "allow_scout", False) is True
 
 
+def recovery_snapshot(app, node=None):
+    """Read only the manager's bounded recovery state; never inspect a live port."""
+    getter = getattr(app.nodes, "scout_recovery_status", None)
+    if not supported(app) or not callable(getter) or node is not None and node.get("wireless"):
+        return {}
+    try:
+        value = getter(node_id=node.get("id")) if node is not None else getter()
+    except Exception:
+        return {}
+    if not isinstance(value, dict) or value.get("state") not in (
+            "idle", "waiting", "recovering", "connected", "failed", "cancelled"):
+        return {}
+    result = {"state": value["state"]}
+    if value.get("phase") in ("backoff", "lease"):
+        result["phase"] = value["phase"]
+    remaining = value.get("remaining_seconds")
+    if type(remaining) in (int, float) and math.isfinite(remaining) and 0 <= remaining <= 120:
+        result["remaining_seconds"] = math.ceil(remaining)
+    for key in ("attempts", "max_attempts"):
+        count = value.get(key)
+        if type(count) is int and 0 <= count <= 100:
+            result[key] = count
+    return result
+
+
+def recovery_busy(app):
+    return recovery_snapshot(app).get("state") in ("waiting", "recovering")
+
+
+def recovery_view(app, node=None):
+    """Present progress separately from connected state and fresh status evidence."""
+    status = recovery_snapshot(app, node)
+    state = status.get("state", "idle")
+    if state == "idle":
+        return None
+    color = GOLD
+    if state == "waiting":
+        lease = status.get("phase") == "lease"
+        word = ui_message("Waiting for lease") if lease else ui_message("Waiting")
+        detail = ui_message("Waiting for the old C5 session to expire. Recovery takes about 32 seconds.") if lease else \
+            ui_message("Scout recovery is automatic. GPS and other radios are unchanged.")
+    elif state == "recovering":
+        word = ui_message("Reconnecting…")
+        detail = ui_message("Scout recovery is automatic. GPS and other radios are unchanged.")
+    elif state == "failed":
+        word, color = ui_message("Recover manually"), AMBER
+        detail = ui_message("Save the drive before using Recover C5.")
+    elif state == "cancelled":
+        word, color = ui_message("Interrupted"), AMBER
+        detail = ui_message("Automatic recovery stopped.")
+    else:
+        candidates = [node] if node is not None else scout_nodes(app)
+        fresh = False
+        for candidate in candidates:
+            if recovery_snapshot(app, candidate).get("state") != "connected":
+                continue
+            sampled = (candidate.get("transport_status") or {}).get("sampled_at")
+            if (candidate.get("connected") and not recovery_required(app, candidate) and
+                    type(sampled) in (int, float) and math.isfinite(sampled) and
+                    0 <= time.monotonic() - sampled <= 5):
+                fresh = True
+                break
+        word = ui_message("Resumed") if fresh else ui_message("Waiting for status")
+        color = GREEN if fresh else MUTED
+        detail = ui_message("Scout connection restored.") if fresh else \
+            ui_message("Verifying the installed node firmware. GPS keeps running.")
+    return dict(status, word=word, color=color, detail=detail)
+
+
 @dataclass(frozen=True)
 class LastCheck:
     status: object
@@ -76,6 +146,12 @@ def prepared(app):
     """Passive, cached host setup check; it never proves that a cap is seated."""
     if not supported(app):
         return False
+    from quartermaster.nodes.scout_companion import CompanionProfile
+    profile = getattr(app, "_scout_profile", None)
+    if type(profile) is CompanionProfile:
+        # Approval is not presence. The explicit connection rechecks the live
+        # GPIO ownership before opening; drawing the menu never touches GPIO.
+        return profile.valid()
     now = time.monotonic()
     cached = getattr(app, "_scout_gpio_presence", None)
     if cached is None or now - cached[0] >= 2.0 or now < cached[0]:
@@ -101,14 +177,14 @@ def saved_gpio_available(app, node):
 def reconnect_available(app, node):
     """Offer an explicit action only; disconnected status remains unchanged."""
     from quartermaster.ui.scout_link import available
-    return available(app) and saved_gpio_available(app, node)
+    return not recovery_busy(app) and available(app) and saved_gpio_available(app, node)
 
 
 def recovery_required(app, node=None):
     """Read the existing quarantine mark without changing or probing the link."""
     from quartermaster.nodes.scout_managed import RECOVERY_MARK
     from quartermaster.system import hardware
-    if not supported(app) or hardware.port_mark(scout_gpio.PORT) != RECOVERY_MARK:
+    if not supported(app) or hardware.port_mark(managed_port(app)) != RECOVERY_MARK:
         return False
     if node is None:
         return True
@@ -122,8 +198,16 @@ def recovery_required(app, node=None):
     return node.get("id") == expected if expected is not None else transport
 
 
+def managed_port(app):
+    from quartermaster.nodes.scout_companion import CompanionProfile, PORT
+    return PORT if type(getattr(app, "_scout_profile", None)) is CompanionProfile else scout_gpio.PORT
+
+
 def last_check_word(app):
     from quartermaster.ui.scout_link import available
+    progress = recovery_view(app)
+    if progress:
+        return progress["word"], progress["color"]
     if recovery_required(app):
         return ui_message("Interrupted"), AMBER
     if available(app):
@@ -231,11 +315,13 @@ def open_gpio(app):
 def blocked(app, own_worker=None, *, recovery=False):
     if not supported(app):
         return ui_message("CardputerZero only")
+    if recovery_busy(app):
+        return ui_message("Scout recovery is automatic. GPS and other radios are unchanged.")
     if any(worker is not own_worker for worker, _ in active_checks(app)):
         return ui_message("Finishing the previous Scout check")
     from quartermaster.nodes.scout_managed import RECOVERY_MARK
     from quartermaster.system import hardware
-    if hardware.port_mark(scout_gpio.PORT) == RECOVERY_MARK and not recovery:
+    if hardware.port_mark(managed_port(app)) == RECOVERY_MARK and not recovery:
         return ui_message("Scout link needs recovery before reconnecting.")
     return app.flash_blocked() or (ui_message("Wait for flashing to finish") if app.flashing() else "")
 
@@ -322,7 +408,7 @@ class ScoutGPIO(Screen):
 
     def handle(self, key, app):
         if key == "B" and not key.repeat and supported(app) and not self.worker:
-            if app.wardriving or app.recon_running or app.flashing():
+            if recovery_busy(app) or app.wardriving or app.recon_running or app.flashing():
                 app.toast(ui_message("Stop scanning and flashing before changing Scout bands"), AMBER, 5)
                 return True
             from quartermaster.system.config import SCOUT_SCAN_SETTING

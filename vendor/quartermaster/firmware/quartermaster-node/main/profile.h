@@ -43,3 +43,6 @@
 #else
 #define NODE_SCOUT_GPIO_FLOW 0
 #endif
+
+/* FLOW2 already has its own timing envelope. Keep its transport unchanged. */
+#define NODE_OBSERVATION_CLOCK (!NODE_SCOUT_GPIO_POLL_BENCH)

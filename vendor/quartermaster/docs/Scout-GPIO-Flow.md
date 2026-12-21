@@ -58,7 +58,7 @@ Long-duration mixed-adapter testing, explicit recovery and the session limits be
 
 ## First installation on CardputerZero
 
-Use the CardputerZero package from the [1.5.11 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.11).
+Use the CardputerZero package from the [1.5.12 release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/v1.5.12).
 The supported host is Compute Module 0 Rev 1.0 with kernel `6.18.39+rpt-rpi-v8`, the reviewed CardputerZero v5
 display overlay, Raspberry Pi firmware UART overlay and baseline boot configuration. Different kernels,
 modified boot directives or replacement overlays need a separate compatibility review. Keep the checks enabled.
@@ -177,9 +177,14 @@ These screens are rendered examples with sample identities and counters, not pho
 - **Disconnected** means the saved node has no live connection. It does not prove that the cap is absent.
 - **Last verified** on the factory page is a cached identity check, not an active data connection.
 - **Live** on **GPIO link** means a recent status sample from the managed connection is available.
-- **Interrupted / Recovery required** means the connection stopped after an ambiguous transfer. No automatic
-  retry is attempted. Saved settings remain intact; cached counters and a fixed **Last fault** label describe
-  the previous connection. **Session limit reached** instead identifies a local sequence-space limit.
+- **Waiting for lease** and **Reconnecting…** mean Quartermaster is handling a failed, previously connected
+  Scout session. Neither means that the C5 is receiving networks. **Resumed** requires a connected session
+  and a fresh verified status sample. The existing GPS indication remains independent.
+- **Recover manually** means the automatic recovery budget is exhausted or the fault needs user action.
+  Save the activity before using **Recover C5**. **Interrupted / Recovery required** remains the guidance for
+  a connection that is not eligible for automatic recovery. Saved settings remain intact; cached counters
+  and a fixed **Last fault** label describe the previous connection. **Session limit reached** identifies a
+  local sequence-space limit.
 - A saved **5 GHz** preference controls a scanner's assignment. It does not mean that the C5 is connected,
   scanning now, or contributing a geotagged record.
 
@@ -224,11 +229,11 @@ node restart, rather than claiming an uncertain observation time is precise.
 
 ## If the link is interrupted
 
-The My nodes and Hardware screens show **Connection interrupted** after a Scout transport failure.
-This status reports a failed exchange; it does not establish that the cap was physically removed.
-GPS uses its separate connection and can keep its fix while the C5 link is interrupted.
+The Scout connection can fail while GPS remains locked. GPS uses its separate UART. An interrupted C5
+exchange does not establish that the cap was physically removed, and a valid GPS fix does not establish
+that the C5 is connected.
 
-Stop and save the active recording before changing connections. Record the application/Scout versions, role,
+Stop and save the active recording before physically changing connections. Record the application/Scout versions, role,
 GPS state, last verified link counters and the bounded transport error. Do not post API keys, wireless names,
 device addresses or location-bearing captures when reporting a transport fault.
 
@@ -236,12 +241,51 @@ A partial, corrupt or late transfer closes the host link and blocks ordinary rec
 session. Complete records already accepted before the failure retain their original source and observation
 timing; an incomplete or unacknowledged record is never replayed. Other adapters and GPS can continue recording.
 
+### Automatic recovery of a previously connected Scout
+
+After an explicit Scout connection has succeeded and verified its identity in this app session, the node
+manager can recover an unexpected terminal GPIO transport failure in Wardrive or Recon. The Scout must
+still be configured and the same recording must still own it. A failed first connection or an absent cap
+does not start automatic recovery. The manager owns one recovery worker. Opening My nodes, Connection
+status or GPIO link only reads its cached progress and never starts another worker.
+Recovery remains active until any abandoned replacement link has released its port lease. If a newly
+connected link fails as its recovery worker exits, the failure retains the same activity token and uses
+only the remaining retry allowance. It does not reset the two-attempt budget.
+
+The sequence is deliberately conservative:
+
+1. The failed transport is closed and quarantined. The failed request and uncertain acknowledgement are
+   not replayed. USB scanners and the separate GPS receiver retain their existing owners and settings.
+2. **Waiting for lease** shows the supervised quiet period. Recovery keeps the existing approximately
+   32-second wait so the firmware's 30-second idle lease can expire, with an empty host transmit queue.
+   A countdown reaching zero does not establish that the session is usable.
+3. **Reconnecting…** covers opening a new session and checking its identity and accepted firmware. The
+   replacement must still belong to the same activity. A recording that has stopped cannot receive the
+   recovered link or late callbacks from that attempt.
+4. **Resumed** appears only after the manager reports a connected Scout and a fresh verified status sample
+   is available. Saved node identity, role and band choices remain in place. While disconnected, the C5
+   cannot contribute new sightings; recovery cannot reconstruct observations missed during that gap.
+5. The manager allows at most two attempts per recording, with five seconds before the second attempt
+   and a new full quiet wait for each attempt. Exhausted attempts, or a refused identity, host or firmware
+   profile, show **Recover manually**. Save the recording before using explicit recovery or a power cycle.
+
+**Stop + save** remains available during the wait and reconnect. Leaving the connection page with Esc
+only returns to the previous screen; it does not cancel the recording's background recovery. Stopping the
+recording cancels its recovery ownership. No recovery action resets the cap, changes power rails, changes
+GPIO routing, restarts GPS, or reconfigures USB Wi-Fi adapters.
+
+The automated tests cover cancellation, stale callbacks, identity checks and progress display. They do
+not establish recovery from every physical contact fault or prove uninterrupted reception on a long drive.
+
+### Explicit recovery after saving
+
 After saving, open **Node > My nodes > Scout Cap > Connection status** and choose **Recover C5**. Recovery waits
 about 32 seconds without sending requests, allowing the reviewed firmware's 30-second lease to expire. It
 requires an empty host transmit queue throughout and discards only a bounded amount of stale input. It then
 uses a fresh session identifier and verifies the firmware and board identity before clearing the interrupted
 state. It does not reset the board, change GPIO routing, alter GPS or send any part of the failed request again.
-The operation is blocked during Wardrive, Recon and flashing and can be cancelled.
+This manual operation remains blocked during Wardrive, Recon and flashing and can be cancelled. The internal
+recording-owned recovery path does not remove that restriction from the UI or public manual API.
 
 The recovery page counts down the supervised lease wait, then shows connection verification. Reaching zero
 does not mean the C5 is connected: the new session and identity must still pass. Esc returns to the node list;
@@ -273,6 +317,13 @@ its existing 30-second idle lease; an expired session still requires recovery. W
 original 0.5-second transaction budget, and a partial or ambiguous write is not retried. This host-side
 correction requires no Scout reflash and makes no GPS, UART routing or power changes.
 
+The current host also distinguishes write timing from reply scheduling. After a GPIO session is established,
+POLL, ACK and STATUS replies have a bounded 1.0-second host scheduling allowance. Request writes, OPEN,
+CLOCK and COMMAND retain the original 0.5-second limit. This is additional time to collect and validate the
+same expected reply, not permission to resend a request. Replies beyond the applicable deadline, partial
+writes and corrupt frames still stop the session. GPS observation age and placement uncertainty limits are
+unchanged. This host correction needs no firmware flash and does not make recovery instantaneous.
+
 From 1.5.11, the host verifies that the serial descriptor is nonblocking and writes requests in paced
 four-byte bursts. It avoids changing serial configuration before each burst and avoids a second wait
 after bytes have already been accepted. A temporary full transmit queue can wait within the same
@@ -288,9 +339,10 @@ again. Keep the Scout's own USB socket empty while seated. Do not reseat the cap
 
 The current protocol also has a hard limit of **65,535 native records per session**, including native control
 and status records; this is not a unique-network count. The command sequence has its own 65,535-command limit.
-At either limit, the host stops without wrapping or replaying and reports **Session limit reached**. Save the
-recording and use explicit recovery. Automatic session renewal remains unimplemented, so this limit still
-matters for long or busy drives.
+At either limit, the host stops without wrapping or replaying and reports **Session limit reached**. Eligible
+recording-owned connections can use the same bounded recovery above. If manual action is required, save the
+recording before using **Recover C5**. The host does not proactively renew before the limit, so a recovery
+gap remains possible on a long or busy drive.
 
 Use the prepared host's recovery/rollback procedure. A full host power-off must use the physical power switch;
 a software shutdown alone is not a cap power-cycle. Keep Scout USB disconnected while seated. Use

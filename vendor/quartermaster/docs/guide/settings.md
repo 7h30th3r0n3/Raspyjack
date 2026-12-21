@@ -20,7 +20,7 @@ Defaults are shown in **bold**.
 | Radio assignments | Wi-Fi: **Auto**, **All supported bands**, supported USB band subsets, or **Disabled**. Bluetooth: **Auto**, **Use this radio**, or **Disabled** | Auto keeps automatic allocation. Explicit USB limits require an available adapter; they do not turn on Monitor mode. Bluetooth remains separate. [Automatic Wi-Fi and radio choices](wifi-adapters.md#automatic-wi-fi-and-radio-choices). |
 | Wi-Fi bands kept | **All**, 2.4 GHz, 5 GHz, 6 GHz, 5 + 6 GHz | Networks on other bands are left out of the log. |
 | Pause between sweeps | **None**, 1 s, 3 s, 10 s | A rest between scans. None finds the most. A pause saves battery. |
-| Channel priority | **Auto**, Popular + full sweeps | Optional learned-channel revisits on one eligible disconnected USB adapter. Requires Monitor, Direct scans and Radio tuning Off. Locked until Wardrive/Recon and saving have stopped. [Experiment and coverage limits](channel-priority.md). |
+| Channel priority | **Auto**, Popular + full sweeps, Full + popular (2 USB) | All modes share enabled channels among eligible radios. Choose full assigned sweeps, USB revisits, or mixed USB cadence. Monitor and Direct scans remain independent; Radio tuning uses the shared scan owner. Locked until activity and saving stop. [Modes and coverage limits](channel-priority.md). |
 | Power guard | **On**, Off | Starts USB radios one by one and eases extra adapters when USB power runs short, so the GPS keeps going. See [Power](power.md). |
 | USB hub power | **Auto**, Hub has power | Pick Hub has power if your USB hub has its own power supply plugged in, even if the hub says it does not. |
 | Weakest signal kept | **Everything**, -90 dBm, -85 dBm, -80 dBm, -70 dBm | Ignores sightings weaker than this. (dBm is signal strength: -50 is strong, -90 is weak.) |
@@ -46,7 +46,7 @@ See [Deep scan and the radio helper](deep-scan.md) for the full story.
 | All adapters listen | **Auto**, Off, All USB | Auto reserves ordinary coverage per band. Off uses one eligible monitor. All USB schedules every kernel-enabled channel on eligible USB radios when Monitor adapter is Auto. To disable monitoring entirely, set USB monitor mode Off. |
 | Monitor adapter | **Auto**, or one of your USB adapters | Auto picks a spare adapter, and never the only 6 GHz one. |
 | Direct scans | **Off**, On | USB adapters scan through Quartermaster's radio helper instead of NetworkManager, for fresher results. |
-| Radio tuning | **Off**, During a wardrive | Power saving off and full legal transmit power on USB adapters, put back after. The country is never changed. |
+| Radio tuning | **Off**, During a wardrive | Turns power saving off on eligible USB adapters and requests the kernel's permitted transmit-power limit. Shared scans restore the recorded power-save state and return transmit-power policy to automatic. The country is never changed. |
 
 If the radio helper is not ready, the help line says "Helper:" and what to do.
 

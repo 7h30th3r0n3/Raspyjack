@@ -39,6 +39,11 @@ def scout_devices(app):
 def value(app, key):
     """What an entry says on the right, and its color."""
     if key == "nodes":
+        if getattr(app, "cardputer", False) is True:
+            from quartermaster.ui.scout_gpio import recovery_view
+            automatic = recovery_view(app)
+            if automatic and automatic["state"] in ("waiting", "recovering", "failed"):
+                return automatic["word"], automatic["color"]
         devices = scout_devices(app)
         if devices:
             return plural(devices, "device"), MUTED

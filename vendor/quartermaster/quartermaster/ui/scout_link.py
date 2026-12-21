@@ -6,9 +6,11 @@ rendering this page never opens a port, changes boot configuration or modifies G
 
 import threading
 import time
+import math
 
 from quartermaster.system.language import message as ui_message
 from quartermaster.nodes.scout_managed import FirmwareProfile, ScoutConnector
+from quartermaster.nodes.scout_companion import CompanionProfile, CompanionConnector
 from quartermaster.ui import scout_gpio
 from quartermaster.ui.gfx import AMBER, GOLD, MUTED, TEXT, W, font
 from quartermaster.ui.screens.base import TOP, Screen, empty_state
@@ -31,7 +33,11 @@ _FAILURES = {
 
 def available(app):
     profile = getattr(app, "_scout_profile", None)
-    return scout_gpio.supported(app) and isinstance(profile, FirmwareProfile) and \
+    if not scout_gpio.supported(app):
+        return False
+    if type(profile) is CompanionProfile:
+        return CompanionConnector(cardputer=True, enabled=True, profile=profile).available()
+    return isinstance(profile, FirmwareProfile) and \
         ScoutConnector(cardputer=True, enabled=True, profile=profile).available()
 
 
@@ -81,7 +87,8 @@ class ScoutLink(Screen):
             return
         self.error = ""
         self.recovering = recovery
-        connector = ScoutConnector(cardputer=True, enabled=True, profile=app._scout_profile,
+        connector_type = CompanionConnector if type(app._scout_profile) is CompanionProfile else ScoutConnector
+        connector = connector_type(cardputer=True, enabled=True, profile=app._scout_profile,
                                    cancelled=self.cancel.is_set, scan_band=app.cfg.get("scout_scan_band", "5"),
                                    rails=getattr(app.gps, "rails", None), recovery=recovery)
         self.connector = connector
@@ -138,10 +145,15 @@ class ScoutLink(Screen):
         c.text((95, TOP + 28), gps, font("bold", 10), color)
         c.text((10, TOP + 48), ui_message("C5 link"), font("ui", 10), MUTED)
         interrupted = scout_gpio.recovery_required(app)
+        automatic = scout_gpio.recovery_view(app) if not self.worker else None
         progress = self.connector.progress_snapshot() if self.worker and self.connector is not None else {}
         remaining = progress.get("remaining_seconds")
         waiting = self.recovering and progress.get("phase") == "waiting" and remaining != 0
-        if self.worker:
+        if automatic:
+            word = automatic["word"]
+            if automatic["state"] == "waiting" and automatic.get("remaining_seconds"):
+                word = str(word) + " %ds" % automatic["remaining_seconds"]
+        elif self.worker:
             if waiting:
                 word = ui_message("Recovering…")
             elif progress.get("phase") == "preparing":
@@ -152,20 +164,25 @@ class ScoutLink(Screen):
                 word = str(word) + " %ds" % remaining
         else:
             word = ui_message("Interrupted") if interrupted else ui_message("Not connected")
-        c.text((95, TOP + 48), word, font("bold", 10), AMBER if interrupted else GOLD)
-        if self.worker:
+        c.text((95, TOP + 48), word, font("bold", 10), automatic["color"] if automatic else AMBER if interrupted else GOLD,
+               width=W - 105)
+        if automatic:
+            detail = automatic["detail"]
+        elif self.worker:
             detail = (ui_message("Waiting for the old C5 session to expire. Recovery takes about 32 seconds.")
                       if waiting else ui_message("Verifying the installed node firmware. GPS keeps running."))
         else:
             detail = scout_gpio.blocked(app, recovery=interrupted) or (
                 ui_message("Press OK to recover the C5 connection. GPS keeps running.") if interrupted else
                 ui_message("Press OK to connect the reviewed node firmware."))
-        detail = scout_gpio.scout_error(self.error) or detail
-        if self.error == "Scout connection was cancelled" and interrupted:
+        detail = (scout_gpio.scout_error(self.error) or detail) if not automatic else detail
+        if not automatic and self.error == "Scout connection was cancelled" and interrupted:
             detail = _cancelled_text(app)
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:3]):
             c.text((10, TOP + 73 + index * 13), line, font("ui", 10), AMBER if interrupted or self.error else MUTED)
-        footer = ui_message("Saved node settings are unchanged.") if interrupted else ui_message("Factory firmware needs a separate status check.")
+        companion = type(app._scout_profile) is CompanionProfile
+        footer = ui_message("Pingequa Companion · test profile") if companion else \
+            ui_message("Saved node settings are unchanged.") if interrupted else ui_message("Factory firmware needs a separate status check.")
         c.text((10, TOP + 117), footer, font("ui", 9), MUTED)
 
 
@@ -183,9 +200,15 @@ class ScoutLinkStatus(Screen):
         status = node.get("transport_status") or {}
         sampled = status.get("sampled_at")
         interrupted = scout_gpio.recovery_required(app, node)
-        current = not interrupted and node.get("connected") and sampled is not None and 0 <= time.monotonic() - sampled <= 5
-        heading = ui_message("Connection interrupted") if interrupted else ui_message("Top connector · ") + (ui_message("Live") if current else ui_message("Waiting for status"))
-        c.text((10, TOP + 1), heading, font("bold", 11), AMBER if interrupted else GOLD if current else MUTED)
+        automatic = scout_gpio.recovery_view(app, node)
+        current = (not interrupted and node.get("connected") and type(sampled) in (int, float) and
+                   math.isfinite(sampled) and 0 <= time.monotonic() - sampled <= 5)
+        current = current and not (automatic and automatic["state"] in ("waiting", "recovering", "failed", "cancelled"))
+        heading = automatic["word"] if automatic else ui_message("Connection interrupted") if interrupted else ui_message("Top connector · ") + (ui_message("Live") if current else ui_message("Waiting for status"))
+        if automatic and automatic["state"] == "waiting" and automatic.get("remaining_seconds"):
+            heading = str(heading) + " %ds" % automatic["remaining_seconds"]
+        c.text((10, TOP + 1), heading, font("bold", 11), automatic["color"] if automatic else AMBER if interrupted else GOLD if current else MUTED,
+               width=W - 20)
         reason = status.get("reset_reason")
         if current and type(reason) is int:
             c.text_right(W - 12, TOP + 2, ui_message("Last boot · ") + _RESETS.get(reason, ui_message("Unknown")), font("ui", 9), MUTED)
@@ -195,14 +218,24 @@ class ScoutLinkStatus(Screen):
                 (ui_message("Invalid · power cycle"), status.get("invalid")),
                 (ui_message("Unplaced · this connection"), status.get("unplaced")),
                 (ui_message("Rejected · this connection"), status.get("rejected")))
+        companion = node.get("transport") == "scout-gpio-sync2w-v1"
+        if companion:
+            rows = ((ui_message("Pending replies"), status.get("queued")),
+                    (ui_message("Received records"), status.get("received")),
+                    (ui_message("Data frames"), status.get("uplink_data_frames")),
+                    (ui_message("CRC retries"), status.get("uplink_crc_retries")),
+                    (ui_message("Unplaced · this connection"), status.get("unplaced")),
+                    (ui_message("Rejected · this connection"), status.get("rejected")))
         for index, (label, value) in enumerate(rows):
             y = TOP + 22 + index * 14
             c.text((10, y), label, font("ui", 10), MUTED)
             c.text_right(W - 12, y, "—" if value is None else "{:,}".format(value), font("mono", 10), TEXT)
-        c.text((10, TOP + 106), ui_message("Recovery required. No automatic retry.") if interrupted else
-               ui_message("Queue retries are not a lost-record count."), font("ui", 9), AMBER if interrupted else MUTED)
+        c.text((10, TOP + 106), automatic["detail"] if automatic else ui_message("Recovery required. No automatic retry.") if interrupted else
+               ui_message("Unplaced records have no verified GPS time.") if companion else
+               ui_message("Queue retries are not a lost-record count."), font("ui", 9), AMBER if interrupted else MUTED, width=W - 20)
         failure = _FAILURES.get(status.get("failure_reason")) if interrupted else None
         c.text((10, TOP + 119), ui_message("Last fault · ") + failure if failure else
                ui_message("Counters show the last verified status.") if interrupted and sampled is not None else
                ui_message("No cached status is available.") if interrupted else
+               ui_message("Counters show the last verified status.") if companion else
                ui_message("Unplaced records have no verified GPS time."), font("ui", 9), MUTED)

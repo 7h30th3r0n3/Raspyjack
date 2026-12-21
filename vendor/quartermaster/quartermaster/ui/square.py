@@ -12,6 +12,7 @@ from quartermaster.alerts import recon
 from quartermaster.online import accounts, qr
 from quartermaster.ui import icons, recon_screens, screens, sky_screens, splash
 from quartermaster.ui.control_text import control_words, footer_words
+from quartermaster.ui.channel_priority import mode_help
 from quartermaster.ui.recon_text import category_label
 from quartermaster.ui.biscuit_screen import BiscuitNode
 from quartermaster.ui.gfx import (AMBER, BG, CYAN, FAINT, FOOTER_H, GOLD, GOLD_INK, GREEN, H, LINE, MUTED, RED,
@@ -696,6 +697,11 @@ class SquareUI:
             detail, color = ui_message("Stop %s to change this.") % locked, AMBER
         elif helper := screen.helper_words(app, key):
             detail, color = ui_message("Helper: ") + helper, AMBER
+        elif key == "wifi_channel_priority" and any(
+                app.cfg.get(option) for option in ("deep_scan", "direct_scan", "radio_tuning")):
+            detail, color = ui_message("Monitor, Direct scans or Radio tuning is enabled"), AMBER
+        elif key == "wifi_channel_priority":
+            detail = mode_help(app.cfg.get(key))
         if self.handheld and key == "auto_upload":
             detail = detail.replace("the Pi", "the R36MAX")
         detail = self.control_words(detail)

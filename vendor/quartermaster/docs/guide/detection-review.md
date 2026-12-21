@@ -20,6 +20,18 @@ was [v1.55.2](https://github.com/skizzophrenic/SquachWatch-CYD/releases/tag/v1.5
 This review makes no claim about private branches or unreleased binaries whose
 source is unavailable.
 
+### Follow-up on December 20, 2026
+
+The public `master` branch was checked again at
+[`96a573227db0feb85993e1b4617fee2715f9f3f5`](https://github.com/skizzophrenic/SquachWatch-CYD/commit/96a573227db0feb85993e1b4617fee2715f9f3f5).
+The [two commits since the reviewed source](https://github.com/skizzophrenic/SquachWatch-CYD/compare/8b1a45623939aa0a4f532457c64ce94770f85927...96a573227db0feb85993e1b4617fee2715f9f3f5)
+add Theater playback, display and media-management behavior. They do not change
+the signature tables or add a new detection category. The tracker change controls
+when an existing following-tracker event interrupts the NEWSROOM presentation;
+it is not a new wireless identifier. No additional Quartermaster detection rule
+is warranted by this diff. Public branches still include no `dev` or `develop`
+branch; this comparison concerns the public `master` source, not private builds.
+
 The relevant additions are in
 [`src/signatures.cpp`](https://github.com/skizzophrenic/SquachWatch-CYD/blob/8b1a45623939aa0a4f532457c64ce94770f85927/src/signatures.cpp).
 They were introduced by the December 13

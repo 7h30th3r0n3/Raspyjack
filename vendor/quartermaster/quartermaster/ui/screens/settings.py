@@ -9,6 +9,7 @@ from quartermaster.alerts import recon
 from quartermaster.online import accounts
 from quartermaster.system import config, hardware
 from quartermaster.ui.gfx import (AMBER, CONTENT_BOTTOM, FAINT, GOLD, LINE, MUTED, TEXT, W, font)
+from quartermaster.ui.channel_priority import mode_help
 from quartermaster.ui.screens.about import About, Updates
 from quartermaster.ui.screens.base import TOP, ListMixin, Screen, empty_state, plural
 from quartermaster.ui.screens.dialogs import Picker, TextInput
@@ -81,6 +82,8 @@ class Settings(Screen, ListMixin):
 
     @staticmethod
     def value(app, key):
+        if getattr(app, "companion_top_reserved", False) and key in ("top_usb", "top_board", "top_module"):
+            return ui_message("Paused")
         if app.cfg.get("deep_scan") == "debug" and key in Settings.DEBUG_OVERRIDES:
             return Settings.DEBUG_OVERRIDES[key]
         if key == "adsb_hackrf_serial":
@@ -200,9 +203,11 @@ class Settings(Screen, ListMixin):
             help_text, color = ui_message("Stop %s to change this setting.") % self.locked(app, key), AMBER
         elif helper:
             help_text, color = ui_message("Helper: ") + helper, AMBER
-        elif key == "wifi_channel_priority" and app.cfg.get(key) == "popular" and any(
+        elif key == "wifi_channel_priority" and any(
                 app.cfg.get(option) for option in ("deep_scan", "direct_scan", "radio_tuning")):
-            help_text, color = ui_message("Needs Monitor, Direct scans and Radio tuning Off"), AMBER
+            help_text, color = ui_message("Monitor, Direct scans or Radio tuning is enabled"), AMBER
+        elif key == "wifi_channel_priority":
+            help_text, color = mode_help(app.cfg.get(key)), MUTED
         else:
             color = MUTED
         for i, line in enumerate(c.wrap(help_text, W - 20, font("ui", 9))[:2]):

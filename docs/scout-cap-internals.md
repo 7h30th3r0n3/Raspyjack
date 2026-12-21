@@ -1,7 +1,7 @@
 # Scout Cap implementation and maintainer guide
 
 This explains the CardputerZero Scout integration submitted with Quartermaster
-1.5.11: the hardware route, transport choices, application ownership, fixes and
+1.5.12: the hardware route, transport choices, application ownership, fixes and
 acceptance evidence. Start with the [user guide](scout-cap.md) for installation
 and daily use. The [pinned source and notices](../vendor/quartermaster/PROVENANCE.md)
 identify the application and firmware being described.
@@ -130,9 +130,13 @@ recording-generation checks still in force.
 
 The current protocol has a **65,535-native-record session limit**, including
 status/control records as well as observations, and a separate command sequence
-limit. Exhaustion remains visible and requires saving and explicit recovery;
-automatic session renewal is not implemented. These changes do not update the
-Scout firmware or qualify uninterrupted operation under every load.
+limit. The host stops without wrapping or replaying and reports the limit.
+Eligible recording-owned connections can use the same bounded automatic
+recovery, with two attempts per activity. If the budget is exhausted or manual
+action is required, save before using **Recover C5**. The host does not
+proactively renew before the limit, so a recovery gap remains possible. These
+changes do not update Scout firmware or qualify uninterrupted operation under
+every load.
 
 The portable core has 16 bounded queue slots, reserved control capacity and
 bounded fairness. Full queues apply backpressure; a refusal is not automatically
@@ -217,7 +221,7 @@ this work does not enable Scout GPIO or Scout flashing there.
 | Identity check mistaken for scanner support | Separate factory checks, USB profile and managed GPIO image | Factory PING/PONG is not native FLOW2 scanning |
 | Link faults under the earlier experimental setup | Bounded polling, paced requests, fixed replies, leased TX and the reviewed 38400-baud profile | Later cold-start and USB replug runs passed; no single cause is claimed for every earlier failure |
 | Ambiguous interrupted session | Explicit lease-expiry recovery and a newly verified link, without replaying the interrupted request | Recovery can fail; firmware transmit faults and physical contact faults can still require a cold restart |
-| Native record sequence exhausted | Report the existing session limit and require save/recovery | Automatic renewal is not included |
+| Native record sequence exhausted | Report the hard limit without wrapping; allow bounded automatic recovery for an eligible recording-owned connection, otherwise save before manual recovery | No proactive renewal before the limit; a recovery gap remains possible |
 | Display/pin or power ownership conflicts | Reserve the reviewed C5 pins at boot, retain display CS0, check the running environment and share rail ownership inside Quartermaster | A failing preflight stops connection instead of reconfiguring working hardware |
 | Duplicate or misleading Scout rows | Retain the identified Scout entry and separate saved identity/preferences from live connection | A generic C5 is not renamed solely because its chip matches; distinct identities remain distinct |
 | A held exit key affects the resumed menu | Reclaim evdev input and clear menu caches on return | Repeated success, error and start-failure regressions pass |
@@ -244,6 +248,8 @@ An [engineering note](https://github.com/valleytechsolutions/scout-cap-firmware/
 | Firmware build, manifest and image digest | [build recipe](../vendor/quartermaster/firmware/quartermaster-node/build-scout-gpio-flow.sh), [GPIO manifest](../vendor/quartermaster/quartermaster/assets/node/scout/gpio/quartermaster-node.json) |
 
 ## Verification and acceptance
+
+The 1.5.12 bundle is pinned in the [source record](../vendor/quartermaster/PROVENANCE.md). Its 47 integration tests passed with no skips on Debian 13 and Python 3.13.5, including the real extracted Pi renderer on both HAT sizes and flip settings. Both packages matched independent builds from the pinned source and the official 1.5.12 release packages in installed bytes and Unix metadata, including CardputerZero bytecode; compression and timestamps were excluded. These are software results, separate from the historical hardware checks below. The launcher and passive FLOW2 status helper retain their existing ownership paths.
 
 The Quartermaster 1.5.11 integration was exercised on Debian 13 / Python 3.13.5
 (Pillow 11.1.0, NumPy 2.2.4): **47 tests passed, with no skips**. These are 29 launcher

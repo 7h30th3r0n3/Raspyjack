@@ -16,10 +16,16 @@ from quartermaster.nodes.scout_managed import FirmwareProfile
 MARKER = "etc/quartermaster/scout-gpio.json"
 PROFILE = {"schema": 1, "profile": "cm0-rpi-fw-uart-38400-v1",
            "firmware": "1.3.2-scout-gpio-exp.3", "baudrate": 38400}
+COORD_FIRMWARE = "1.3.3-scout-gpio-exp.1"
+COORD_CAPABILITIES = frozenset(("wifi24", "wifi5", "ble", "espnow", "gpio-flow2", "coord1"))
 
 
 def _read(root, owner):
     root = Path(root).absolute()
+    # The transports share physical pins but not framing or ownership. Even a
+    # malformed competing opt-in must prevent an ambiguous startup choice.
+    if os.path.lexists(root / "etc/quartermaster/scout-companion.json"):
+        return None
     path = root / MARKER
     for parent in (root, root / "etc", path.parent):
         info = parent.lstat()
@@ -53,7 +59,7 @@ def _read(root, owner):
 
 
 def approved(*, cardputer=False, root=Path("/"), owner=0):
-    """Return the single opt-in profile, or None. Test roots cannot be set in app preferences."""
+    """Read the unchanged host opt-in and its explicit compatible firmware images."""
     if cardputer is not True or os.name != "posix" or type(owner) is not int or owner < 0:
         return None
     try:
@@ -63,4 +69,5 @@ def approved(*, cardputer=False, root=Path("/"), owner=0):
     if value is None:
         return None
     return FirmwareProfile(value["firmware"], accepted=True, baudrate=value["baudrate"],
-                           clock_rate_error_ppm=10000, allow_historical_placement=True)
+                           clock_rate_error_ppm=10000, allow_historical_placement=True,
+                           compatible_firmware=((COORD_FIRMWARE, COORD_CAPABILITIES),))

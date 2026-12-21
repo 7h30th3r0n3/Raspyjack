@@ -94,7 +94,7 @@ def native_fields(line):
         kind = fields[2][1:]
     else:
         kind = fields[0]
-    insist(kind in (b"I", b"H", b"W", b"B", b"S", b"A", b"L", b"C", b"N", b"J"),
+    insist(kind in (b"I", b"H", b"W", b"B", b"S", b"A", b"L", b"C", b"N", b"J", b"Q"),
            "Unknown native record kind")
     return fields, kind, offset, source
 
@@ -302,14 +302,14 @@ class NodePort:
                 self.closed = True
                 self._pending = None
                 self._finish_close()
-                raise OSError("Injected Scout transport aborted") from exc
+                raise OSError("Scout GPIO exchange aborted") from exc
             finally:
                 if self._stop.is_set():
                     self._finish_close()
 
     def write(self, line):
         if self.closed or self._stop.is_set():
-            raise OSError("Injected Scout port is closed")
+            raise OSError("Scout GPIO port is closed")
         with self._lock:
             try:
                 self.client.send_command(line, cancel=self._stop)
@@ -318,7 +318,7 @@ class NodePort:
                 self.closed = self.closed or self.client.io.failed
                 if self.closed:
                     self._finish_close()
-                raise OSError("Injected Scout command refused or transport aborted") from exc
+                raise OSError("Scout GPIO command refused or transport aborted") from exc
             finally:
                 if self._stop.is_set():
                     self._finish_close()

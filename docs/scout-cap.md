@@ -51,7 +51,7 @@ not erase the CardputerZero's saved wardrives.
 
 ## Open Scout from RaspyJack
 
-1. Install Quartermaster 1.5.11 or newer using RaspyJack's Quartermaster entry or
+1. Install Quartermaster 1.5.12 or newer using RaspyJack's Quartermaster entry or
    the CardputerZero store. If Quartermaster already works with your Scout, keep
    its existing Scout setup and firmware.
 2. For a new Scout, follow Quartermaster's
@@ -114,9 +114,9 @@ or remote wireless-hub traffic. The pinned upstream guides preserve their
 release-time acceptance notes; this section records the later integration
 checks without changing the released application or firmware.
 
-The 1.5.11 bundle adds host-write and recovery-status improvements without
-changing Scout firmware, baud rate, GPS transport or the supported host profile.
-The earlier measurements above are not new 1.5.11 hardware acceptance.
+The 1.5.12 bundle retains the FLOW2 firmware, baud rate and GPS transport. A previously verified Scout connection can recover after supported interruptions during recording, with a two-attempt activity budget. Uncertain sessions retain the quiet wait, and stop or intentional disconnect prevents reopening. The earlier measurements above are not new 1.5.12 RaspyJack hardware acceptance.
+
+The separate [Companion candidate](../vendor/quartermaster/docs/Scout-Companion.md) is for engineering evaluation. The package does not include its timing-qualified native runtime and does not establish equivalent GPIO acceptance. Keep a working FLOW2 setup on FLOW2. The passive RaspyJack status page continues to report the existing FLOW2 setup; it does not approve or migrate Companion.
 
 ## What the native status page means
 
@@ -155,7 +155,7 @@ transport before reporting a live link.
 | The LOGS screen is visible | This browses saved captures. Start a new Wardrive and verify that its elapsed timer advances before treating it as an active recording test. |
 | Scout interrupts when a USB adapter is attached | Stop/save, retain the exact error and link counters, and use the documented recovery procedure. GPS lock alone does not establish the C5 link or rule out all power problems. The accepted USB replug test is not a guarantee for every adapter/hub load. |
 | Interrupted / Recovery required | The exchange ended in an uncertain state. In Quartermaster 1.5.8 or newer, Stop + save, then open **Connection status → Recover C5** to wait for the previous session to expire and verify a fresh connection. Recovery can fail safely; it does not reset the cap or change the GPS connection. Do not repeatedly press Connect, drain the UART, reset counters or change serial speeds. Follow the [GPIO recovery instructions](../vendor/quartermaster/docs/Scout-GPIO-Flow.md#if-the-link-is-interrupted). Closing and reopening alone is not a guaranteed firmware recovery. |
-| Session limit reached | The current GPIO protocol has a 65,535-native-record session limit, including status/control records as well as observations. Save the recording, then use explicit recovery. Automatic session renewal is not included. |
+| Session limit reached | The GPIO protocol has a 65,535-native-record session limit, including status/control records as well as observations, and a separate command limit. The host stops without wrapping or replaying. Eligible recording-owned connections can use bounded automatic recovery; save before manual **Recover C5** if the budget is exhausted or user action is required. There is no proactive renewal before the limit, so a recovery gap remains possible. |
 | UART clock warning | This concerns the host timing used by the GPIO UART, not the system date or network-time setting used for uploads. Follow the connection error and recovery guidance; changing GPS baud or NTP cannot repair this serial transfer. |
 | The launcher does not appear after fitting the cap | Move the host's physical switch fully OFF, disconnect external power, and remove Scout with its USB unplugged. Check the host alone, then use the owning setup helper's [rollback procedure](../vendor/quartermaster/docs/Scout-GPIO-Flow.md#updates-and-disabling-the-host-setup). Do not repeatedly reflash the cap to repair an unknown host boot problem. |
 

@@ -26,7 +26,11 @@ def headline(status, now, send=ui_message("Press OK to send")):
     """Where the uploads stand, in one line: (text, color). send says how waiting logs are sent by hand."""
     if status["current"]:
         name, service = status["current"]
+        if status.get("current_action") == "poll":
+            return ui_message("Checking upload progress at %s") % accounts.SERVICE_NAMES[service], GOLD
         return ui_message("Sending %s to %s") % (name[14:29], accounts.SERVICE_NAMES[service]), GOLD
+    if status.get("queue_error"):
+        return ui_message("Upload queue could not be saved. Check storage."), AMBER
     if not status["keys"]:
         return ui_message("Add a key to start uploading"), AMBER
     if not status["files"]:
@@ -72,7 +76,7 @@ class Uploads(Screen):
     headline = staticmethod(headline)
 
     def hints(self, app):
-        return [("OK", ui_message("Upload now")), ("T", ui_message("Test keys")), ("K", ui_message("Keys")), ("Esc", ui_message("Back"))]
+        return [("OK", ui_message("Upload all saved")), ("T", ui_message("Test keys")), ("K", ui_message("Keys")), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
         status = app.upload_status()

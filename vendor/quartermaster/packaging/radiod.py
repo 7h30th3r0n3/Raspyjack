@@ -10,10 +10,12 @@ left behind is put back at the next start.
 
 import array
 import collections
+from contextlib import contextmanager
 import errno
 import fcntl
 import grp
 import json
+import math
 import os
 import pwd
 import re
@@ -57,12 +59,14 @@ USBDEVFS_RESET = 0x5514
 COMMANDS = {"hello": (), "adapters": (), "monitor_status": (), "scan": ("iface", "freqs"), "tune": ("iface",), "untune": ("iface",),
             "exclusive_start": ("iface", "expected_phy", "expected_ifindex"),
             "exclusive_scan": ("iface", "freqs"), "exclusive_release": ("iface",),
+            "exclusive_tune": ("iface", "enabled"),
             "monitor_start": ("iface",), "hop_plan": ("vif", "plan"), "capture": ("vif", "mgmt_only"),
             "monitor_stop": ("vif",), "usb_reset": ("port",), "biscuit_node": ("vif", "device", "tag"),
             "jcmk_node": ("vif", "core"), "jcmk_pair": ("vif", "core")}
 REQUIRED = {"scan": ("iface",), "tune": ("iface",), "untune": ("iface",), "monitor_start": ("iface",),
             "exclusive_start": ("iface", "expected_phy", "expected_ifindex"),
             "exclusive_scan": ("iface", "freqs"), "exclusive_release": ("iface",),
+            "exclusive_tune": ("iface", "enabled"),
             "hop_plan": ("vif", "plan"), "capture": ("vif",), "monitor_stop": ("vif",), "usb_reset": ("port",),
             "biscuit_node": ("vif", "device"), "jcmk_node": ("vif",), "jcmk_pair": ("vif", "core")}
 TOOLS = {"iw": ("/usr/sbin/iw", "/sbin/iw", "/usr/bin/iw"), "ip": ("/usr/sbin/ip", "/sbin/ip", "/usr/bin/ip", "/bin/ip")}
@@ -91,6 +95,10 @@ SOL_PACKET, PACKET_STATISTICS, ETH_P_ALL = 263, 6, 3
 
 class Refused(Exception):
     pass
+
+
+def _valid_power(value):
+    return type(value) in (int, float) and math.isfinite(value) and -100 <= value <= 100
 
 
 def bpf_program(ouis=FLOCK_OUIS, mgmt_only=False):
@@ -628,6 +636,12 @@ class System:
             return "off"
         return "on" if code == 0 else None
 
+    def scan_power_save(self, iface):
+        """A saved restore value needs an explicit driver reply, never a guessed default."""
+        code, out, _ = self.run("iw", "dev", iface, "get", "power_save", timeout=2)
+        match = re.fullmatch(r"\s*Power save:\s*(on|off)\s*", out, re.IGNORECASE) if code == 0 else None
+        return match.group(1).lower() if match else None
+
     def regdom(self):
         code, out, _ = self.run("iw", "reg", "get")
         match = re.search(r"country ([A-Z0-9]{2}):", out) if code == 0 else None
@@ -809,7 +823,8 @@ class Session:
             return getattr(self, "do_" + cmd)(**args)
 
     def do_hello(self):
-        return {"version": VERSION, "caps": sorted(COMMANDS), "features": ["scan_freqs", "exclusive_scan_v1", "selected_scan_v1"],
+        return {"version": VERSION, "caps": sorted(COMMANDS),
+                "features": ["scan_freqs", "exclusive_scan_v1", "selected_scan_v1", "exclusive_tuning_v1"],
                 "regdom": self.system.regdom()}
 
     def do_adapters(self):
@@ -859,11 +874,15 @@ class Session:
             owner = self.helper.exclusive.get(phy)
             if (owner is not None and owner is not exclusive) or phy in self.helper.scan_recovery:
                 raise Refused("busy: adapter has an exclusive scan owner")
-            if (not phy or phy in self.helper.scanning or len(self.helper.scanning) >= MAX_SCANS or
+            if (not phy or phy in self.helper.scanning or phy in self.helper.tuning_busy or
+                    self.helper.tuning_pending(phy) or
+                    len(self.helper.scanning) >= MAX_SCANS or
                     any(e["phy"] == phy for s in self.helper.sessions for e in s.monitors.values())):
                 raise Refused("busy: a scan is running")
             if exclusive is not None and exclusive["closing"]:
                 raise Refused("exclusive scan is stopping")
+            if exclusive is not None and exclusive.get("mutating"):
+                raise Refused("busy: exclusive radio tuning is changing")
             self.scanning.add(iface)
             self.helper.scanning.add(phy)
             if exclusive is not None:
@@ -894,6 +913,7 @@ class Session:
                 self.helper.scanning.discard(phy)
                 if exclusive is not None:
                     exclusive["done"].set()
+            self.helper.retry_closed_tuning(phy)
         if code:
             raise Refused(err.splitlines()[-1][:100] if err else "scan failed")
         return {"text": out}
@@ -920,7 +940,8 @@ class Session:
         if identity["phy"] != expected_phy or identity["ifindex"] != expected_ifindex:
             raise Refused("exclusive scan adapter identity changed")
         with self.helper.lock:
-            if (phy in self.helper.exclusive or phy in self.helper.scanning or
+            if (phy in self.helper.exclusive or phy in self.helper.scanning or phy in self.helper.tuning_busy or
+                    any(self.system.phy(name) == phy for s in self.helper.sessions for name in s.tuned) or
                     any(e["phy"] == phy for s in self.helper.sessions for e in s.monitors.values())):
                 raise Refused("busy: adapter has another radio owner")
             done = threading.Event()
@@ -1005,7 +1026,12 @@ class Session:
         else:
             if entry["events"] is not None:
                 self.system.scan_idle(iface, identity)
+            self.helper.restore_tuning(entry)
             self.system.scan_restore_link(iface, identity)
+        if entry.get("tuning") is not None:
+            # A user/NM ownership override cannot authorize changes behind its back.
+            # Keep recovery durable until the original owner can be restored safely.
+            raise Refused("exclusive tuning restoration pending")
         if entry["events"] is not None:
             entry["events"].close()
         with self.helper.lock:
@@ -1015,10 +1041,116 @@ class Session:
         self.helper.remember()
         return {"settled": True}
 
+    def do_exclusive_tune(self, iface, enabled):
+        """Optional tuning belongs to the existing lease and only runs between scans."""
+        iface = self._external(iface)
+        if type(enabled) is not bool:
+            raise Refused("exclusive tuning enabled must be boolean")
+        with self.helper.lock:
+            entry = self.exclusives.get(iface)
+            if entry is None or self.helper.exclusive.get(entry["identity"]["phy"]) is not entry or \
+                    entry["events"] is None:
+                raise Refused("exclusive scan ownership required")
+            if self.closed or entry["closing"]:
+                raise Refused("exclusive scan is stopping")
+            if entry.get("mutating") or entry["identity"]["phy"] in self.helper.scanning or \
+                    not entry["done"].is_set() or not entry["settled"]:
+                raise Refused("busy: a scan is running")
+            entry["mutating"] = True
+            entry["done"].clear()
+        try:
+            identity = entry["identity"]
+            self.system.scan_safe(iface, identity)
+            if not enabled:
+                self.helper.restore_tuning(entry)
+                return {"state": "eased"}
+            if entry.get("tuning") is not None:
+                if entry.get("tuning_result") is None:
+                    raise Refused("exclusive tuning restoration pending")
+                info = self.system.dev_info(iface)
+                if self.system.scan_power_save(iface) != "off" or not _valid_power(info["txpower"]):
+                    raise Refused("exclusive tuning state changed")
+                self.system.scan_safe(iface, identity)
+                return dict(entry["tuning_result"], txpower=info["txpower"])
+            if not self.helper.state_path:
+                return {"state": "declined"}
+            saved = self.system.scan_power_save(iface)
+            info = self.system.dev_info(iface)
+            freqs = self.system.phy_info(identity["phy"])["freqs"]
+            limits = [f["dbm"] for f in freqs.values() if _valid_power(f.get("dbm"))]
+            here = freqs.get(info["freq"], {}).get("dbm") if info["freq"] else None
+            limit = here if _valid_power(here) else max(limits) if limits else None
+            if saved not in ("on", "off") or not _valid_power(info["txpower"]) or limit is None:
+                return {"state": "declined"}
+            entry["tuning"] = {"power_save": saved}
+            try:
+                self.helper.remember(strict=True)
+            except BaseException:
+                entry.pop("tuning", None)
+                raise
+            try:
+                for args in (("power_save", "off"), ("txpower", "auto")):
+                    self.system.scan_safe(iface, identity)
+                    code, _, _ = self.system.run("iw", "dev", iface, "set", *args, timeout=2)
+                    if code:
+                        raise Refused("radio tuning command was rejected")
+                info = self.system.dev_info(iface)
+                if not _valid_power(info["txpower"]):
+                    raise Refused("radio tuning readback unavailable")
+                if info["txpower"] < limit:
+                    self.system.scan_safe(iface, identity)
+                    code, _, _ = self.system.run("iw", "dev", iface, "set", "txpower", "limit",
+                                                  int(round(limit * 100)), timeout=2)
+                    if code:
+                        raise Refused("radio tuning command was rejected")
+                    info = self.system.dev_info(iface)
+                self.system.scan_safe(iface, identity)
+                if self.system.scan_power_save(iface) != "off" or not _valid_power(info["txpower"]):
+                    raise Refused("radio tuning readback unavailable")
+                result = {"state": "applied", "power_save": "off", "txpower": info["txpower"], "limit": limit}
+                entry["tuning_result"] = result
+                return dict(result)
+            except Exception:
+                # Any command may have taken effect even when its reply was lost.
+                # A safe decline is possible only after verified restoration.
+                self.helper.restore_tuning(entry)
+                return {"state": "declined"}
+        except BaseException:
+            if "tuning" in entry:
+                with self.helper.lock:
+                    entry["closing"] = True
+                    entry.pop("tuning_result", None)
+            raise
+        finally:
+            with self.helper.lock:
+                entry["mutating"] = False
+                entry["done"].set()
+
+    @contextmanager
+    def _legacy_tuning(self, iface, restoring=False):
+        phy = self.system.phy(iface)
+        with self.helper.lock:
+            if (phy in self.helper.exclusive or phy in self.helper.scan_recovery or
+                    phy in self.helper.scanning or phy in self.helper.tuning_busy or
+                    (not restoring and self.helper.tuning_pending(phy, except_session=self))):
+                raise Refused("busy: adapter has a scan owner")
+            self.helper.tuning_busy.add(phy)
+        try:
+            yield
+        finally:
+            with self.helper.lock:
+                self.helper.tuning_busy.discard(phy)
+
     def do_tune(self, iface):
         iface = self._external(iface)
+        with self._legacy_tuning(iface):
+            return self._tune(iface)
+
+    def _tune(self, iface):
         if iface not in self.tuned:
-            self.tuned[iface] = {"power_save": self.system.power_save(iface) or "on"}
+            self.tuned[iface] = {"power_save": self.system.power_save(iface) or "on",
+                                 "identity": {"phy": self.system.phy(iface), "mac": self.system.mac(iface),
+                                              "ifindex": self.system.ifindex(iface)}}
             self.helper.remember()
         self.system.run("iw", "dev", iface, "set", "power_save", "off")
         self.system.run("iw", "dev", iface, "set", "txpower", "auto")
@@ -1034,18 +1166,27 @@ class Session:
 
     def do_untune(self, iface):
         iface = check_name(iface)
-        saved = self.tuned.pop(iface, None)
+        saved = self.tuned.get(iface)
         if saved is None:
             return {}
         self._untune(iface, saved)
+        self.tuned.pop(iface, None)
         self.helper.remember()
         return {}
 
     def _untune(self, iface, saved):
         if not self.system.exists(iface):
             return
-        self.system.run("iw", "dev", iface, "set", "txpower", "auto")
-        self.system.run("iw", "dev", iface, "set", "power_save", saved.get("power_save", "on"))
+        with self._legacy_tuning(iface, restoring=True):
+            for option, value in (("txpower", "auto"), ("power_save", saved.get("power_save", "on"))):
+                identity = saved.get("identity")
+                if identity is not None and identity != {
+                        "phy": self.system.phy(iface), "mac": self.system.mac(iface),
+                        "ifindex": self.system.ifindex(iface)}:
+                    return  # The old device is gone; its undo must not touch a replacement.
+                code, _, _ = self.system.run("iw", "dev", iface, "set", option, value)
+                if code:
+                    raise Refused("radio tuning restoration pending")
 
     def do_monitor_start(self, iface):
         iface = self._external(iface)
@@ -1055,7 +1196,8 @@ class Session:
         if self.system.connected(iface) or self.system.default_route(iface):
             raise Refused("connected to a network")
         with self.helper.lock:
-            if phy in self.helper.exclusive or phy in self.helper.scanning or phy in self.helper.scan_recovery:
+            if (phy in self.helper.exclusive or phy in self.helper.scanning or phy in self.helper.scan_recovery or
+                    phy in self.helper.tuning_busy or self.helper.tuning_pending(phy)):
                 raise Refused("busy: adapter has a scan owner")
             if self.helper.monitor_count() >= MAX_MONITORS:
                 raise Refused("too many monitors")
@@ -1233,7 +1375,8 @@ class Session:
                 self.monitors.pop(vif, None)
         for iface in list(self.tuned)[::-1]:
             try:
-                self._untune(iface, self.tuned.pop(iface))
+                self._untune(iface, self.tuned[iface])
+                self.tuned.pop(iface, None)
             except Exception:
                 pass
         self.helper.remember()
@@ -2180,6 +2323,7 @@ class Helper:
         self.sessions = []
         self.resets = {}
         self.scanning = set()
+        self.tuning_busy = set()
         self.exclusive = {}
         self.scan_recovery = {}
         self.clock = time.monotonic
@@ -2198,7 +2342,11 @@ class Helper:
 
     def open_session(self, send, uid=0):
         with self.lock:
-            if len(self.sessions) >= MAX_CLIENTS:
+            pending = [s for s in self.sessions if s.closed]
+        for session in pending:
+            self.close_session(session)
+        with self.lock:
+            if sum(not s.closed for s in self.sessions) >= MAX_CLIENTS:
                 return None
             session = Session(self, send, uid)
             self.sessions.append(session)
@@ -2209,17 +2357,37 @@ class Helper:
             session.restore()
         finally:
             with self.lock:
-                if session in self.sessions:
+                if session in self.sessions and not session.tuned:
                     self.sessions.remove(session)
                 self.last_client = time.monotonic()
             self.remember()
+
+    def tuning_pending(self, phy, except_session=None):
+        """Closed clients retain their undo obligation without taking a live client slot."""
+        return any(s is not except_session and s.closed and any(
+            saved.get("identity", {}).get("phy", self.system.phy(iface)) == phy
+            for iface, saved in s.tuned.items()) for s in self.sessions)
+
+    def retry_closed_tuning(self, phy):
+        # A completed scan permits one retry, not a background retry loop. Never
+        # hold the helper lock across commands or another session's busy lock.
+        with self.lock:
+            pending = [s for s in self.sessions if s.closed and any(
+                saved.get("identity", {}).get("phy", self.system.phy(iface)) == phy
+                for iface, saved in s.tuned.items())]
+        for session in pending:
+            try:
+                self.close_session(session)
+            except Exception:
+                pass  # Its journal and reservation remain available for a later retry.
 
     def remember(self, strict=False):
         if not self.state_path:
             return
         with self.lock:
             entries = [e for s in self.sessions for e in s.undo_entries()]
-            entries += [{"kind": "exclusive", "iface": e["iface"], **e["identity"]}
+            entries += [{"kind": "exclusive", "iface": e["iface"], **e["identity"],
+                         **({"tuning": dict(e["tuning"])} if "tuning" in e else {})}
                         for e in self.exclusive.values()]
             entries += list(self.scan_recovery.values())
             tmp = self.state_path + ".tmp"
@@ -2233,6 +2401,36 @@ class Helper:
                 if strict:
                     raise Refused("exclusive scan recovery journal unavailable") from None
 
+    def restore_tuning(self, entry):
+        """Undo only this identity's tuning, before giving its link back to NM.
+
+        Transmit power returns to the existing tuning feature's automatic policy;
+        iw does not expose enough information to reconstruct a former fixed policy.
+        """
+        if "tuning" not in entry:
+            return
+        saved = entry["tuning"]
+        entry.pop("tuning_result", None)
+        if not isinstance(saved, dict) or set(saved) != {"power_save"} or saved["power_save"] not in ("on", "off"):
+            raise Refused("exclusive tuning recovery state invalid")
+        identity = entry.get("identity", entry)
+        iface = entry["iface"]
+        for args in (("txpower", "auto"), ("power_save", saved["power_save"])):
+            self.system.scan_safe(iface, identity)
+            code, _, _ = self.system.run("iw", "dev", iface, "set", *args, timeout=2)
+            if code:
+                raise Refused("exclusive tuning restoration pending")
+        self.system.scan_safe(iface, identity)
+        if self.system.scan_power_save(iface) != saved["power_save"] or \
+                not _valid_power(self.system.dev_info(iface)["txpower"]):
+            raise Refused("exclusive tuning restoration pending")
+        entry.pop("tuning")
+        try:
+            self.remember(strict=True)
+        except BaseException:
+            entry["tuning"] = saved
+            raise
+
     def recover_scan(self, entry):
         iface = entry["iface"]
         identity = {k: entry[k] for k in ("phy", "mac", "ifindex", "up")}
@@ -2242,6 +2440,7 @@ class Helper:
             if code:
                 raise Refused("exclusive scan recovery pending")
         self.system.scan_idle(iface, identity)
+        self.restore_tuning(entry)
         self.system.scan_restore_link(iface, identity)
         self.scan_recovery.pop(identity["phy"], None)
         self.remember(strict=True)
@@ -2255,6 +2454,7 @@ class Helper:
                 entries = json.load(handle)
         except (OSError, ValueError):
             return
+        legacy = []
         for entry in entries if isinstance(entries, list) else ():
             try:
                 if not isinstance(entry, dict):
@@ -2268,10 +2468,24 @@ class Helper:
                     undo_monitor(self.system, entry)
                 elif entry.get("kind") == "tune" and _NAME.fullmatch(str(entry.get("iface"))) and \
                         entry.get("power_save") in ("on", "off") and self.system.exists(entry["iface"]):
-                    self.system.run("iw", "dev", entry["iface"], "set", "txpower", "auto")
-                    self.system.run("iw", "dev", entry["iface"], "set", "power_save", entry["power_save"])
+                    identity = entry.get("identity")
+                    if identity is not None and (not isinstance(identity, dict) or
+                            set(identity) != {"phy", "mac", "ifindex"} or
+                            not _NAME.fullmatch(str(identity.get("phy"))) or
+                            not _MAC.fullmatch(str(identity.get("mac"))) or
+                            (identity.get("ifindex") is not None and
+                             (type(identity["ifindex"]) is not int or identity["ifindex"] <= 0))):
+                        continue
+                    session = Session(self, lambda _: None)
+                    session.closed = True
+                    session.tuned[entry["iface"]] = {k: entry[k] for k in ("power_save", "identity") if k in entry}
+                    self.sessions.append(session)
+                    legacy.append(session)
             except Exception:
                 pass
+        # Load every obligation before the first cleanup rewrites the journal.
+        for session in legacy:
+            self.close_session(session)
         for entry in list(self.scan_recovery.values()):
             try:
                 self.recover_scan(entry)

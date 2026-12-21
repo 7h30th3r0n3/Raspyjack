@@ -497,6 +497,25 @@ class AdapterScanner:
             for plan in self._plans:
                 plan.release(self.interface)
 
+    @staticmethod
+    def _shared_plan_restored(plan):
+        # Capability revisions can replace a Shared plan without replacing this
+        # physical scanner. Keep unsafe or unfinished owners for final cleanup;
+        # only discard closed owners whose restoration has actually completed.
+        if getattr(plan, "shared_scan_owner", False) is not True or getattr(plan, "closed", False) is not True:
+            return False
+        cleanup = getattr(plan, "cleanup", None)
+        if cleanup is not None and cleanup.is_alive():
+            return False
+        proxy = getattr(plan, "proxy", None)
+        return proxy is None or proxy.state in ("fallback", "restored")
+
+    def _remember_plan(self, plan):
+        self._plans = [held for held in self._plans
+                       if held is plan or not self._shared_plan_restored(held)]
+        if plan is not None and not any(held is plan for held in self._plans):
+            self._plans.append(plan)
+
     @property
     def scan_adapter(self):
         return self._scan_adapter if self._scan_adapter is not None else self.adapter
@@ -523,6 +542,8 @@ class AdapterScanner:
         # effective assignment until the last partial/final batch is delivered.
         source = self.adapter
         plan = source.get("scan_plan")
+        observer = source.get("scan_observer")
+        observed_at = self.clock() if callable(observer) else None
         self._scan_adapter = source
         self._scan_outcome = "unverified"
         try:
@@ -530,8 +551,7 @@ class AdapterScanner:
             if health_error:
                 self.last_error = health_error
                 raise ScanUnavailable(health_error)
-            if plan is not None and not any(held is plan for held in self._plans):
-                self._plans.append(plan)
+            self._remember_plan(plan)
             self._scan_adapter = plan.prepare(source, self.halt) if plan is not None else source
             if self.halt.is_set():
                 self._scan_outcome = "cancelled"
@@ -539,6 +559,13 @@ class AdapterScanner:
                 return []
             self.active_policy = self.scan_adapter.get("scan_policy", "auto")
             self.active_bands = list(self.scan_adapter.get("scan_bands", self.scan_adapter.get("bands", [])))
+            if source.get("shared_scan") is True and self.active_policy == "shared-idle":
+                # An empty assigned share is idle, never an unrestricted request.
+                # Bound the loop without recording a completed scan or an error.
+                self.active_bands = []
+                self.halt.wait(.25)
+                self.last_scan_outcome = "cancelled" if self.halt.is_set() else "unverified"
+                return []
             result = self._scan()
             succeeded = getattr(plan, "succeeded", None) if "scan_selection" in source else None
             if succeeded is not None and not self.halt.is_set():
@@ -548,14 +575,34 @@ class AdapterScanner:
             self.last_scan_outcome = self._scan_outcome
             return result
         except Exception as exc:
+            if source.get("shared_scan") is True and getattr(exc, "shared_scan_pending", False) is True:
+                # Ownership handoff is a wait, not a failed physical scan.
+                self.active_policy, self.active_bands = "shared-waiting", []
+                self.halt.wait(.25)
+                self.last_scan_outcome = "cancelled" if self.halt.is_set() else "unverified"
+                return []
             self.last_scan_outcome = "error"
-            if "scan_selection" in source:
+            if source.get("shared_scan") is True:
+                self.active_policy, self.active_bands = "shared-pending", []
+            elif "scan_selection" in source:
                 self.active_policy = "popular-pending" if source.get("channel_priority") == "popular" else "selected-pending"
                 self.active_bands = []
             if plan is not None:
                 plan.failed(self.scan_adapter, exc)
             raise
         finally:
+            if callable(observer):
+                try:
+                    # Discovery may already have replaced self.adapter. Use
+                    # this sweep's effective request and original callback.
+                    observed = dict(self.scan_adapter)
+                    for key in ("freqs", "bands", "scan_freqs", "scan_bands", "shared_assigned_freqs", "scan_result_bands"):
+                        if key in observed:
+                            observed[key] = tuple(observed[key])
+                    observer(observed, self.last_scan_outcome, max(0.0, self.clock() - observed_at))
+                except Exception:
+                    # Optional planning evidence cannot discard scan results.
+                    faults.note("Reporting coordinated Wi-Fi scan completion")
             self._scan_adapter = None
 
     def _scan(self):
@@ -635,9 +682,15 @@ class AdapterScanner:
         limit = int(kept * 1000) + 1500
         handed, self._handed = self._handed, {}
         networks = []
+        result_bands = self.scan_adapter.get("scan_bands")
+        if self.scan_adapter.get("shared_scan") is True:
+            # A narrow visit does not erase fresh observations already held by
+            # this radio. Its immutable allowance retains supported, saved
+            # enabled bands; only the exact request can qualify scan coverage.
+            result_bands = self.scan_adapter.get("scan_result_bands", result_bands)
         for net in parse_iw_scan(recent(text, limit)):
             stamp = net.pop("stamp")
-            if "scan_bands" in self.scan_adapter and net["band"] not in self.scan_adapter["scan_bands"]:
+            if result_bands is not None and net["band"] not in result_bands:
                 continue
             if net["rssi"] is None or (net["last_seen_ms"] is not None and net["last_seen_ms"] > limit):
                 continue
@@ -1017,12 +1070,13 @@ class WifiFleet:
             try:
                 networks = scanner.scan()
                 scanned = True
-                if self.performance is not None:
+                idle = getattr(scanner, "active_policy", "auto") in ("shared-idle", "shared-waiting")
+                if self.performance is not None and not idle:
                     self.performance.sweep(scanner.adapter, self.clock() - began, True,
                                            outcome=getattr(scanner, "last_scan_outcome", "unverified"))
                 failures = 0
                 scanner.last_error = ""
-                if not gone.is_set():
+                if not gone.is_set() and not idle:
                     self.sink(networks, scanner.adapter)
                 gone.wait(self.interval + self.spacing.get(scanner.interface, 0.0))
             except Exception as exc:

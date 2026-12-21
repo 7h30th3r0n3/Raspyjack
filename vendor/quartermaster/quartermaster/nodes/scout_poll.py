@@ -23,6 +23,7 @@ WIRE_BYTES = 31
 # Only after a complete reply arrived within the physical deadline. This is a
 # bounded host-validation allowance, never extra time to receive serial bytes.
 COMPLETION_SECONDS = .1
+MAX_REPLY_SECONDS = 1.0
 PAYLOAD_BYTES = 21
 COMMAND_BYTES = 6
 MAX_OPAQUE = 240
@@ -30,7 +31,7 @@ MAX_ENCODED = MAX_OPAQUE + 1
 MAX_QUEUE = 16
 ZERO = bytes(PAYLOAD_BYTES)
 REQUEST_ZERO = bytes(COMMAND_BYTES)
-ALLOWED_COMMANDS = frozenset((b"HELLO", b"PLAN", b"START", b"STOP", b"HUB", b"USB", b"PAIR", b"ADMIT", b"FORGET", b"TO"))
+ALLOWED_COMMANDS = frozenset((b"HELLO", b"PLAN", b"START", b"STOP", b"HUB", b"USB", b"PAIR", b"ADMIT", b"FORGET", b"TO", b"COORD"))
 
 
 class Kind(IntEnum):
@@ -154,19 +155,29 @@ class Exchange:
     It never writes a retry, drain request, close command or reset after failure.
     An optional bounded host guard runs before the wire deadline starts, with
     no request outstanding. It must not perform serial I/O itself.
+    The optional reply budget applies only to POLL, ACK and STATUS, measured
+    from the original request start. Writes and all other kinds retain the
+    original timeout. It tolerates a delayed host wakeup without retransmission;
+    an empty read still terminates immediately. Observation-age acceptance is
+    separate and must not be relaxed when this receive budget is increased.
     Once all reply bytes arrived on time, the nonblocking surplus check and
     validation have a separate 100 ms host budget. The recorded receipt time
     remains the verified full-read time; later delivery delay is not hidden.
     """
 
-    def __init__(self, write, read, monotonic, timeout=0.5, *, before_transaction=None):
+    def __init__(self, write, read, monotonic, timeout=0.5, *, before_transaction=None, reply_timeout=None):
         require(callable(write) and callable(read) and callable(monotonic), "I/O and clock must be injected")
         require(type(timeout) in (int, float) and math.isfinite(timeout) and 0 < timeout <= .5,
                 "Invalid transaction timeout")
+        if reply_timeout is None:
+            reply_timeout = timeout
+        require(type(reply_timeout) in (int, float) and timeout <= reply_timeout <= MAX_REPLY_SECONDS and
+                math.isfinite(reply_timeout), "Invalid reply timeout")
         require(before_transaction is None or callable(before_transaction), "Invalid transaction guard")
         self.write, self.read, self.monotonic = write, read, monotonic
         self.before_transaction = before_transaction
         self.timeout = float(timeout)
+        self.reply_timeout = float(reply_timeout)
         self.failed = False
         self.failure_reason = ""
         self._last_time = None
@@ -184,10 +195,10 @@ class Exchange:
         self._last_time = value
         return float(value)
 
-    def _time_left(self, start, *, completed_at=None):
+    def _time_left(self, start, *, completed_at=None, budget=None):
         now = self._now()
         origin = start if completed_at is None else completed_at
-        budget = self.timeout if completed_at is None else COMPLETION_SECONDS
+        budget = (self.timeout if budget is None else budget) if completed_at is None else COMPLETION_SECONDS
         if now < origin or now - origin >= budget:
             elapsed = round(min(999.999, max(0.0, now - start)) * 1000)
             # Bound the diagnostic and never include payload bytes or session IDs.
@@ -219,26 +230,27 @@ class Exchange:
             self._time_left(start)
             if no_reply:
                 return None
+            reply_budget = self.reply_timeout if request.kind in (Kind.POLL, Kind.ACK, Kind.STATUS) else self.timeout
             incoming = bytearray()
             # At least one byte must arrive per call, so even a frozen fake
             # clock cannot make this loop exceed 31 bounded reads.
             while len(incoming) < WIRE_BYTES:
                 remaining = WIRE_BYTES - len(incoming)
                 self._phase = "reply read"
-                chunk = self.read(remaining + 1, self._time_left(start))
+                chunk = self.read(remaining + 1, self._time_left(start, budget=reply_budget))
                 if type(chunk) is bytes:
                     self._received = min(WIRE_BYTES + 1, len(incoming) + len(chunk))
                     if chunk and len(self._bursts) < 4:
                         self._bursts.append((len(chunk), round((self._now() - start) * 1000)))
-                self._time_left(start)
+                self._time_left(start, budget=reply_budget)
                 if type(chunk) is not bytes or not chunk:
                     raise TransportError("Empty or invalid read; no retry is safe")
                 if len(chunk) > remaining:
                     raise TransportError("Extra bytes after the one permitted reply")
                 incoming.extend(chunk)
             # The successful post-read deadline check above observed all 31
-            # bytes before 500 ms. A later scheduling pause must not rewrite
-            # that receipt time or grant a late/partial reply extra wire time.
+            # bytes within this request kind's budget. A scheduling pause must
+            # not rewrite receipt time or grant a late/partial reply extra time.
             received_at = self._last_time
             self._phase = "surplus check"
             surplus = self.read(1, 0.0)
@@ -376,7 +388,13 @@ def validate_command(line):
     require(parts[0] in ALLOWED_COMMANDS, "Command is outside the offline scan-control scope")
     if parts[0] == b"TO":
         require(len(parts) >= 3 and re.fullmatch(rb"[0-9a-fA-F]{12}", parts[1]) is not None and
-                parts[2] in (b"HELLO", b"PLAN"), "Remote command is outside the offline scan-control scope")
+                parts[2] in (b"HELLO", b"PLAN", b"COORD"), "Remote command is outside the offline scan-control scope")
+    scoped = parts[2:] if parts[0] == b"TO" else parts
+    if scoped[0] == b"COORD":
+        require(len(scoped) == 6 and re.fullmatch(rb"[0-9a-fA-F]{16}", scoped[1]) is not None and
+                all(re.fullmatch(rb"[0-9a-fA-F]{8}", value) is not None for value in scoped[2:4]) and
+                all(re.fullmatch(rb"[0-9]{1,10}", value) is not None and int(value) <= 0xffffffff
+                    for value in scoped[4:]), "Invalid wireless coordination command")
     check = 0
     for value in body:
         check ^= value

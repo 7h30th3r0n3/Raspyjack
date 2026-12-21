@@ -130,7 +130,7 @@ bool scout_gpio_uart_enqueue(const char *line, size_t length, uint32_t serialize
      * observations/status cannot consume these four slots. One logical host
      * command at a time is required; repeated control floods still fail. */
     bool control = line && length >= 3 && line[0] == '@' && line[2] == ',' &&
-                   (line[1] == 'A' || line[1] == 'H' || line[1] == 'I');
+                   (line[1] == 'A' || line[1] == 'H' || line[1] == 'I' || line[1] == 'Q');
     uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
     bool ok;
 #if NODE_SCOUT_GPIO_FLOW
@@ -180,7 +180,7 @@ int scout_gpio_uart_enqueue_epoch(const char *line, size_t length, uint32_t seri
     (void)native_uncertainty_ms; /* The frozen identity bench has no observation-span field. */
     if (epoch && ready && core_active() && generation == epoch) {
         bool control = line && length >= 3 && line[0] == '@' && line[2] == ',' &&
-                       (line[1] == 'A' || line[1] == 'H' || line[1] == 'I');
+                       (line[1] == 'A' || line[1] == 'H' || line[1] == 'I' || line[1] == 'Q');
         uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
         accepted = qm_sp_enqueue_reserved((const uint8_t *)line, length, serialized_ms, now,
                                          control ? 0 : 4) ? SCOUT_ENQUEUE_OK : SCOUT_ENQUEUE_BUSY;

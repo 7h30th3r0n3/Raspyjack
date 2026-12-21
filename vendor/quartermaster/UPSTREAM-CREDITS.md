@@ -37,9 +37,9 @@ Quartermaster builds on this work and research:
 ## Made by Valleytech Solutions
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/valleytechsolutions/Quartermaster/v1.5.11/assets/brand/vts-logo-tile.png" width="140" alt="Valleytech Solutions logo">
+  <img src="https://raw.githubusercontent.com/valleytechsolutions/Quartermaster/9590eb4b8882eea491ea3f10cb1638777fed099b/assets/brand/vts-logo-tile.png" width="140" alt="Valleytech Solutions logo">
   &nbsp;&nbsp;&nbsp;
-  <img src="https://raw.githubusercontent.com/valleytechsolutions/Quartermaster/v1.5.11/assets/brand/bwm-logo-tile.png" width="140" alt="BWM logo">
+  <img src="https://raw.githubusercontent.com/valleytechsolutions/Quartermaster/9590eb4b8882eea491ea3f10cb1638777fed099b/assets/brand/bwm-logo-tile.png" width="140" alt="BWM logo">
 </p>
 
 <p align="center">

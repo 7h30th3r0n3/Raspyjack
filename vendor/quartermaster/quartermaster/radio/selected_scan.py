@@ -1,4 +1,8 @@
-"""Explicit band choices use separate owned scan sessions; Auto is unchanged."""
+"""Owned selected-band sessions and retained independent fallback controllers.
+
+The current Shared coordinator reuses Selection within its common allocation.
+The legacy Popular controller remains separate from that active visit scheduler.
+"""
 
 import re
 import threading
@@ -15,6 +19,11 @@ def split(adapters):
     """Explicit managed adapters stay out of monitor/direct/tuning ownership."""
     return ([a for a in adapters if "scan_selection" not in a],
             [a for a in adapters if "scan_selection" in a])
+
+
+def shared_owned(adapter):
+    """Only the coordinator's plan carries this marker; saved intent stays intact."""
+    return adapter.get("shared_scan") is True and getattr(adapter.get("scan_plan"), "shared_scan_owner", False) is True
 
 
 class Selection(scan_roles.Roles):
@@ -514,7 +523,8 @@ class Selections:
 
     def reserve(self, adapters):
         if self.guard is not None:
-            self.guard.sync([a for a in adapters if "scan_selection" in a and a.get("external") is True])
+            self.guard.sync([a for a in adapters if "scan_selection" in a and a.get("external") is True
+                             and not shared_owned(a)])
 
     @staticmethod
     def _released(plan):
@@ -541,6 +551,16 @@ class Selections:
             out = []
             retiring = self._retiring(adapters)
             for adapter in adapters:
+                if shared_owned(adapter):
+                    previous = [plan for plan in self.plans.values() if any(
+                        adapter.get(key) and adapter.get(key) == plan.adapter.get(key)
+                        for key in ("interface", "phy", "radio_id"))]
+                    for plan in previous:
+                        if not plan.closed:
+                            plan.close()
+                    barriers = tuple(plan for plan in previous if not self._released(plan))
+                    out.append(dict(adapter, shared_selection_barriers=barriers) if barriers else adapter)
+                    continue
                 if adapter.get("priority_retiring"):
                     out.append(adapter)
                     continue

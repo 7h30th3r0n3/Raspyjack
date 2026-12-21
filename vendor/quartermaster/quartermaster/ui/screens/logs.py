@@ -127,7 +127,12 @@ class Logs(Screen, ListMixin):
         if not files:
             return [("Tab", ui_message("Type")), ("S", ui_message("Sites")), ("Esc", ui_message("Back"))]
         self.clamp(len(files), self.VISIBLE)
-        send = [] if files[self.index].get("local") else [("U", ui_message("Upload now"))]
+        send = []
+        if self.kind == "all":
+            if any(not entry.get("local") for entry in files):
+                send = [("U", ui_message("Upload all saved"))]
+        elif not files[self.index].get("local"):
+            send = [("U", ui_message("Upload this log"))]
         return [("OK", ui_message("Details"))] + send + [("Tab", ui_message("Type")), ("S", ui_message("Sites")), ("Esc", ui_message("Back"))]
 
     def render(self, c, app):
@@ -144,7 +149,7 @@ class Logs(Screen, ListMixin):
                    font("bold", 10), AMBER, width=W - 16)
         elif self.kind == "all":
             self.clamp(len(files), self.VISIBLE)
-            upload_line(c, app, status, "" if app.square or files[self.index].get("local") else ui_message("Press U to send"))
+            upload_line(c, app, status, "" if app.square else ui_message("Press U to send"))
         else:
             sites = ui_message("WiGLE + WDGWars + Wardrift") if self.kind == "wifi" else ui_message("WDGWars + Wardrift")
             c.text((8, TOP - 2), sites, font("bold", 10), MUTED, width=W - 100)
@@ -192,7 +197,7 @@ class Logs(Screen, ListMixin):
         if key == "ENTER" and files:
             app.push(LogDetail(files[self.index]))
         elif key == "U" and files:
-            if self.kind == "all" and not files[self.index].get("local"):
+            if self.kind == "all" and any(not entry.get("local") for entry in files):
                 app.upload_now()
             else:
                 upload_entry(app, files[self.index])
@@ -283,7 +288,11 @@ class LogDetail(Details):
 
     def hints(self, app):
         report = [("R", ui_message("Report")), ("P", ui_message("Performance"))] if self.wardrive else []
-        send = [] if self.entry.get("local") else [("U", ui_message("Upload again"))]
+        send = []
+        if not self.entry.get("local"):
+            marks = app.uploader.marks(self.entry["name"], app.accounts())
+            label = ui_message("Retry this log") if "rejected" in marks.values() else ui_message("Upload this log")
+            send = [("U", label)]
         return report + send + [("D", ui_message("Delete")), ("Esc", ui_message("Back"))]
 
     def rows(self, app):

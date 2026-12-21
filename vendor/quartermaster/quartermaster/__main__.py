@@ -35,7 +35,15 @@ def main(argv=None, *, scout_profile=None):
     if cardputer and scout_profile is None:
         from quartermaster.nodes.scout_profile import approved
         scout_profile = approved(cardputer=True)
-    board = topboard.TopBoard(cfg.get("top_board", "standard"), module=cfg.get("top_module", "none"), cardputer=cardputer)
+        if scout_profile is None:
+            from quartermaster.nodes.scout_companion_profile import approved as companion_approved
+            scout_profile = companion_approved(cardputer=True)
+    companion_top_reserved = False
+    if cardputer:
+        from quartermaster.nodes.scout_companion_profile import companion_reserved
+        companion_top_reserved = companion_reserved(scout_profile, cardputer=True)
+    board = topboard.TopBoard(cfg.get("top_board", "standard"), module=cfg.get("top_module", "none"),
+                             cardputer=cardputer and not companion_top_reserved)
     usb_gps_serial = os.environ.get("QUARTERMASTER_USB_GPS_SERIAL", "")
 
     def gps_ports():
@@ -59,7 +67,9 @@ def main(argv=None, *, scout_profile=None):
             print("wifi  (not starting)  %s  usb=%s  port=%s  %s" % (title, adapter["usb_id"], adapter["port"], detail))
         for port in gps_ports():
             print("gps   %(path)s  %(label)s" % port)
-        if board.gps_enabled:
+        if companion_top_reserved:
+            print("top   Pingequa Companion approved; top USB and LoRa cap probes paused")
+        elif board.gps_enabled:
             print("top   PALPack selected; USB scanner + GPIO GPS, manual power; LoRa cap probes paused")
         elif board.active:
             print("top   %s selected; Cap/Grove UART and LoRa cap probes paused" % board.label)
@@ -160,7 +170,7 @@ def main(argv=None, *, scout_profile=None):
             extra["scout_profile"] = scout_profile
         app = App(display, keyboard, gps, cfg, root=DEFAULT_ROOT, splash=not args.no_splash, intro=intro,
                   hw=HardwareWatch(gps_ports=gps_ports, **watch),
-                  cap=sx1262.Cap(rails, cardputer=cardputer, reserved=board.active),
+                  cap=sx1262.Cap(rails, cardputer=cardputer, reserved=board.active or companion_top_reserved),
                   updates=None if handheld else updates, **extra)
         wigle.prune_empty(app.logs_dir)
 

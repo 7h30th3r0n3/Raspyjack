@@ -62,10 +62,14 @@ Older drives and a drive interrupted before a clean stop may have no performance
 | Stop + save | Time from stopping until the existing logs, summaries and aircraft/mesh files have finished. The small performance file itself is written afterward. |
 | Sync max | Slowest periodic sync operation, including the wait for the writer lock. |
 
-When the optional [Channel priority experiment](channel-priority.md) is used, the report also shows the
-policy's final state, learned-channel count, age of the most recent successful full sweep, completed full
-and priority sweep totals, and priority passes since that full sweep. These bounded measurements exclude
-radio identities and the learned frequency list. Auto does not add a priority section to the report.
+[Channel priority](channel-priority.md) reports the final assignment state in Auto and both popular modes.
+Current reports retain the visit mode and bounded shared/independent participant counts. The shared node
+count can include qualified native `coord1` wireless leaves; a hub itself is not a scanner. Older or
+unqualified wireless nodes remain independent. Counts do not export request tokens or board identities,
+and do not prove reception on every channel. USB revisit and
+full-share role counts describe active nonempty assignments, not RF reception. Full means the radio's
+assigned share. Historical reports retain their original sweep counters and partner-age interpretation;
+they are not rewritten as new shared plans. Exported metadata excludes identities and frequency lists.
 
 Radio numbers follow first use in this drive. Drivers and USB model IDs help identify adapters. Network interface
 names are not exported because some contain a MAC address. Identical USB radios are not distinguished by serial
@@ -78,10 +82,16 @@ separate from these host-radio scan outcomes. Hardware shows the latest returned
 an abort or expired wait, while the next request is in progress. A valid empty scan is still valid; zero scan
 errors alone does not establish that an adapter received any networks or completed a radio scan.
 
-For optional popular-channel scans, Hardware and Performance show the bounded failure phase and category.
-**Auto restored** appears only after ownership cleanup has confirmed that ordinary scanning can resume. The
+Hardware and Performance show the bounded failure phase and category when available.
+**Independent scans restored** appears only after ownership cleanup confirms that fallback can resume. The
 report does not retain raw driver errors or private radio identifiers. These indicators describe the known
 failure stage; they do not establish the underlying driver or hardware cause.
+
+The common coordinator also retains a controlled failure reason, automatic recovery state, attempt count and
+remaining retry delay. These fields distinguish a confirmed plan, a temporary fallback awaiting another
+attempt, and a failure that needs attention. They exclude raw error text and hardware identities. The
+saved report is collected after Stop, so its final stopped state must not be read as proof that sharing
+was never active; check live Hardware or Diagnostics for the current plan while recording.
 
 Monitor measurements come from a read-only helper query, at most once every ten seconds. They count successful
 driver tuning operations even on quiet channels, with frequencies visited per band, time since the oldest visit,
