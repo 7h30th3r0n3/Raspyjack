@@ -836,8 +836,12 @@ KEY=$CERT_DIR/raspyjack.key
 
 # Generate 10-year self-signed cert covering all common private IPs
 # Only regenerate if cert doesn't exist or is older than 1 year
+# Regenerate if missing, due for rotation (>365d old), or over-long: iOS/Safari
+# reject server certs valid for more than 398 days (ERR_CERT_VALIDITY_TOO_LONG),
+# so an existing long cert must be replaced, not kept, on update.
 if [ ! -f "$CERT" ] || [ ! -f "$KEY" ] || \
-   [ "$(find "$CERT" -mtime +365 2>/dev/null)" ]; then
+   [ "$(find "$CERT" -mtime +365 2>/dev/null)" ] || \
+   openssl x509 -in "$CERT" -checkend 36288000 -noout >/dev/null 2>&1; then
   mkdir -p "$CERT_DIR"
 
   # Collect all current IPs for SAN
@@ -848,7 +852,7 @@ if [ ! -f "$CERT" ] || [ ! -f "$KEY" ] || \
     [ -n "$IP" ] && SAN="$SAN,IP:$IP"
   done
 
-  openssl req -x509 -nodes -days 3650 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+  openssl req -x509 -nodes -days 398 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -keyout "$KEY" -out "$CERT" \
     -subj "/CN=RaspyJack" \
     -addext "subjectAltName=$SAN" 2>/dev/null
