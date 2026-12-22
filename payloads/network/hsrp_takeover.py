@@ -72,6 +72,7 @@ font = scaled_font()
 # ---------------------------------------------------------------------------
 LOOT_DIR = "/root/Raspyjack/loot/HSRPTakeover"
 os.makedirs(LOOT_DIR, exist_ok=True)
+ROWS_VISIBLE = 6   # AP rows that fit between the header (y=28) and status line
 HSRP_PORT = 1985
 HSRP_MCAST = "224.0.0.2"
 
