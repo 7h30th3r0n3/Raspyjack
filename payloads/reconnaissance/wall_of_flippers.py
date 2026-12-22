@@ -288,7 +288,10 @@ class ScannerWorker:
             for company_id, mbytes in (adv_data.manufacturer_data or {}).items():
                 try:
 
-                    packets.append(f"{int(company_id):04x}{bytes(mbytes).hex()}".lower())
+                    # BLE manufacturer data carries the company ID little-endian
+                    # (low byte first), so emit it that way to match signatures.
+                    _cid = int(company_id)
+                    packets.append(f"{_cid & 0xff:02x}{(_cid >> 8) & 0xff:02x}{bytes(mbytes).hex()}".lower())
                 except Exception:
                     pass
             for suid, sbytes in (adv_data.service_data or {}).items():

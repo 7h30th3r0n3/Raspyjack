@@ -384,12 +384,14 @@ def main():
                         view_mode = "list"
 
             elif btn == "KEY1":
+                ifc = None
                 with lock:
                     if view_mode == "detail" and iface_list:
                         ifc = iface_list[selected_idx]
-                threading.Thread(
-                    target=_scan_worker, args=(ifc["name"],), daemon=True,
-                ).start()
+                if ifc is not None:
+                    threading.Thread(
+                        target=_scan_worker, args=(ifc["name"],), daemon=True,
+                    ).start()
 
             elif btn == "KEY2":
                 with lock:

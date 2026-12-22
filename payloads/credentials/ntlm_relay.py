@@ -36,6 +36,7 @@ import json
 import time
 import threading
 import subprocess
+import shutil
 from datetime import datetime
 
 sys.path.append(os.path.abspath(os.path.join(__file__, "..", "..", "..")))
@@ -324,14 +325,15 @@ def _attempt_relay(target_ip, service):
         relay_attempts += 1
         status_msg = f"Relaying to {target_ip}..."
 
-    # Use ntlmrelayx if available, otherwise log attempt
-    ntlmrelayx = "/usr/bin/ntlmrelayx.py"
-    impacket_relay = "/usr/local/bin/ntlmrelayx.py"
-
+    # Use ntlmrelayx if available. Debian/Kali ship it as 'impacket-ntlmrelayx'
+    # (no .py); upstream installs 'ntlmrelayx.py'. Accept either, on PATH or in
+    # the usual bin dirs.
     relay_bin = None
-    for path in (ntlmrelayx, impacket_relay):
-        if os.path.isfile(path):
-            relay_bin = path
+    for cand in ("ntlmrelayx.py", "impacket-ntlmrelayx",
+                 "/usr/bin/ntlmrelayx.py", "/usr/local/bin/ntlmrelayx.py"):
+        found = shutil.which(cand) if "/" not in cand else (cand if os.path.isfile(cand) else None)
+        if found:
+            relay_bin = found
             break
 
     if relay_bin:

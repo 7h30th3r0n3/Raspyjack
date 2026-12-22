@@ -140,10 +140,12 @@ def _parse_nt_status(resp):
     return struct.unpack("<I", resp[9:13])[0] if len(resp) >= 13 else 0
 
 def _parse_uid(resp):
-    return struct.unpack("<H", resp[36:38])[0] if len(resp) >= 38 else 0
+    # NBSS(4) + SMB header: UID is at SMB offset 28 -> absolute bytes 32:34.
+    return struct.unpack("<H", resp[32:34])[0] if len(resp) >= 34 else 0
 
 def _parse_tid(resp):
-    return struct.unpack("<H", resp[32:34])[0] if len(resp) >= 34 else 0
+    # NBSS(4) + SMB header: TID is at SMB offset 24 -> absolute bytes 28:30.
+    return struct.unpack("<H", resp[28:30])[0] if len(resp) >= 30 else 0
 
 def _parse_os_info(resp):
     """Try to extract OS string from Session Setup response."""
