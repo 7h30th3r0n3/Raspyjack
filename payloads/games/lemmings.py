@@ -185,7 +185,7 @@ def main():
         try:
             with open("/proc/fb") as f:
                 content = f.read()
-            if "st7789v" not in content and "fbtft" not in content:
+            if "st7789v" not in content and "fbtft" not in content and "panel-mipi-dbid" not in content:
                 _show_msg("CardputerZero only", "No LCD framebuffer", (255, 50, 50))
                 time.sleep(3)
                 GPIO.cleanup()

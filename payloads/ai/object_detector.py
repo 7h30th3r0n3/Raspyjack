@@ -21,6 +21,7 @@ import signal
 import subprocess
 import threading
 import mmap
+from datetime import datetime
 
 sys.path.append(os.path.abspath(os.path.join(__file__, "..", "..", "..")))
 
@@ -369,8 +370,6 @@ def main():
         if btn == "KEY1" and now - last_btn > DEBOUNCE:
             last_btn = now
             os.makedirs(LOOT_DIR, exist_ok=True)
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S") if True else ""
-            from datetime import datetime
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             path = os.path.join(LOOT_DIR, f"detect_{ts}.jpg")
             subprocess.run(

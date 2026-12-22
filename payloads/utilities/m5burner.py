@@ -388,7 +388,6 @@ def _find_evdev_keyboard():
 
 def _search_screen(catalog):
     """Full-screen search with keyboard input. Returns filtered list or None."""
-    import evdev
     kbd = _find_evdev_keyboard()
     query = ""
     results = []
