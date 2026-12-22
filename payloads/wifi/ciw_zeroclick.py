@@ -695,7 +695,7 @@ def main():
     font_obj = scaled_font()
 
     # Auto-detect interface
-    _iface = select_interface(lcd, font_obj, PINS, GPIO, iface_type="wifi")
+    _iface = select_interface(lcd, font_obj, PINS, GPIO, iface_type="wifi", require_monitor=True)
     if not _iface:
         GPIO.cleanup()
         return 1

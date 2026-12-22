@@ -475,7 +475,7 @@ def main():
         GPIO.cleanup()
         return 1
 
-    usb_iface = select_interface(lcd, font, PINS, GPIO, iface_type="wifi")
+    usb_iface = select_interface(lcd, font, PINS, GPIO, iface_type="wifi", require_monitor=True)
     if not usb_iface:
         GPIO.cleanup()
         return 1
