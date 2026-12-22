@@ -10,10 +10,16 @@ CLI:
                 --serial 0011223344556677 --out cap.bin
   cap_id.py decode cap.bin
   cap_id.py read [--bus 1] [--addr 0x50]        # live EEPROM over I2C (needs smbus2)
+  cap_id.py apply [--bus 1] [--dry-run]         # read + apply host_flags (flips the USB mux)
 """
 import argparse
+import os
 import struct
 import sys
+
+# CardputerZero binding for needs_usb_mux: writing 1 flips top-slot pins 1/3 to
+# USB at runtime (no reboot); the device enumerates right away.
+USB_MUX_SYSFS = "/sys/class/leds/ext_usb_gpio_fun/brightness"
 
 MAGIC = b"MCAP"
 FORMAT_VERSION = 1
@@ -113,6 +119,41 @@ def read_i2c(bus_num=1, addr=0x50, length=256) -> bytes:
         return bytes(read)
 
 
+def apply_host_flags(info: dict, root: str = "", dry_run: bool = False) -> list:
+    """Apply the runtime host actions for a decoded Cap-ID.
+
+    Only `needs_usb_mux` is a live action on the CardputerZero (a sysfs write);
+    the rest are reported for the host's own config layer (gpsd, overlays, SPI).
+    Returns a list of (flag, status) tuples.
+    """
+    actions = []
+    host = info["host"]
+    if "needs_usb_mux" in host:
+        path = root + USB_MUX_SYSFS
+        if not os.path.exists(path):
+            actions.append(("needs_usb_mux", f"sysfs node absent ({path}); not a CardputerZero?"))
+        elif dry_run:
+            actions.append(("needs_usb_mux", f"would write 1 to {path}"))
+        else:
+            try:
+                with open(path, "w") as fh:
+                    fh.write("1")
+                actions.append(("needs_usb_mux", f"flipped top-slot to USB (wrote 1 to {path})"))
+            except OSError as err:
+                actions.append(("needs_usb_mux", f"FAILED: {err} (need root?)"))
+    if "needs_uart_rfu0" in host:
+        actions.append(("needs_uart_rfu0", "point gpsd/reader at /dev/ttyRFU0"))
+    if "needs_pps_g22" in host:
+        actions.append(("needs_pps_g22", "boot-time: dtoverlay=pps-gpio,gpiopin=22 + PPS-enabled gpsd"))
+    if "needs_spi0_1" in host:
+        actions.append(("needs_spi0_1", "device on spi0.1 (enable SPI)"))
+    if "needs_persistent_boot_setup" in host:
+        actions.append(("needs_persistent_boot_setup", "requires a boot-config/overlay step"))
+    if "has_ext5v_reset" in host:
+        actions.append(("has_ext5v_reset", "available for radio cold-reset recovery"))
+    return actions
+
+
 def _print(info: dict) -> None:
     print(f"Cap-ID  format v{info['format_version']} / flags schema v{info['flags_schema']}")
     print(f"  vendor 0x{info['vendor_id']:04X}  product 0x{info['product_id']:04X}  rev {info['board_rev']}")
@@ -143,6 +184,12 @@ def main(argv=None):
     r = sub.add_parser("read", help="read a live EEPROM over I2C")
     r.add_argument("--bus", type=int, default=1)
     r.add_argument("--addr", type=lambda x: int(x, 0), default=0x50)
+    a = sub.add_parser("apply", help="read the live EEPROM and apply its host_flags (flips the USB mux)")
+    a.add_argument("--bus", type=int, default=1)
+    a.add_argument("--addr", type=lambda x: int(x, 0), default=0x50)
+    a.add_argument("--file", help="decode this image instead of reading I2C")
+    a.add_argument("--root", default="", help="prefix for sysfs paths (testing)")
+    a.add_argument("--dry-run", action="store_true")
     args = p.parse_args(argv)
 
     if args.cmd == "gen":
@@ -176,6 +223,25 @@ def main(argv=None):
         except ValueError as e:
             print(f"no valid Cap-ID at bus {args.bus} 0x{args.addr:02X}: {e}", file=sys.stderr)
             return 1
+        return 0
+    if args.cmd == "apply":
+        if args.file:
+            with open(args.file, "rb") as fh:
+                raw = fh.read()
+        else:
+            try:
+                raw = read_i2c(args.bus, args.addr)
+            except ImportError:
+                print("apply needs smbus2 to read I2C (or pass --file)", file=sys.stderr)
+                return 2
+        try:
+            info = decode(raw)
+        except ValueError as e:
+            print(f"no valid Cap-ID: {e}", file=sys.stderr)
+            return 1
+        _print(info)
+        for flag, status in apply_host_flags(info, root=args.root, dry_run=args.dry_run):
+            print(f"  apply {flag}: {status}")
         return 0
     return 1
 

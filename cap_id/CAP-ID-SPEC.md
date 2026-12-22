@@ -55,7 +55,7 @@ sequential read. Only writes are bound to the 32-byte page.
 
 | Bit | Name | Host action |
 |-----|------|-------------|
-| 0 | needs_usb_mux | flip the top-slot mux to USB (CardputerZero: pins 1/3 → USB, `ext_usb_gpio_fun`) |
+| 0 | needs_usb_mux | flip the top-slot mux to USB. **CardputerZero: runtime, no reboot** — write `1` to `/sys/class/leds/ext_usb_gpio_fun/brightness` (pins 1/3 → USB, enumerates immediately) |
 | 1 | needs_uart_rfu0 | expect data/GNSS on `/dev/ttyRFU0` |
 | 2 | needs_pps_g22 | enable `dtoverlay=pps-gpio,gpiopin=22` |
 | 3 | needs_spi0_1 | device on `spi0.1` (CC1101 convention) |
