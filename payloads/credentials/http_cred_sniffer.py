@@ -348,6 +348,9 @@ def main():
 
             elif btn == "KEY1" and not sniffing:
                 iface_idx = (iface_idx + 1) % len(INTERFACES)
+                # Actually switch the sniffed interface, not just the label: the
+                # sniffer reads selected_iface, so the toggle was a no-op before.
+                selected_iface = INTERFACES[iface_idx]
                 time.sleep(0.3)
 
             elif btn == "KEY2":
