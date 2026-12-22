@@ -68,6 +68,15 @@ py() { python3 - "$@"; }
 # provision.sh must always reach finalize() so the first-boot gate releases.
 # TERM first, SIGKILL 20s later if it ignores it.
 run_to() { local t="$1"; shift; timeout --signal=TERM --kill-after=20 "$t" "$@"; }
+# run_to is a shell function: it must come BEFORE $LOWPRIO. nice/ionice exec a
+# real binary, so "$LOWPRIO run_to ..." fails with 127 without running anything.
+
+# A timeout can kill apt in the middle of dpkg; finish the interrupted
+# configuration so the next apt call is not refused.
+apt_repair() { DEBIAN_FRONTEND=noninteractive run_to 300 dpkg --configure -a; }
+
+# Failures while offline say nothing about the tool and must not count as attempts.
+online() { run_to 20 wget -q --spider --timeout=8 --tries=2 https://deb.debian.org/; }
 
 # A tool that keeps failing must not retry on every boot forever. After
 # MAX_ATTEMPTS passes it is marked "skipped" (terminal) so provisioning can
@@ -146,7 +155,7 @@ do_aptextras() {
   # DPKG::Lock::Timeout: the package postinst triggers this service while the
   # store's own apt transaction may still hold the dpkg lock, so wait for it
   # instead of failing the task.
-  local APT="run_to 1200 apt-get -o DPKG::Lock::Timeout=600 install -y --no-install-recommends"
+  local APT="apt-get -o DPKG::Lock::Timeout=600 install -y --no-install-recommends"
   local available="" skipped="" p
   for p in $APTEXTRAS_PKGS; do
     if has_install_candidate "$p"; then available="$available $p"; else skipped="$skipped $p"; fi
@@ -161,13 +170,15 @@ do_aptextras() {
     echo "aptextras: skipping packages with no candidate in the enabled apt sources:$skipped"
     done_detail="skipped:$skipped"
   fi
-  if DEBIAN_FRONTEND=noninteractive $LOWPRIO $APT $available 2>/dev/null; then
+  if DEBIAN_FRONTEND=noninteractive run_to 1800 $LOWPRIO $APT $available; then
     touch "$marker"; set_step aptextras done "$done_detail"; return 0
   fi
+  apt_repair
   # Retry once package-by-package so one failing package can't fail them all.
   local ok=1
   for p in $available; do
-    DEBIAN_FRONTEND=noninteractive $LOWPRIO $APT "$p" 2>/dev/null || ok=0
+    if [ "$SECONDS" -ge "$RUN_DEADLINE" ]; then ok=0; break; fi
+    DEBIAN_FRONTEND=noninteractive run_to 600 $LOWPRIO $APT "$p" || { ok=0; apt_repair; }
   done
   if [ "$ok" -eq 1 ]; then touch "$marker"; set_step aptextras done "$done_detail"; return 0; fi
   set_step aptextras failed "some packages failed (will retry)"; return 1
@@ -200,7 +211,7 @@ do_kismet() {
 do_dump1090() {
   command -v dump1090 >/dev/null 2>&1 && { set_step dump1090 done "already installed"; return 0; }
   set_step dump1090 installing "build deps"
-  apt-get install -y --no-install-recommends librtlsdr-dev libncurses-dev pkg-config build-essential 2>/dev/null
+  run_to 600 apt-get install -y --no-install-recommends librtlsdr-dev libncurses-dev pkg-config build-essential 2>/dev/null
   set_step dump1090 installing "compiling"
   local b="$TMPDIR/dump1090-build"
   rm -rf "$b"; run_to 180 git clone --depth 1 https://github.com/flightaware/dump1090 "$b" 2>/dev/null
@@ -274,7 +285,11 @@ for entry in "${TOOLS[@]}"; do
   fi
   if "do_${name}"; then
     rm -f "$(_attempts_file "$name")" 2>/dev/null || true
+  elif ! online; then
+    echo "$name failed while offline; not counted as an attempt"
+    blocking=1
   else
+    apt_repair
     n=$(_attempts_bump "$name")
     if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
       : > "$(_gaveup_file "$name")"
