@@ -119,6 +119,61 @@ def run_speedtest_ookla_cli(single: bool) -> dict | None:
     return None
 
 
+def run_speedtest_http(single: bool) -> dict | None:
+    """Pure-stdlib WAN speed test: no external module or CLI. Measures throughput
+    against Cloudflare's open speed endpoints, so it works on any device with
+    internet and zero dependencies (the speedtest module/CLI are not installed on
+    the CardputerZero store image)."""
+    import urllib.request
+    import ssl
+    ctx = ssl.create_default_context()
+    hdr = {"User-Agent": "RaspyJack-WanTest"}
+    down = "https://speed.cloudflare.com/__down?bytes=%d"
+    up = "https://speed.cloudflare.com/__up"
+    try:
+        # Latency: time a tiny request.
+        t0 = time.time()
+        urllib.request.urlopen(urllib.request.Request(down % 1000, headers=hdr),
+                               timeout=10, context=ctx).read()
+        ping_ms = (time.time() - t0) * 1000.0
+
+        # Download: pull up to ~25 MB but stop at 15 s, then measure throughput.
+        req = urllib.request.Request(down % 25_000_000, headers=hdr)
+        t0 = time.time()
+        got = 0
+        with urllib.request.urlopen(req, timeout=60, context=ctx) as r:
+            while time.time() - t0 < 15:
+                chunk = r.read(65536)
+                if not chunk:
+                    break
+                got += len(chunk)
+        dl_secs = max(1e-3, time.time() - t0)
+        dl_mbps = (got * 8.0) / 1e6 / dl_secs
+
+        # Upload: POST a few MB, measure throughput.
+        up_size = 1_000_000 if single else 5_000_000
+        req = urllib.request.Request(up, data=b"\x00" * up_size,
+                                     headers={**hdr, "Content-Type": "application/octet-stream"})
+        t0 = time.time()
+        urllib.request.urlopen(req, timeout=60, context=ctx).read()
+        ul_secs = max(1e-3, time.time() - t0)
+        ul_mbps = (up_size * 8.0) / 1e6 / ul_secs
+
+        return {
+            'download_mbps': dl_mbps,
+            'upload_mbps': ul_mbps,
+            'ping_ms': ping_ms,
+            'jitter_ms': None,
+            'packet_loss_pct': None,
+            'server_name': 'Cloudflare',
+            'server_location': 'speed.cloudflare.com',
+            'isp': None,
+        }
+    except Exception as e:
+        print(f"[speedtest_wan] http backend error: {e}")
+        return None
+
+
 def _check_internet(timeout: float = 5.0) -> bool:
     """Quick connectivity check -- try to reach a well-known DNS server."""
     for host in ("1.1.1.1", "8.8.8.8"):
@@ -138,7 +193,12 @@ def run_speedtest(single: bool) -> dict | None:
     res = run_speedtest_python(single)
     if res:
         return res
-    return run_speedtest_ookla_cli(single)
+    res = run_speedtest_ookla_cli(single)
+    if res:
+        return res
+    # Final fallback: pure-stdlib HTTP test, so WanTest works even when neither
+    # the speedtest module nor the Ookla CLI is installed (the usual case).
+    return run_speedtest_http(single)
 
 
 # ------------------------ Auto-install helpers (apt) ------------------------
