@@ -1,0 +1,33 @@
+{
+  "format_version": 1,
+  "flags_schema": 1,
+  "i2c": { "bus_hint": "i2c1", "address": "0x50", "eeprom": "24C32" },
+  "crc": "CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflect, xorout 0x0000)",
+  "vendors": {
+    "0x0000": "reserved/invalid",
+    "0x0001": "PINGEQUA",
+    "0xFFFF": "reserved/invalid"
+  },
+  "products": {
+    "0x0001": { "vendor": "0x0001", "name": "Scout Cap" },
+    "0x0002": { "vendor": "0x0001", "name": "WiFi/GPS Cap (tri-band MT7921 + ATGM336H)" }
+  },
+  "feature_flags": {
+    "0": "wifi_2g4", "1": "wifi_5g", "2": "wifi_6g", "3": "bt",
+    "4": "gnss", "5": "pps", "6": "cc1101", "7": "nrf24",
+    "8": "rtc", "9": "sdr"
+  },
+  "host_flags": {
+    "0": "needs_usb_mux",
+    "1": "needs_uart_rfu0",
+    "2": "needs_pps_g22",
+    "3": "needs_spi0_1",
+    "4": "needs_i2c1",
+    "5": "needs_persistent_boot_setup",
+    "6": "has_ext5v_reset"
+  },
+  "tlv_types": {
+    "0x00": "end/padding", "0x01": "uuid", "0x02": "vendor_name",
+    "0x03": "product_name", "0x04": "gnss_baud", "0xFF": "tlv_crc16"
+  }
+}
