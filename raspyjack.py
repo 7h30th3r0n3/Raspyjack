@@ -5307,6 +5307,13 @@ def _provision_gate():
     hold_start = None
     partial_since = None
     skipped = False
+    gate_start = time.time()
+    # Hard safety cap: never hold the menu behind this gate longer than this,
+    # even if a provision command hung and never finalized. provision.sh also
+    # has its own per-command timeouts, so this is belt-and-suspenders against
+    # the "waited all night, never 100%" lockup. The service keeps running in
+    # the background; payloads whose tools aren't ready yet just report so.
+    gate_cap = int(os.environ.get("RJ_PROVISION_GATE_CAP", "1200"))
     while True:
         try:
             if os.path.exists(marker):
@@ -5335,6 +5342,9 @@ def _provision_gate():
             elif time.time() - partial_since > 4:
                 break  # optional tools failed; retried next boot, don't block
 
+        if time.time() - gate_start > gate_cap:
+            break  # safety cap: never trap the user, even if provision hung
+
         if _ok_held():
             if hold_start is None:
                 hold_start = time.time()
@@ -5355,7 +5365,7 @@ def _provision_gate():
         except Exception:
             elapsed = ""
 
-        glyph = {"done": "[x]", "installing": "[>]", "failed": "[!]", "pending": "[ ]"}
+        glyph = {"done": "[x]", "installing": "[>]", "failed": "[!]", "pending": "[ ]", "skipped": "[-]"}
         try:
             draw_lock.acquire()
             draw.rectangle([0, 0, _SCR_W, _SCR_H], fill=color.background)
