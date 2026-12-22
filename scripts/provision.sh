@@ -52,7 +52,7 @@ APTEXTRAS_PKGS="python3-scapy firmware-realtek firmware-atheros firmware-misc-no
 rtl-sdr rtl-433 gpsd python3-gps mpv ffmpeg yt-dlp bluez-alsa-utils \
 chocolate-doom freedoom john john-data reaver autossh ettercap-text-only \
 dsniff tshark php-cli xvfb xdotool libglib2.0-dev wifite mdk3 mdk4 \
- gobuster smbclient ldap-utils multimon-ng direwolf"
+ gobuster smbclient ldap-utils multimon-ng direwolf python3-impacket"
 
 # Keep the device usable during source builds: low CPU/IO priority and pin to
 # 2 cores (taskset also caps nproc, so `make -j$(nproc)` builds stay at 2 jobs).
