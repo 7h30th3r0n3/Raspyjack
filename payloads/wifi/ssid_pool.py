@@ -369,7 +369,7 @@ def _generate_chaos_file():
 
 
 def _start_chaos():
-    global chaos_mode, chaos_proc, status_msg
+    global chaos_mode, chaos_proc, status_msg, mon_iface
     ext = _selected_iface
     if not ext:
         with lock:
@@ -394,7 +394,7 @@ def _start_chaos():
     # Put iface in monitor mode
     mon = _enable_monitor(ext)
     with lock:
-        mon_iface_val = mon
+        mon_iface = mon
 
     try:
         proc = subprocess.Popen(

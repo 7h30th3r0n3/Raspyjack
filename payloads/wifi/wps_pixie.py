@@ -245,7 +245,7 @@ def _scan_wps_aps(iface):
 
 def _do_scan():
     """Background WPS scan."""
-    global ap_list, scroll_pos, selected_idx, status_msg, view_mode
+    global ap_list, scroll_pos, selected_idx, status_msg, view_mode, progress_msg
 
     iface = _iface
     if not iface:
