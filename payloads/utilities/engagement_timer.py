@@ -72,6 +72,7 @@ setup_minutes = 0
 
 # Runtime values
 remaining_seconds = 0
+_add_seconds = 0  # KEY2 "add 30 min" bonus the timer thread applies on its next tick
 elapsed_seconds = 0
 start_time = 0.0
 
@@ -147,7 +148,7 @@ def _send_discord(message):
 def _timer_thread(total_seconds):
     """Countdown timer running in background."""
     global remaining_seconds, elapsed_seconds, timer_active
-    global timer_expired, flash_alert
+    global timer_expired, flash_alert, _add_seconds
 
     remaining = total_seconds
     tick_start = time.time()
@@ -166,8 +167,11 @@ def _timer_thread(total_seconds):
             tick_start = now
 
             with lock:
+                if _add_seconds:
+                    remaining += _add_seconds
+                    _add_seconds = 0
                 remaining_seconds = remaining
-                elapsed_seconds = total_seconds - remaining
+                elapsed_seconds = max(0, total_seconds - remaining)
 
         time.sleep(0.1)
 
@@ -306,7 +310,7 @@ font = scaled_font()
 def main():
     global _running, timer_active, timer_paused, timer_expired, flash_alert
     global setup_hours, setup_minutes, remaining_seconds, elapsed_seconds
-    global phase_idx, start_time
+    global phase_idx, start_time, _add_seconds
 
     GPIO.setmode(GPIO.BCM)
     for pin in PINS.values():
@@ -361,7 +365,7 @@ def main():
                 # Add 30 minutes
                 if timer_active:
                     with lock:
-                        remaining_seconds += 1800
+                        _add_seconds += 1800
                 elif not timer_expired:
                     setup_minutes += 30
                     if setup_minutes >= 60:
