@@ -169,6 +169,37 @@ def _fetch_cert(host, port, timeout=5):
         not_before = pem_info.get("notBefore", "")
         not_after = pem_info.get("notAfter", "")
 
+    # CERT_NONE (needed to read untrusted/self-signed certs) makes getpeercert()
+    # return an empty dict, so decode the DER we already fetched with cryptography
+    # (a hard dependency) to recover CN / issuer / SAN / validity.
+    if (not cn or not not_after) and der:
+        try:
+            from cryptography import x509
+            crt = x509.load_der_x509_certificate(der)
+            try:
+                cn = cn or crt.subject.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value
+            except Exception:
+                pass
+            try:
+                issuer_cn = issuer_cn or crt.issuer.get_attributes_for_oid(x509.NameOID.COMMON_NAME)[0].value
+            except Exception:
+                pass
+            if not san_entries:
+                try:
+                    ext = crt.extensions.get_extension_for_class(x509.SubjectAlternativeName)
+                    san_entries = [str(n.value) for n in ext.value]
+                except Exception:
+                    pass
+            try:
+                nb = getattr(crt, "not_valid_before_utc", None) or crt.not_valid_before
+                na = getattr(crt, "not_valid_after_utc", None) or crt.not_valid_after
+                not_before = not_before or nb.strftime("%b %d %H:%M:%S %Y GMT")
+                not_after = not_after or na.strftime("%b %d %H:%M:%S %Y GMT")
+            except Exception:
+                pass
+        except Exception:
+            pass
+
     if cn and issuer_cn and cn == issuer_cn:
         self_signed = True
 

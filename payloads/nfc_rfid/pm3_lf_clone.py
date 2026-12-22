@@ -54,21 +54,39 @@ def _list_lf_dumps():
         return []
     result = []
     for f in sorted(os.listdir(LOOT_DIR), reverse=True):
-        if f.endswith(".json"):
-            path = os.path.join(LOOT_DIR, f)
-            try:
-                with open(path) as fh:
-                    d = json.load(fh)
+        if not f.endswith(".json"):
+            continue
+        path = os.path.join(LOOT_DIR, f)
+        try:
+            with open(path) as fh:
+                d = json.load(fh)
+        except Exception:
+            continue
+        # The LF readers (pm3_lf_reader / cu_lf_reader) save
+        # {"tags": [ {"type","id","raw","fc","cn"} ], ...}; also accept a legacy
+        # flat {"tag_type","tag_id",...} record for forward compatibility.
+        tags = d.get("tags")
+        if isinstance(tags, list) and tags:
+            for t in tags:
+                if not isinstance(t, dict):
+                    continue
                 result.append({
                     "file": f, "path": path,
-                    "tag_type": d.get("tag_type", "?"),
-                    "tag_id": d.get("tag_id", "?"),
-                    "raw": d.get("raw", ""),
-                    "fc": d.get("fc", ""),
-                    "cn": d.get("cn", ""),
+                    "tag_type": t.get("type", t.get("tag_type", "?")),
+                    "tag_id": t.get("id", t.get("tag_id", "?")),
+                    "raw": t.get("raw", ""),
+                    "fc": t.get("fc", ""),
+                    "cn": t.get("cn", ""),
                 })
-            except Exception:
-                pass
+        elif d.get("tag_type") or d.get("type"):
+            result.append({
+                "file": f, "path": path,
+                "tag_type": d.get("tag_type", d.get("type", "?")),
+                "tag_id": d.get("tag_id", d.get("id", "?")),
+                "raw": d.get("raw", ""),
+                "fc": d.get("fc", ""),
+                "cn": d.get("cn", ""),
+            })
     return result
 
 
