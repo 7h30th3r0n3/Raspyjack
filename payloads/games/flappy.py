@@ -124,6 +124,7 @@ def _update_state(state):
             rightmost = max(p["x"] for p in state["pipes"])
             new_pipe = _create_pipe(rightmost + PIPE_SPACING)
             new_pipes.append(new_pipe)
+            new_scored = new_scored - {i}  # recycled slot must be able to score again
         else:
             new_pipes.append({"x": new_x, "gap_top": pipe["gap_top"]})
             if new_x + PIPE_WIDTH < BIRD_X and i not in new_scored:

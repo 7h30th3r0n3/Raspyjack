@@ -710,7 +710,7 @@ def main():
             if btn == "KEY3":
                 break
             elif btn == "OK":
-                view = (view + 1) % len(VIEWS)
+                view = (view + 1) % len(VIEWS_LIST)
                 scroll = 0
             elif btn == "KEY1":
                 filt_idx = (filt_idx + 1) % len(FILTERS)
