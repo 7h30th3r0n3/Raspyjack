@@ -300,8 +300,20 @@ def select_interface(lcd, font, pins, gpio, iface_type="any", title=None,
 # Bluetooth interface detection + selection
 # ---------------------------------------------------------------------------
 
+def _unblock_bt():
+    """Clear the rfkill soft-block that ships enabled on some devices (notably the
+    CardputerZero), so `hciconfig up` can actually bring the adapter up. Without
+    this every BT/BLE operation silently no-ops (#85, #112). Idempotent and cheap.
+    """
+    try:
+        subprocess.run(["rfkill", "unblock", "bluetooth"], capture_output=True, timeout=5)
+    except Exception:
+        pass
+
+
 def list_bt_interfaces():
     """Return list of Bluetooth HCI interfaces with info."""
+    _unblock_bt()
     result = []
     bt_path = "/sys/class/bluetooth"
     if not os.path.isdir(bt_path):

@@ -83,8 +83,14 @@ from payloads._display_helper import ScaledDraw, scaled_font
 from payloads._input_helper import get_button
 from payloads._iface_helper import select_interface
 
-from scapy.all import sniff, DNS, DNSQR, IP
-from scapy.layers.netbios import NBNSQueryRequest
+# scapy is provision-only on the CardputerZero store image (not a hard dep), so
+# guard the import and degrade with a message instead of hard-crashing the payload.
+try:
+    from scapy.all import sniff, DNS, DNSQR, IP
+    from scapy.layers.netbios import NBNSQueryRequest
+    SCAPY_OK = True
+except Exception:
+    SCAPY_OK = False
 
 # ==================================================
 # GPIO MAP — Waveshare 1.44" LCD HAT (BCM)
@@ -105,6 +111,16 @@ LCD.LCD_Init(LCD_1in44.SCAN_DIR_DFT)
 
 WIDTH, HEIGHT = LCD.width, LCD.height
 font = scaled_font()
+
+if not SCAPY_OK:
+    _img = Image.new("RGB", (WIDTH, HEIGHT), "black")
+    _d = ImageDraw.Draw(_img)
+    _d.text((6, HEIGHT // 2 - 16), "scapy not installed", font=font, fill="#FF4444")
+    _d.text((6, HEIGHT // 2), "Finish first-boot", font=font, fill="#FFFFFF")
+    _d.text((6, HEIGHT // 2 + 14), "setup, then retry", font=font, fill="#FFFFFF")
+    LCD.LCD_ShowImage(_img, 0, 0)
+    time.sleep(4)
+    sys.exit(0)
 
 # ==================================================
 # LOG FILE
