@@ -82,6 +82,7 @@ _scanning = False
 _listening = False
 _mode = "scan"
 _band_idx = 0
+_scan_gen = 0  # bumped on every (re)start so stale scan loops exit
 _freq = 118000000
 _squelch = 40
 _signal_level = 0.0
@@ -258,10 +259,18 @@ def _quick_sweep():
     return [f for f, _ in active[:10]]
 
 
+def _restart_scan():
+    """Start a fresh scan loop, retiring any previous one via the generation guard."""
+    global _scan_gen
+    _scan_gen += 1
+    threading.Thread(target=_scan_loop, daemon=True).start()
+
+
 def _scan_loop():
     global _paused_on_signal, _freq
 
-    while _running and _listening and _mode == "scan":
+    my_gen = _scan_gen
+    while _running and _listening and _mode == "scan" and my_gen == _scan_gen:
         active_freqs = _quick_sweep()
 
         if not _running or not _listening or _mode != "scan":
@@ -282,7 +291,7 @@ def _scan_loop():
 
             quiet_since = 0.0
             listen_start = time.time()
-            while _running and _listening and _mode == "scan":
+            while _running and _listening and _mode == "scan" and my_gen == _scan_gen:
                 time.sleep(0.3)
                 if not _paused_on_signal:
                     break
@@ -519,7 +528,7 @@ def main():
         _listening = True
         _start_rtl_fm()
         if _mode == "scan":
-            threading.Thread(target=_scan_loop, daemon=True).start()
+            _restart_scan()
 
     try:
         while _running:
@@ -540,8 +549,7 @@ def main():
                     _signal_level = 0.0
                     _start_rtl_fm()
                     if _mode == "scan":
-                        threading.Thread(target=_scan_loop,
-                                         daemon=True).start()
+                        _restart_scan()
                 time.sleep(DEBOUNCE)
 
             elif btn == "KEY1":
@@ -552,8 +560,7 @@ def main():
                     _mode = "scan"
                     _paused_on_signal = False
                     if _listening:
-                        threading.Thread(target=_scan_loop,
-                                         daemon=True).start()
+                        _restart_scan()
                 time.sleep(DEBOUNCE)
 
             elif btn == "KEY2":
@@ -584,8 +591,7 @@ def main():
                 if _listening:
                     _retune()
                     if _mode == "scan":
-                        threading.Thread(target=_scan_loop,
-                                         daemon=True).start()
+                        _restart_scan()
                 time.sleep(DEBOUNCE)
 
             elif btn == "LEFT":
@@ -595,8 +601,7 @@ def main():
                 if _listening:
                     _retune()
                     if _mode == "scan":
-                        threading.Thread(target=_scan_loop,
-                                         daemon=True).start()
+                        _restart_scan()
                 time.sleep(DEBOUNCE)
 
             time.sleep(0.05)

@@ -186,10 +186,12 @@ def _start_smb_server():
     ip = _get_pi_ip()
     _set(pi_ip=ip)
 
-    # Try impacket-smbserver (CLI tool or Python module)
-    smb_bin = shutil.which("impacket-smbserver")
-    if not smb_bin:
-        _add_log("impacket-smbserver not found")
+    # Resolve impacket's smbserver (Debian ships it only under the examples dir,
+    # not as impacket-smbserver on PATH).
+    from payloads._impacket_helper import resolve_impacket
+    smb_cmd = resolve_impacket("smbserver")
+    if not smb_cmd:
+        _add_log("impacket smbserver not found")
         _set(status="Trying Python fallback...")
         _try_python_smbserver(share_name)
         _cleanup_process()
@@ -197,7 +199,7 @@ def _start_smb_server():
         _add_log("SMB server stopped")
         return
 
-    cmd = [smb_bin, share_name, LOOT_ROOT, "-smb2support"]
+    cmd = smb_cmd + [share_name, LOOT_ROOT, "-smb2support"]
 
     try:
         proc = subprocess.Popen(
