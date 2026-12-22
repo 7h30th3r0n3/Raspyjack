@@ -648,8 +648,10 @@ def _play_mode(playlist, start_idx=0):
                 playing = False
                 continue
             else:
-                playing = False
-                continue
+                # Last track finished and not repeating: stop and return to the
+                # browser instead of restarting the same track forever.
+                _stop_audio()
+                break
 
         btn = _check_btn()
         if btn == "KEY3":
