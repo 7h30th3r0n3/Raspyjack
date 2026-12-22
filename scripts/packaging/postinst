@@ -261,7 +261,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=$PROV
-TimeoutStartSec=3600
+TimeoutStartSec=5400
 Nice=10
 
 [Install]
