@@ -248,7 +248,7 @@ def _draw_stp(d):
     d.text((2, 2), "STP", font=font, fill=C["info"])
     d.text((40, 2), f"BPDU:{bpdu_count[0]}", font=font_sm, fill=C["white"])
 
-    roots = list(stp_roots.values())
+    roots = [v for _, v in _safe_items(stp_roots)]
     y = 16
     if not roots:
         d.text((10, 40), "Waiting for BPDUs...", font=font_sm, fill=C["dim"])
@@ -277,7 +277,7 @@ def _draw_arp(d, scroll):
     d.rectangle((0, 0, 127, 13), fill=C["head"])
     d.text((2, 2), "ARP TABLE", font=font, fill=C["info"])
 
-    items = sorted(arp_table.items(), key=lambda x: x[1]["count"], reverse=True)
+    items = sorted(_safe_items(arp_table), key=lambda x: x[1]["count"], reverse=True)
     now = time.time()
     rate = sum(1 for t in arp_times if t > now - 5) / 5.0
     d.text((75, 2), f"{len(items)}h {rate:.0f}/s", font=font_sm, fill=C["white"])
@@ -301,6 +301,17 @@ def _draw_arp(d, scroll):
     d.text((2, 118), "^v:Scroll K2:Export", font=font_sm, fill=C["dim"])
 
 
+def _safe_items(d):
+    """Snapshot a mapping the sniff thread may be mutating (avoids 'dictionary
+    changed size during iteration' RuntimeError in draws/export)."""
+    for _ in range(8):
+        try:
+            return list(d.items())
+        except RuntimeError:
+            continue
+    return []
+
+
 def _export():
     os.makedirs(LOOT_DIR, exist_ok=True)
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -310,9 +321,9 @@ def _export():
         "arp_req": arp_req[0], "arp_rep": arp_rep[0],
         "bpdu": bpdu_count[0], "dhcp": dhcp_count[0],
         "alerts": list(alerts),
-        "arp_table": {ip: v for ip, v in arp_table.items()},
-        "stp_roots": {k: v for k, v in stp_roots.items()},
-        "dhcp_servers": {k: v for k, v in dhcp_servers.items()},
+        "arp_table": dict(_safe_items(arp_table)),
+        "stp_roots": dict(_safe_items(stp_roots)),
+        "dhcp_servers": dict(_safe_items(dhcp_servers)),
     }
     path = os.path.join(LOOT_DIR, f"netdoctor_{ts}.json")
     with open(path, "w") as f:

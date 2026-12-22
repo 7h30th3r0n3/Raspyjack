@@ -470,6 +470,17 @@ def human(n):
         return "%.1fk" % (n / 1000.0)
     return str(n)
 
+def _safe_items(d):
+    """Snapshot a mapping another thread may be mutating (avoids 'dictionary
+    changed size during iteration' RuntimeError in the node-count draws)."""
+    for _ in range(8):
+        try:
+            return list(d.items())
+        except RuntimeError:
+            continue
+    return []
+
+
 def draw_nodes(nodes, sel, sink, msg=""):
     img = Image.new("RGB", (WIDTH, HEIGHT), "black")
     d = ScaledDraw(img)
@@ -489,7 +500,7 @@ def draw_nodes(nodes, sel, sink, msg=""):
     # 2.4 GHz band chart (channels 1..13), tallied from each frame's real channel
     tot_by = {c: 0 for c in range(1, 14)}
     for n in nodes:
-        for c, v in n.chan_count.items():
+        for c, v in _safe_items(n.chan_count):
             if 1 <= c <= 13:
                 tot_by[c] += v
     peak = max(list(tot_by.values()) + [1])
@@ -554,7 +565,7 @@ def build_live(nodes, sink, t0):
     b24 = [0] * 13                                   # channels 1..13, hopping-aware
     b5 = {c: 0 for c in CH5}
     for n in nodes:
-        for c, cnt in n.chan_count.items():
+        for c, cnt in _safe_items(n.chan_count):
             if 1 <= c <= 13:
                 b24[c - 1] += cnt
             elif c in b5:
