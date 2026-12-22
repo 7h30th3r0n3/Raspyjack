@@ -54,13 +54,22 @@ view_mode = "main"      # main | results
 
 
 def _find_tool(name):
-    """Locate an impacket tool by name. Returns path or None."""
-    path = shutil.which(name)
-    if path:
-        return path
+    """Locate an impacket tool by name. Returns path or None.
+
+    Debian's python3-impacket installs the example scripts as 'impacket-<Name>'
+    (e.g. impacket-GetUserSPNs), not the upstream 'GetUserSPNs.py', so try that
+    form as well.
+    """
+    debian = "impacket-" + (name[:-3] if name.endswith(".py") else name)
+    for candidate in (name, debian):
+        path = shutil.which(candidate)
+        if path:
+            return path
     candidates = [
         f"/usr/bin/{name}",
         f"/usr/local/bin/{name}",
+        f"/usr/bin/{debian}",
+        f"/usr/local/bin/{debian}",
         f"/usr/share/doc/python3-impacket/examples/{name}",
         os.path.expanduser(f"~/.local/bin/{name}"),
     ]
