@@ -210,6 +210,10 @@ class SetWebuiModeScriptTests(unittest.TestCase):
         self.gui_conf = base / "gui_conf.json"
         self.fake_systemctl = base / "fake-systemctl"
         self.fake_systemctl.write_text(FAKE_SYSTEMCTL, encoding="utf-8", newline="\n")
+        # The script execs this path directly ("$SYSTEMCTL" ...), so it must be
+        # executable; without +x every call failed (permission denied), was
+        # swallowed, and no drop-ins were ever written.
+        self.fake_systemctl.chmod(0o755)
 
     def run_script(
         self, *args, app_active=False, app_state=None, app_unit_exists=True, fail=(), managed_units_exist=True
