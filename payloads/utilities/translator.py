@@ -173,6 +173,22 @@ def _draw_result(lcd, fnt, source, result, src_lang, tgt_lang, translating):
     lcd.LCD_ShowImage(img, 0, 0)
 
 
+def _draw_input_home(lcd, fnt, src, tgt):
+    """Idle input screen. The keyboard only opens on OK, so KEY1/KEY2 (which
+    open the language pickers) and KEY3 (exit) stay reachable."""
+    img = Image.new("RGB", (WIDTH, HEIGHT), "black")
+    d = ScaledDraw(img)
+    d.rectangle((0, 0, 127, 13), fill="#111")
+    d.text((2, 1), "TRANSLATOR", font=fnt, fill="#00CCFF")
+    d.text((2, 24), src + " -> " + tgt, font=fnt, fill="#00FF00")
+    d.text((2, 48), "OK: type text", font=fnt, fill="#AAAAAA")
+    d.text((2, 64), "KEY1: source lang", font=fnt, fill="#AAAAAA")
+    d.text((2, 80), "KEY2: target lang", font=fnt, fill="#AAAAAA")
+    d.rectangle((0, 116, 127, 127), fill="#111")
+    d.text((2, 117), "KEY3:exit", font=fnt, fill="#AAA")
+    lcd.LCD_ShowImage(img, 0, 0)
+
+
 def _draw_lang_picker(lcd, fnt, lang_idx, label):
     """Draw language selection screen."""
     img = Image.new("RGB", (WIDTH, HEIGHT), "black")
@@ -277,24 +293,42 @@ def main():
                 time.sleep(0.12)
                 continue
 
-            # Input view -- use lcd_keyboard for text entry
-            src = LANGUAGES[src_idx][0]
-            tgt = LANGUAGES[tgt_idx][0]
-            text = lcd_keyboard(lcd, fnt, PINS, GPIO,
-                                title=src + "->" + tgt,
-                                charset="full")
-            if text is None:
+            # Input home view: OK opens the keyboard, KEY1/KEY2 open the
+            # language pickers (previously unreachable), KEY3 exits.
+            if btn == "KEY3":
                 break
-            source_text = text
-            src_code = LANGUAGES[src_idx][0].lower()
-            tgt_code = LANGUAGES[tgt_idx][0].lower()
-            view = "result"
-            threading.Thread(
-                target=_translate,
-                args=(text, src_code, tgt_code),
-                daemon=True,
-            ).start()
-            time.sleep(0.1)
+            if btn == "KEY1":
+                pick_cursor = src_idx
+                view = "pick_src"
+                time.sleep(0.1)
+                continue
+            if btn == "KEY2":
+                pick_cursor = tgt_idx
+                view = "pick_tgt"
+                time.sleep(0.1)
+                continue
+            if btn == "OK":
+                src = LANGUAGES[src_idx][0]
+                tgt = LANGUAGES[tgt_idx][0]
+                text = lcd_keyboard(lcd, fnt, PINS, GPIO,
+                                    title=src + "->" + tgt,
+                                    charset="full")
+                # Cancelling the keyboard returns here, it must not exit.
+                if text:
+                    source_text = text
+                    src_code = LANGUAGES[src_idx][0].lower()
+                    tgt_code = LANGUAGES[tgt_idx][0].lower()
+                    view = "result"
+                    threading.Thread(
+                        target=_translate,
+                        args=(text, src_code, tgt_code),
+                        daemon=True,
+                    ).start()
+                time.sleep(0.1)
+                continue
+
+            _draw_input_home(lcd, fnt, LANGUAGES[src_idx][0], LANGUAGES[tgt_idx][0])
+            time.sleep(0.08)
 
     finally:
         try:
