@@ -324,10 +324,11 @@ def main():
                         rules_scroll = min(max_s, rules_scroll + 1)
 
             elif btn == "OK":
+                name = None
                 with lock:
                     if view_mode == "menu":
                         name = PRESET_NAMES[selected_idx]
-                fn = APPLY_FNS.get(name)
+                fn = APPLY_FNS.get(name) if name is not None else None
                 if fn:
                     result = fn()
                     with lock:

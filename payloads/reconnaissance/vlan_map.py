@@ -646,7 +646,9 @@ def main():
         GPIO.cleanup()
         return 1
 
-    selected_iface = select_interface(LCD, font, PINS, GPIO, iface_type="wifi")
+    # VLAN/CDP/LLDP/DTP is a wired-L2 tool; a WiFi-only picker would exclude the
+    # eth/USB-NIC it actually needs (802.11 carries no 802.1Q trunk).
+    selected_iface = select_interface(LCD, font, PINS, GPIO, iface_type="any")
     if not selected_iface:
         GPIO.cleanup()
         return 1

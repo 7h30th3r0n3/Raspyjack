@@ -100,7 +100,8 @@ def draw_board(snake: List[Tuple[int, int]], food: Tuple[int, int], score: int,
 
     # Optional centred message (Game Over)
     if message:
-        w, h = d.textsize(message, font=font)
+        _bb = d.textbbox((0, 0), message, font=font)
+        w, h = _bb[2] - _bb[0], _bb[3] - _bb[1]
         d.text(((_GAME_W - w) // 2, (_GAME_H - h) // 2), message,
                font=font, fill=COL_TEXT)
 

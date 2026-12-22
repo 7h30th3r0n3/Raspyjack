@@ -754,6 +754,7 @@ def main():
                             rotation_interval = 1
                     elif menu_sel == 5:
                         # Cycle interface
+                        ifaces = _list_wifi_interfaces()
                         if ifaces:
                             cur = next((i for i, x in enumerate(ifaces) if x["name"] == _iface), 0)
                             _iface = ifaces[(cur + 1) % len(ifaces)]["name"]

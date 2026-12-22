@@ -389,12 +389,15 @@ def main():
                 if cursor >= scroll + visible:
                     scroll = cursor - visible + 1
             elif btn == "OK":
+                entry = None
+                bl_snap = None
                 with _lock:
                     if _new_finds and cursor < len(_new_finds):
                         entry = dict(_new_finds[cursor])
                         bl_snap = dict(_baseline)
-                _draw_detail(lcd, font, entry, bl_snap)
-                mode = "detail"
+                if entry is not None:
+                    _draw_detail(lcd, font, entry, bl_snap)
+                    mode = "detail"
                 time.sleep(0.1)
                 continue
 
