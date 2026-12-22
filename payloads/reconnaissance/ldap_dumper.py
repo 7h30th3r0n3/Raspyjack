@@ -217,7 +217,7 @@ def _start_dc_scan():
 # ---------------------------------------------------------------------------
 # ldapsearch wrapper
 # ---------------------------------------------------------------------------
-def _build_ldapsearch_cmd(server, base_dn, ldap_filter, attrs, creds=None):
+def _build_ldapsearch_cmd(server, base_dn, ldap_filter, attrs, creds=None, scope=None):
     """Build ldapsearch command list."""
     use_ssl = _check_port(server, 636, 0.5)
     proto = "ldaps" if use_ssl else "ldap"
@@ -225,6 +225,8 @@ def _build_ldapsearch_cmd(server, base_dn, ldap_filter, attrs, creds=None):
 
     cmd = ["ldapsearch", "-x", "-H", f"{proto}://{server}:{port}",
            "-b", base_dn, "-LLL"]
+    if scope:
+        cmd.extend(["-s", scope])
 
     if creds:
         bind_dn = creds["username"]
@@ -237,9 +239,9 @@ def _build_ldapsearch_cmd(server, base_dn, ldap_filter, attrs, creds=None):
     return cmd
 
 
-def _run_ldapsearch(server, base_dn, ldap_filter, attrs, creds=None):
+def _run_ldapsearch(server, base_dn, ldap_filter, attrs, creds=None, scope=None):
     """Run ldapsearch and return raw stdout."""
-    cmd = _build_ldapsearch_cmd(server, base_dn, ldap_filter, attrs, creds)
+    cmd = _build_ldapsearch_cmd(server, base_dn, ldap_filter, attrs, creds, scope=scope)
     try:
         result = subprocess.run(
             cmd, capture_output=True, text=True, timeout=60,
@@ -303,9 +305,11 @@ def _extract_values(text, attr_name):
 # ---------------------------------------------------------------------------
 def _discover_base_dn(server, creds):
     """Get base DN from rootDSE."""
+    # rootDSE must be queried with base scope ('-s base'); the default sub scope
+    # on an empty base DN returns nothing on AD, so base discovery would fail.
     raw = _run_ldapsearch(server, "", "(objectClass=*)",
                           ["defaultNamingContext", "namingContexts"],
-                          creds=None)
+                          creds=None, scope="base")
     default = _extract_values(raw, "defaultNamingContext")
     if default:
         return default[0]
