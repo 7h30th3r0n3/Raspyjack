@@ -1003,18 +1003,20 @@ def main():
                                     break
 
                         if matching:
-                            with lock:
-                                status_msg = f"Running: {cmd[:14]}..."
-                            output = _execute_command(
-                                ip,
-                                matching["user"],
-                                matching["domain"],
-                                matching["nt_hash"],
-                                cmd,
-                            )
-                            with lock:
-                                last_cmd_output = output[:128]
-                                status_msg = f"Done: {cmd[:16]}"
+                            # Run post-auth command off the UI thread: it blocks
+                            # up to 30s in subprocess.run and would otherwise freeze
+                            # the screen/input for that long.
+                            def _run_pth(_ip=ip, _m=dict(matching), _cmd=cmd):
+                                global status_msg, last_cmd_output
+                                with lock:
+                                    status_msg = f"Running: {_cmd[:14]}..."
+                                out = _execute_command(
+                                    _ip, _m["user"], _m["domain"], _m["nt_hash"], _cmd,
+                                )
+                                with lock:
+                                    last_cmd_output = (out or "")[:128]
+                                    status_msg = f"Done: {_cmd[:16]}"
+                            threading.Thread(target=_run_pth, daemon=True).start()
                         else:
                             with lock:
                                 last_cmd_output = "Hash not found"
