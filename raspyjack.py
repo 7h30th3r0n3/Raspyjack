@@ -4252,7 +4252,7 @@ def launch_quartermaster():
 
 
 def show_scout_cap():
-    """Show setup readiness without claiming the Scout UART or the GPS connection."""
+    """Show setup readiness and offer cable-free SYNC-2W v4 / Quartermaster launch."""
     try:
         if getattr(LCD, "display_type", "") != "CARDPUTER_320":
             Dialog("Scout Cap needs\nCardputerZero.")
@@ -4260,15 +4260,106 @@ def show_scout_cap():
         from payloads import _scout_helper
 
         status = _scout_helper.inspect(LCD.display_type)
+        inspect_s2w = getattr(_scout_helper, "inspect_sync2w", None)
+        s2w_summary = getattr(_scout_helper, "sync2w_summary", None)
+        start_s2w = getattr(_scout_helper, "start_sync2w_bridge", None)
+        stop_s2w = getattr(_scout_helper, "stop_sync2w_bridge", None)
+        lease_s2w = getattr(_scout_helper, "sync2w_bridge_lease", None)
+        has_c5_recon = getattr(_scout_helper, "has_c5_recon_payload", None)
+
+        def _can_stop(s2w_state):
+            return s2w_state is not None and (
+                s2w_state.state == "active" or getattr(s2w_state, "bridge_pid", None) is not None
+            )
+
+        def _render_status():
+            base = _scout_helper.summary(status)
+            s2w = inspect_s2w(LCD.display_type) if callable(inspect_s2w) else None
+            if s2w is not None and callable(s2w_summary):
+                c5_installed = callable(has_c5_recon) and has_c5_recon()
+                if s2w.state == "active":
+                    hint = (
+                        "OK: QM / K1: C5+ / K2: Stop\nEsc: Back"
+                        if c5_installed
+                        else "OK: QM / K2: Stop SYNC-2W\nEsc: Back"
+                    )
+                elif getattr(s2w, "bridge_pid", None) is not None:
+                    hint = "OK: QM / K2: Stop stale\nEsc: Back"
+                elif s2w.state == "ready":
+                    hint = "OK: QM / K1: SYNC-2W\nEsc: Back"
+                else:
+                    hint = "OK: Quartermaster / Esc: Back"
+                Dialog_info(base + "\n" + s2w_summary(s2w) + "\n" + hint, wait=False)
+            else:
+                Dialog_info(base + "\nOK: Quartermaster / Esc: Back", wait=False)
+            return s2w
+
         _wait_for_button_release()
-        Dialog_info(_scout_helper.summary(status) + "\nOK: Quartermaster / Esc: Back", wait=False)
+        s2w = _render_status()
         while True:
             button = getButton()
             if button in ("KEY3_PIN", "KEY_LEFT_PIN"):
                 return
             if button == "KEY_PRESS_PIN":
+                # Park any running SYNC-2W bridge (EXIT_TO_UART -> BCM7/22 INPUT)
+                # before handing the Scout Cap pins to Quartermaster.
+                if _can_stop(s2w) and callable(stop_s2w):
+                    Dialog_info("Stopping SYNC-2W v4\nbefore Quartermaster...", wait=False)
+                    stop_s2w()
                 launch_quartermaster()
                 return
+            if button == "KEY1_PIN" and s2w is not None and callable(start_s2w):
+                runner = globals().get("exec_payload")
+                c5_ready = callable(has_c5_recon) and has_c5_recon() and callable(runner)
+                if s2w.state in ("ready", "active") and c5_ready and callable(lease_s2w):
+                    if s2w.state == "ready":
+                        _wait_for_button_release()
+                        Dialog_info("Starting SYNC-2W v4\n/run/ttySCOUT0...", wait=False)
+                    with lease_s2w(LCD.display_type) as lease:
+                        if not lease.active:
+                            Dialog(lease.detail or "SYNC-2W unavailable")
+                            _wait_for_button_release()
+                            s2w = _render_status()
+                            continue
+                        runner(getattr(_scout_helper, "C5_RECON_PAYLOAD", "reconnaissance/c5_dualband_recon.py"))
+                        return
+                if s2w.state == "ready":
+                    _wait_for_button_release()
+                    Dialog_info("Starting SYNC-2W v4\n/run/ttySCOUT0...", wait=False)
+                    ok, msg = start_s2w(LCD.display_type)
+                    if not ok:
+                        Dialog(msg)
+                        _wait_for_button_release()
+                        s2w = _render_status()
+                        continue
+                    if c5_ready:
+                        try:
+                            runner(getattr(_scout_helper, "C5_RECON_PAYLOAD", "reconnaissance/c5_dualband_recon.py"))
+                        finally:
+                            if callable(stop_s2w):
+                                stop_s2w()
+                        return
+                    Dialog(msg)
+                    _wait_for_button_release()
+                    s2w = _render_status()
+                elif s2w.state == "active":
+                    if c5_ready:
+                        runner(getattr(_scout_helper, "C5_RECON_PAYLOAD", "reconnaissance/c5_dualband_recon.py"))
+                        return
+                    Dialog("SYNC-2W v4 active\n/run/ttySCOUT0\nK2 stops bridge.")
+                    _wait_for_button_release()
+                    s2w = _render_status()
+                else:
+                    Dialog(s2w.detail or "SYNC-2W unavailable")
+                    _wait_for_button_release()
+                    s2w = _render_status()
+            if button == "KEY2_PIN" and _can_stop(s2w) and callable(stop_s2w):
+                _wait_for_button_release()
+                Dialog_info("Stopping SYNC-2W v4...", wait=False)
+                _, msg = stop_s2w()
+                Dialog(msg)
+                _wait_for_button_release()
+                s2w = _render_status()
     finally:
         _wait_for_button_release()
         _mark_user_activity()
