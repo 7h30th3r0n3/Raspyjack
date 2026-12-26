@@ -111,6 +111,17 @@ class Scheduler:
                 self.priority_passes >= PRIORITY_PASSES or not preferred)
         if self.pending is not None and self.pending[1] == "full":
             full = True
+        if not full and self.priority_passes == 1:
+            # The first revisit keeps every represented band. Spend the second
+            # existing revisit on learned 5 GHz work when there is any, without
+            # adding a pass or extending the full-share deadline. This chooses
+            # requested frequencies; the driver still controls actual dwell.
+            learned_five = {f for f, score in getattr(self.profile, "scores", ())
+                            if frequency_band(f) == "5" and type(score) in (int, float)
+                            and math.isfinite(score) and score > 0}
+            focused = tuple(f for f in preferred if f in learned_five)
+            if focused:
+                preferred = focused
         self.pending = (self.permitted, "full") if full else (preferred, "priority")
         return self.pending
 

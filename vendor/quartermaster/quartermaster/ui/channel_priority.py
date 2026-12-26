@@ -36,6 +36,8 @@ def phase_words(state):
         recovering = recovery_words(state)
         if recovering:
             return recovering
+        if state.get("state") == "active" and state.get("phase") == "independent":
+            return ui_message("Independent scanning")
         if shared_applied(state) and state["uncovered_channels"]:
             return ui_message("Some channels unavailable")
         if state.get("state") == "active" and state.get("phase") == "shared" and \

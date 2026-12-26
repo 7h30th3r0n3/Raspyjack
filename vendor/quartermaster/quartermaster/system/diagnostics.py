@@ -1,6 +1,7 @@
 """An explicit allowlist for shareable support reports. Never include raw configuration or error messages."""
 
 import platform
+import re
 import resource
 
 from quartermaster import __version__
@@ -20,6 +21,36 @@ WIFI_ROLE_STATES = ("pending", "all-bands", "5+6", "helper-unavailable", "waitin
 WIFI_SELECTION_STATES = ("active", "pending", "failed", "stopped")
 
 
+def wifi_band_status(adapter):
+    """Copy only bounded OS availability facts; never labels, raw rules or identities."""
+    bands = adapter.get("band_availability")
+    regulatory = adapter.get("wifi_regulatory")
+    if not isinstance(bands, dict) and not isinstance(regulatory, dict):
+        return {}
+    available = {"state": "unknown", "six_ghz": "unknown"}
+    if isinstance(bands, dict) and bands.get("state") == "known":
+        counts = {}
+        for key in ("enabled_counts", "disabled_counts"):
+            values = bands.get(key)
+            if isinstance(values, dict) and all(type(values.get(b)) is int and 0 <= values[b] <= 512
+                                                for b in ("2.4", "5", "6")):
+                counts[key] = {b: values[b] for b in ("2.4", "5", "6")}
+        if len(counts) == 2 and 1 <= sum(sum(values.values()) for values in counts.values()) <= 512:
+            six = "enabled" if counts["enabled_counts"]["6"] else \
+                "disabled" if counts["disabled_counts"]["6"] else "unreported"
+            if bands.get("six_ghz") == six:
+                available = dict(state="known", six_ghz=six, **counts)
+    rules = {"state": "unknown", "country": "", "source": "none", "self_managed": False}
+    if isinstance(regulatory, dict) and regulatory.get("state") == "known":
+        country = regulatory.get("country")
+        source = regulatory.get("source")
+        own = regulatory.get("self_managed")
+        if (isinstance(country, str) and re.fullmatch(r"[A-Z]{2}|[0-9]{2}", country)
+                and source in ("phy", "global") and type(own) is bool):
+            rules = dict(state="known", country=country, source=source, self_managed=own)
+    return {"band_availability": available, "wifi_regulatory": rules}
+
+
 def channel_priority_status(source):
     """Only bounded policy state and counts; never learned frequencies or radio identities."""
     getter = getattr(source, "_channel_priority_status", None)
@@ -36,7 +67,8 @@ def collect(cfg, adapters, drive=None, clock=None, player=None, recon=None):
             settings[key] = cfg[key]
     found = {"schema": 1, "version": __version__, "system": platform.system(), "kernel": platform.release(),
              "python": platform.python_version(), "settings": settings,
-             "radios": [performance.radio_info(a) for a in list(adapters)[:performance.MAX_RADIOS]],
+             "radios": [dict(performance.radio_info(a), **wifi_band_status(a))
+                        for a in list(adapters)[:performance.MAX_RADIOS]],
              "peak_process_mib": round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024.0, 2),
              "error_counts": faults.counts()}
     audio_status = getattr(player, "audio_status", None)

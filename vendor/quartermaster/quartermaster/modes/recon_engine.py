@@ -233,6 +233,8 @@ class Recon:
         ordinary, selected = selected_scan.split(usable)
         try:
             deep = self.deep = self.deep_class(self.cfg)
+            if hasattr(deep, "configure_channel_history") and self.cfg.get("wifi_channel_priority") in ("popular", "coordinated"):
+                deep.configure_channel_history(self.root / "logs")
             if hasattr(deep, "delegate_tuning"):
                 deep.delegate_tuning(getattr(self, "_popular_channels", None))
             if not deep.open():

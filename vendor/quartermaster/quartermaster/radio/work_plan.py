@@ -159,9 +159,9 @@ def allocate(radios, *, required=None, fixed=(), previous=None, popular=(), now=
     ``popular`` is a bounded set of frequencies supplied by the caller's
     popularity policy. A popular frequency belongs to a capable USB worker
     whenever one is eligible, regardless of node cost or its previous share.
-    Without a capable USB worker, any capable participant may own it. Fresh
-    fixed coverage takes precedence because an ordinary internal radio cannot
-    omit its individual channels. This is ownership preference, not a faster
+    Without a capable USB worker, any capable participant may own it. Explicit
+    fresh fixed coverage takes precedence; the host coordinator does not use
+    independent internal scans as fixed coverage. This is ownership preference, not a faster
     dwell time or a claim that every popular channel is heard continuously.
 
     Production callers should pass ``required`` explicitly so a failed or

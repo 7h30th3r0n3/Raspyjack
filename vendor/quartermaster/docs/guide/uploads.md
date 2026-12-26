@@ -150,6 +150,11 @@ Press **S** for **Sites**. Each site shows:
 
 Open a log on the Logs screen to see what each site did with it. Its **U** action sends or retries only that log; it does not resend copies already confirmed by a site.
 
+For aircraft logs, delivery and reward credit are separate. Wardrift can accept an upload and report the number of
+aircraft it parsed while awarding zero aircraft credit. Quartermaster shows these counts separately when the
+service supplies them. A zero Wi-Fi/Bluetooth item count does not reject a confirmed aircraft upload. Missing,
+malformed or incomplete aircraft receipts remain unconfirmed, and the original log stays saved.
+
 Up to 1.4.23, Uploads was a screen of its own, with the tile **Uploads** and the key **U** on the menu. Everything it showed is now on the Logs screen and its Sites.
 
 ## Common upload messages

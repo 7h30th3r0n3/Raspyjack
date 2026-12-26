@@ -10,13 +10,17 @@ layer, rather than this transport, evaluates that evidence.
 
 from collections import deque
 import base64
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
 import queue
+import shutil
+import stat
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -26,6 +30,11 @@ from quartermaster.nodes.observation_timing import companion_command as validate
 
 TRANSPORT = "scout-gpio-sync2w-v1"
 PORT = "/run/quartermaster/scout-companion"
+NATIVE_WORKER_DIR = "var/lib/quartermaster/scout-companion"
+NATIVE_WORKER_BIN = NATIVE_WORKER_DIR + "/sync2w-worker"
+NATIVE_WORKER_RECEIPT = NATIVE_WORKER_DIR + "/worker.json"
+NATIVE_WORKER_CFLAGS = ("-O2", "-Wall", "-Wextra", "-Werror")
+NATIVE_WORKER_SELF_TEST_BANNER = "SELF-TEST PASS"
 MAX_RECORDS = 64
 MAX_MESSAGE = 4096
 WORKER_TIMEOUT = 8.0
@@ -65,7 +74,7 @@ def _gpio_led_on(root, name):
     return value != "0"
 
 
-def preflight(*, cardputer=False, root=Path("/")):
+def preflight(*, cardputer=False, root=Path("/"), require_power=True):
     """Read-only checks before mapping GPIO. Never resolve a conflict by force."""
     _require(cardputer is True and os.name == "posix", "CardputerZero only")
     root = Path(root)
@@ -74,8 +83,9 @@ def preflight(*, cardputer=False, root=Path("/")):
              "CardputerZero model not verified")
     _require(not _gpio_led_on(root, "ext_usb_gpio_fun"),
              "Top connector USB mux must already be disabled")
-    _require(_gpio_led_on(root, "ext_5v_out"),
-             "Scout power is off")
+    powered = _gpio_led_on(root, "ext_5v_out")
+    if require_power:
+        _require(powered, "Scout power is off")
     _require(not list((root / "dev").glob("ttyRFU*")), "FLOW2 UART still owns the Scout pins")
     modules = (root / "proc/modules").read_text()
     _require(not any("rpi" in line and "uart" in line and "fw" in line
@@ -382,13 +392,160 @@ class CompanionPort:
         return self._close_done.is_set() and self._closed_by_host and not self.failure_reason
 
 
+def _unique_object(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError("Repeated worker receipt field")
+        value[key] = item
+    return value
+
+
+def _read_protected(path, *, owner, max_bytes, executable=False):
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022 or info.st_mode & 0o6000 or \
+            info.st_nlink != 1 or bool(info.st_mode & 0o111) is not executable:
+        return None
+    descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0))
+    try:
+        opened = os.fstat(descriptor)
+        if (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino) or not 1 <= opened.st_size <= max_bytes:
+            return None
+        chunks, remaining = [], opened.st_size + 1
+        while remaining > 0:
+            block = os.read(descriptor, min(65536, remaining))
+            if not block:
+                break
+            chunks.append(block)
+            remaining -= len(block)
+        data = b"".join(chunks)
+        after = os.fstat(descriptor)
+    finally:
+        os.close(descriptor)
+    current = path.lstat()
+    identity = lambda item: (item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns, item.st_ctime_ns)
+    if len(data) != opened.st_size or identity(info) != identity(after) or identity(info) != identity(current):
+        return None
+    return data
+
+
+def native_worker_sources(vendor_dir=None):
+    base = Path(vendor_dir) if vendor_dir is not None else Path(__file__).resolve().parents[1] / "vendor/pingequa_sync2w"
+    engine_source = base / "sync2w_fast.c"
+    worker_source = base / "qm_sync2w_worker.c"
+    engine_bytes = engine_source.read_bytes()
+    worker_bytes = worker_source.read_bytes()
+    return {
+        "vendor_dir": base,
+        "engine_source": engine_source,
+        "worker_source": worker_source,
+        "engine_source_sha256": hashlib.sha256(engine_bytes).hexdigest(),
+        "worker_source_sha256": hashlib.sha256(worker_bytes).hexdigest(),
+    }
+
+
+def compile_native_worker(output_path=None, *, compiler="cc", vendor_dir=None,
+                          extra_cflags=(), compile_timeout=60, self_test_timeout=15):
+    """Compile and self-test the constrained SYNC-2W v4 C worker without root side effects."""
+    cc_path = shutil.which(compiler) if type(compiler) is str and compiler else None
+    if cc_path is None:
+        raise ValueError(f"C compiler is unavailable: {compiler}")
+    if isinstance(extra_cflags, (str, bytes)):
+        raise ValueError("Extra compiler flags must be a sequence of non-empty strings")
+    extra = tuple(extra_cflags)
+    if any(type(flag) is not str or not flag for flag in extra):
+        raise ValueError("Extra compiler flags must be non-empty strings")
+    cflags = NATIVE_WORKER_CFLAGS + extra
+    sources = native_worker_sources(vendor_dir)
+
+    def _compile_to(target):
+        compile_cmd = [cc_path, *cflags, "-I", str(sources["vendor_dir"]),
+                       str(sources["worker_source"]), "-o", str(target)]
+        compiled = subprocess.run(compile_cmd, capture_output=True, text=True, timeout=compile_timeout)
+        if compiled.returncode != 0:
+            detail = compiled.stderr.strip() or compiled.stdout.strip() or "compiler error"
+            raise ValueError("Native worker build failed: " + detail)
+        tested = subprocess.run([str(target), "--self-test"], capture_output=True, text=True,
+                                timeout=self_test_timeout)
+        if tested.returncode != 0 or NATIVE_WORKER_SELF_TEST_BANNER not in tested.stdout:
+            detail = tested.stderr.strip() or tested.stdout.strip() or f"exit {tested.returncode}"
+            raise ValueError("Native worker self-test failed: " + detail)
+        return target.read_bytes(), tested.stdout.strip()
+
+    persistent_target = None
+    if output_path is None:
+        with tempfile.TemporaryDirectory(prefix="qm-sync2w-build-") as temp_dir:
+            binary_bytes, self_test_stdout = _compile_to((Path(temp_dir) / "sync2w-worker").resolve())
+    else:
+        persistent_target = Path(output_path).resolve()
+        persistent_target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            binary_bytes, self_test_stdout = _compile_to(persistent_target)
+        except Exception:
+            persistent_target.unlink(missing_ok=True)
+            raise
+
+    rechecked = native_worker_sources(vendor_dir)
+    if (rechecked["engine_source_sha256"] != sources["engine_source_sha256"] or
+            rechecked["worker_source_sha256"] != sources["worker_source_sha256"]):
+        if persistent_target is not None:
+            persistent_target.unlink(missing_ok=True)
+        raise ValueError("Worker sources changed during compilation")
+    return {
+        "compiler": cc_path,
+        "cflags": cflags,
+        "sources": sources,
+        "binary_bytes": binary_bytes,
+        "binary_sha256": hashlib.sha256(binary_bytes).hexdigest(),
+        "self_test_stdout": self_test_stdout,
+    }
+
+
+def verified_native_worker(*, root=Path("/"), owner=0, vendor_dir=None):
+    """Return a fixed constrained C worker command when root-owned and source-matched, else None."""
+    if os.name != "posix" or type(owner) is not int or owner < 0:
+        return None
+    root = Path(root).absolute()
+    worker_dir = root / NATIVE_WORKER_DIR
+    try:
+        for parent in (root, root / "var", root / "var/lib", root / "var/lib/quartermaster", worker_dir):
+            info = parent.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != owner or info.st_mode & 0o022:
+                return None
+        receipt_raw = _read_protected(root / NATIVE_WORKER_RECEIPT, owner=owner, max_bytes=2048, executable=False)
+        if receipt_raw is None:
+            return None
+        receipt = json.loads(receipt_raw, object_pairs_hook=_unique_object)
+        expected_keys = {"schema", "engine_source_sha256", "worker_source_sha256", "binary_sha256"}
+        if type(receipt) is not dict or set(receipt) != expected_keys or \
+                type(receipt["schema"]) is not int or receipt["schema"] != 1:
+            return None
+        sources = native_worker_sources(vendor_dir)
+        if receipt["engine_source_sha256"] != sources["engine_source_sha256"] or \
+                receipt["worker_source_sha256"] != sources["worker_source_sha256"] or \
+                type(receipt["binary_sha256"]) is not str or len(receipt["binary_sha256"]) != 64:
+            return None
+        binary_path = root / NATIVE_WORKER_BIN
+        binary_raw = _read_protected(binary_path, owner=owner, max_bytes=4 * 1024 * 1024, executable=True)
+        if binary_raw is None or hashlib.sha256(binary_raw).hexdigest() != receipt["binary_sha256"]:
+            return None
+        return [str(binary_path), "--worker"]
+    except (OSError, ValueError, TypeError):
+        return None
+
+
+def worker_command(*, root=Path("/"), owner=0, vendor_dir=None):
+    return verified_native_worker(root=root, owner=owner, vendor_dir=vendor_dir) or \
+        [sys.executable, "-B", "-m", __name__, "--worker"]
+
+
 def open_port(*, cardputer=False, approved_profile=None, cancelled=None, monotonic=time.monotonic):
     _require(cardputer is True and getattr(approved_profile, "accepted", False) is True,
              "Companion host profile is not approved")
     preflight(cardputer=cardputer)
     if cancelled and cancelled():
         raise OSError("Scout companion connection cancelled")
-    process = subprocess.Popen([sys.executable, "-B", "-m", __name__, "--worker"],
+    process = subprocess.Popen(worker_command(),
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                stderr=subprocess.DEVNULL, bufsize=0, close_fds=True)
     port = CompanionPort(process, cancelled, monotonic)

@@ -37,7 +37,7 @@ def main(argv=None, *, scout_profile=None):
         scout_profile = approved(cardputer=True)
         if scout_profile is None:
             from quartermaster.nodes.scout_companion_profile import approved as companion_approved
-            scout_profile = companion_approved(cardputer=True)
+            scout_profile = companion_approved(cardputer=True, cfg=cfg)
     companion_top_reserved = False
     if cardputer:
         from quartermaster.nodes.scout_companion_profile import companion_reserved

@@ -342,8 +342,9 @@ class QuartermasterTests(unittest.TestCase):
                                       ("1.5.9", target), ("1.5.9-1", target), ("1.5.10", target),
                                       ("1.5.10-1", target), ("1.5.11~rc1", target),
                                       ("1.5.11", target), ("1.5.11-1", target), ("1.5.12~rc1", target),
-                                      ("1.5.12~rc7", target), ("1.5.12", None),
-                                      ("1.5.12-1", None), ("1.5.13", None),
+                                      ("1.5.12~rc7", target), ("1.5.12", target),
+                                      ("1.5.12-1", target), ("1.5.13~rc1", target), ("1.5.13~rc2", target),
+                                      ("1.5.13", None), ("1.5.13-1", None), ("1.5.14", None),
                                       ("2.0", None), (None, None)):
                 def run(args, **kwargs):
                     if args[0] == "/usr/bin/dpkg-query":
@@ -361,10 +362,11 @@ class QuartermasterTests(unittest.TestCase):
             from quartermaster.online.updates_check import newer
 
             self.assertEqual(__version__, build)
-            self.assertEqual(build, "1.5.12")
-            order = ["1.4.23", "1.5.1", "1.5.2", "1.5.2-1", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.5.8", "1.5.9", "1.5.10", "1.5.11", build, "1.5.13"]
+            self.assertEqual(build, "1.5.13")
+            order = ["1.4.23", "1.5.1", "1.5.2", "1.5.2-1", "1.5.3", "1.5.4", "1.5.5", "1.5.6", "1.5.7", "1.5.8", "1.5.9", "1.5.10", "1.5.11", "1.5.12", build, "1.5.14"]
             self.assertTrue(all(newer(right, left) for left, right in zip(order, order[1:])))
             self.assertTrue(newer(build, "1.5.12~rc7"))
+            self.assertTrue(newer(build, "1.5.13~rc2"))
             self.assertFalse(newer("1.5.12~rc7", "1.5.11"))
             self.assertFalse(newer(build, build))
 
@@ -387,6 +389,28 @@ class QuartermasterTests(unittest.TestCase):
                 self.assertEqual(options["cwd"], options["env"]["HOME"])
                 self.assertEqual(options["cwd"], user.pw_dir)
                 self.assertNotIn("PYTHONPATH", options["env"])
+
+    def test_normal_launch_checks_pending_install_even_when_no_upgrade_is_needed(self):
+        user = SimpleNamespace(pw_name="builder", pw_uid=1010, pw_gid=1011, pw_dir="/home/builder")
+        with tempfile.TemporaryDirectory() as folder:
+            receipt = Path(folder) / "pending.json"
+            receipt.write_text("opaque receipt inspected only by the guard")
+            with patch.object(launcher, "INSTALL_RECEIPT", receipt), \
+                    patch.object(launcher, "already_running", return_value=False), \
+                    patch.object(launcher, "login_user", return_value=user), \
+                    patch.object(launcher.os, "access", return_value=True), \
+                    patch.object(launcher.subprocess, "run", return_value=SimpleNamespace(returncode=75)) as run, \
+                    self.assertRaisesRegex(launcher.LaunchError, "Waiting for radio cleanup"):
+                launcher.prepare("ST7735_128", None)
+            self.assertEqual(run.call_args.args[0][-1], "check")
+            self.assertEqual(run.call_args.kwargs["timeout"], 5)
+
+    def test_missing_install_receipt_does_not_spawn_an_extra_process(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                patch.object(launcher, "INSTALL_RECEIPT", Path(folder) / "absent"), \
+                patch.object(launcher.subprocess, "run") as run:
+            launcher.check_install_handoff()
+        run.assert_not_called()
 
     def test_ambiguous_or_root_account_is_never_used(self):
         def user(name, uid):

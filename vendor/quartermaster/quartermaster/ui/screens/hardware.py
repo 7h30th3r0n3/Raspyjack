@@ -131,6 +131,11 @@ class Hardware(Screen):
                         from quartermaster.ui.screens.radio_assignments import assignment_words
                         card.update(detail=ui_message("Requested: %s") % assignment_words(radio_choices.label(assigned)),
                                     right=ui_message("Waiting") if status is not None or app.recon_running else "")
+            if not card.get("detail") and assigned != "off":
+                from quartermaster.ui.wifi_availability import hint
+                unavailable = hint(adapter)
+                if unavailable:
+                    card.update(detail=unavailable, detail_color=AMBER, availability_hint=True)
             cards.append(card)
         if app.cfg.get("wifi_channel_priority", "auto") in ("auto", "popular", "coordinated", "shared"):
             from quartermaster.ui.channel_priority import hardware_detail, phase_words, recovery_badge, shared_ready, state_words

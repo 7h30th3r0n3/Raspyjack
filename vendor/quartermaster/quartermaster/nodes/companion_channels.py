@@ -2,7 +2,7 @@
 
 These are firmware capabilities, not a replacement country policy. Always
 intersect them with the host country plan. The table is from radio_core.cpp at
-6ba6936807d00be159541f8cd64d9cb1192e6c97; other C5 firmware keeps its own plan.
+b529da7fcae00802cc6e989720292a28fb4833b4; other C5 firmware keeps its own plan.
 The accepted profile identifies the installed candidate, not remote attestation.
 """
 
@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from quartermaster.radio import planner
 
 
-_SOURCE = "6ba6936807d00be159541f8cd64d9cb1192e6c97"
+_SOURCE = "b529da7fcae00802cc6e989720292a28fb4833b4"
 TRANSPORT = "scout-gpio-sync2w-v1"
 _WORLD = 0x000001fe
 _US = 0x03fffffe

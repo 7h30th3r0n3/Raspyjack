@@ -40,10 +40,14 @@ The wardrive screen also says "X is not starting. See Hardware."
 
 ### Wi-Fi adapters that work
 
+For a tri-band adapter missing 6 GHz, check **Settings > Diagnostics > Wi-Fi availability** and follow the [6 GHz diagnostic guide](six-ghz.md). An OS-disabled channel, an unreported capability and an empty successful scan are different conditions. Quartermaster's Country setting does not change the Pi's own Wi-Fi country.
+
 | Message | Meaning |
 | --- | --- |
 | Bands (2.4, 5, 6 GHz) and a number of sweeps | It scans. |
 | No usable bands reported | The adapter reports no band it can use. Replug it. |
+| Check OS Wi-Fi country for 6 GHz | Linux reports disabled 6 GHz channels and a world regulatory domain. Check the operating system's actual country; see the [6 GHz guide](six-ghz.md). |
+| 6 GHz disabled by Linux | The current driver report disables every reported 6 GHz frequency. Inspect the OS country, driver and firmware. Other enabled bands can continue scanning. |
 | Paused to save USB power | Power guard paused it. See [Power](power.md). |
 | Tuning undone to save USB power | Power guard turned Radio tuning off on it. |
 | Power save off · tx N dBm (limit N) | Radio tuning is on for it. |
@@ -251,7 +255,7 @@ See also [Troubleshooting](../diy.md#troubleshooting) in the DIY guide.
 | --- | --- |
 | Restart the Pi once | Restart the Pi with `sudo reboot`. |
 | Update Quartermaster | Install the newest Pi package, as **Updating** under [Good to know](../diy.md#good-to-know) in the DIY guide shows. Run only step 3 of the manual install, then restart the Pi. |
-| Reinstall Quartermaster | Run the commands of step 3 of the [manual install](../diy.md#assemble-and-install-manually), but type the last one with `--reinstall`: `sha256sum --check SHA256SUMS && sudo apt install --reinstall ./quartermaster-pi_1.5.12_all.deb`. Without it, apt does nothing when this version is already installed. Then restart the Pi. |
+| Reinstall Quartermaster | Run the commands of step 3 of the [manual install](../diy.md#assemble-and-install-manually), but type the last one with `--reinstall`: `sha256sum --check SHA256SUMS && sudo apt install --reinstall ./quartermaster-pi_1.5.13_all.deb`. Without it, apt does nothing when this version is already installed. Then restart the Pi. |
 | Radio helper not found. Reinstall the Pi package from GitHub. | Switch the radio helper on with `sudo systemctl enable --now quartermaster-radio.socket`. If the message stays, reinstall the Pi package as the line above shows. |
 
 **Quartermaster closed.** After **Quit** on the menu, Quartermaster stays closed until the Pi starts again. Restart the Pi to open it. If Quartermaster stops because of an error, it opens again by itself after a few seconds.

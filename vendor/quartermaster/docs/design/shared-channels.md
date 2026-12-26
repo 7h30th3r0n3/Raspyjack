@@ -46,7 +46,7 @@ that two adapters are repeating the same channel share. A radio with **No channe
 | Participant | Role in shared scanning |
 | --- | --- |
 | Eligible USB Wi-Fi adapter | Owned managed-mode requests for its exact frequency share. Current driver capabilities, legal frequencies and the saved per-adapter band choice are hard limits. |
-| Built-in Wi-Fi included in the scan inventory | Ordinary NetworkManager scanning and internet access continue. Only fresh matching ordinary scan completions justify assigning its covered frequencies away from other participants. |
+| Built-in Wi-Fi included in the scan inventory | Ordinary NetworkManager scanning and internet access continue independently. Overlap is allowed; its capabilities and scan completions never remove work from controlled USB/native shares. |
 | Verified supported local Quartermaster node | Receives an exact channel plan within its country, capabilities and saved band preference. A fresh status report and matching command acknowledgements establish its current assignment. |
 | Scout Cap scanner | Participates as a local native node through its existing verified GPIO connection on CardputerZero only. Its separate GPS connection is unchanged. |
 | Supported native wireless leaf | Participates only when its hub and leaf advertise `coord1`, its exact current plan has a correlated receipt, and its bounded Wi-Fi lease remains valid. Country, saved bands and Bluetooth choices remain constraints. |
@@ -105,18 +105,19 @@ band after work is divided.
 | Configuration | Expected division of work |
 | --- | --- |
 | Stock CardputerZero only | Its built-in Wi-Fi keeps ordinary scans. There is no extra receiver to accelerate or divide that work. |
-| Stock CardputerZero and Scout, no USB Wi-Fi | Fresh built-in 2.4 GHz completions can leave Scout the permitted 5 GHz work. Without that fresh evidence, Scout remains eligible for 2.4 GHz too if its saved selection permits it. |
-| Stock and one dual-band USB adapter | The USB adapter can take the remaining permitted 2.4 and 5 GHz work. Neither radio acquires 6 GHz capability through software. |
-| Stock and one tri-band USB adapter | The USB adapter can cover permitted 5 and 6 GHz frequencies while fresh built-in coverage accounts for 2.4 GHz. If the built-in evidence expires, its frequencies need replacement work. |
+| Stock CardputerZero and Scout, no USB Wi-Fi | Scout scans its permitted 2.4 and 5 GHz work. Internal Wi-Fi continues ordinary scans independently, with overlap allowed. |
+| Stock and one dual-band USB adapter | The USB adapter takes its permitted 2.4 and 5 GHz work while internal scanning continues. Neither radio acquires 6 GHz capability through software. |
+| Stock and one tri-band USB adapter | The USB adapter scans its permitted 2.4, 5 and 6 GHz frequencies. Internal application scans continue independently. |
 | Stock, one USB adapter and Scout | The USB adapter and Scout split only frequencies each can perform. Only a capable USB adapter can take 6 GHz. |
 | Stock, mixed dual-band and tri-band USB adapters | Both USB adapters participate. Frequencies available only to the tri-band adapter stay with it; overlapping capabilities can be divided. |
 | Stock, two tri-band USB adapters and Scout | Both USB adapters and Scout share the permitted target. Two radios can have the same band labels while receiving different channels. |
 | Multiple verified native nodes, with or without USB adapters | Each qualified local node or `coord1` wireless leaf receives an exact share within its own capabilities and saved Wi-Fi bands. Other receivers remain independent. |
 
-The built-in radio's ordinary scan is indivisible. Quartermaster cannot assign it just channels 1, 6 and
-11 while leaving its other channels exclusively to Scout without changing that ordinary scan path.
-Instead, a fresh matching completion can account for its whole permitted request. An additional
-independent internal radio may overlap that work and is reported as independent.
+The built-in radio keeps ordinary NetworkManager scans and its internet connection. Internal scanning
+continues alongside every configuration above, with overlap allowed. It is reported as independent and
+never reserves channels or qualifies a controlled handoff. Settled USB/native shares remain disjoint
+among controlled participants, subject to capabilities and saved constraints. Additional internal radios
+also remain independent. See [independent internal scans](internal-scan-fallback.md).
 
 If Scout is set to 2.4 + 5 GHz with Bluetooth enabled, the Wi-Fi allocator can assign either permitted
 Wi-Fi band. It preserves the separate Bluetooth setting, including when Scout receives no Wi-Fi channels.
@@ -164,9 +165,9 @@ estimating that the node is faster. Other frequencies are still allocated; this 
 
 The rule applies separately to each frequency. A USB adapter restricted to 6 GHz cannot take a learned
 5 GHz frequency away from Scout. If no eligible USB adapter supports a popular frequency, Scout or another
-capable local node can receive it. Stock-plus-Scout users therefore do not lose those channels. Fresh
-indivisible built-in coverage takes precedence, so a covered 2.4 GHz frequency is not deliberately
-duplicated on USB just because it appears in the profile.
+capable local node can receive it. Stock-plus-Scout users therefore do not lose those channels. Internal
+scans remain independent and can overlap these controlled shares. They do not reserve frequencies or
+replace the fresh USB/native receipts required to confirm an assignment.
 
 There is no hard-coded list claiming that particular 5 GHz channels are always popular. The existing
 profile chooses up to three frequencies per band from recent completed recordings, with its existing

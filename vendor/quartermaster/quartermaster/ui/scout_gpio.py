@@ -142,16 +142,8 @@ def slot_available(app, managed=None):
     return prepared(app)
 
 
-def prepared(app):
-    """Passive, cached host setup check; it never proves that a cap is seated."""
-    if not supported(app):
-        return False
-    from quartermaster.nodes.scout_companion import CompanionProfile
-    profile = getattr(app, "_scout_profile", None)
-    if type(profile) is CompanionProfile:
-        # Approval is not presence. The explicit connection rechecks the live
-        # GPIO ownership before opening; drawing the menu never touches GPIO.
-        return profile.valid()
+def _flow_configured(app):
+    """Cached passive check for the separate FLOW2 host setup."""
     now = time.monotonic()
     cached = getattr(app, "_scout_gpio_presence", None)
     if cached is None or now - cached[0] >= 2.0 or now < cached[0]:
@@ -163,12 +155,97 @@ def prepared(app):
     return cached[1]
 
 
+def companion_host_status(app):
+    """Cached, read-only check whether the host has released BCM7 for SYNC-2W.
+
+    Never opens GPIO, modifies boot config, or overrides an approved profile.
+    """
+    if not supported(app):
+        return False, ""
+    from quartermaster.nodes.scout_companion import CompanionProfile
+    profile = getattr(app, "_scout_profile", None)
+    if type(profile) is CompanionProfile:
+        return profile.valid(), ""
+    if profile is not None or _flow_configured(app):
+        return False, ""
+    now = time.monotonic()
+    cached = getattr(app, "_scout_companion_host", None)
+    if cached is None or now - cached[0] >= 10.0 or now < cached[0]:
+        from quartermaster.nodes import scout_companion_profile
+        try:
+            ready, reason = scout_companion_profile.host_ready(cardputer=True)
+        except Exception:
+            ready, reason = False, ""
+        cached = app._scout_companion_host = (now, ready is True, reason if isinstance(reason, str) else "")
+    return cached[1], cached[2]
+
+
+def companion_ready_to_enable(app):
+    """True when BCM7 is released on CardputerZero, no top_board owns the header, and Companion is not yet enabled."""
+    if getattr(getattr(app, "top_board", None), "active", False) or \
+            app.cfg.get("top_board", "standard") != "standard":
+        return False
+    return supported(app) and getattr(app, "_scout_profile", None) is None and companion_host_status(app)[0] is True
+
+
+def _companion_marker_present(app):
+    """Cached, read-only check whether an administrator marker owns Companion approval."""
+    now = time.monotonic()
+    cached = getattr(app, "_scout_companion_marker", None)
+    if cached is None or now - cached[0] >= 10.0 or now < cached[0]:
+        from quartermaster.nodes import scout_companion_profile
+        try:
+            present = scout_companion_profile.read() is not None
+        except Exception:
+            present = False
+        cached = app._scout_companion_marker = (now, present)
+    return cached[1]
+
+
+def companion_can_disable(app):
+    """True only when Companion was enabled via handheld settings without a root marker."""
+    if not supported(app) or app.cfg.get("scout_companion_enabled") is not True:
+        return False
+    from quartermaster.nodes.scout_companion import CompanionProfile
+    if type(getattr(app, "_scout_profile", None)) is not CompanionProfile:
+        return False
+    return not _companion_marker_present(app)
+
+
+def companion_setup_reason(app):
+    """Read-only host pin setup diagnostic for unmigrated CardputerZero hosts."""
+    if not supported(app) or getattr(app, "_scout_profile", None) is not None or _flow_configured(app):
+        return ""
+    ready, reason = companion_host_status(app)
+    if ready or not reason or reason in ("CardputerZero only", "CardputerZero model not verified",
+                                         "FLOW2 profile is configured"):
+        return ""
+    return reason
+
+
+def prepared(app):
+    """Passive, cached host setup check; it never proves that a cap is seated."""
+    if not supported(app):
+        return False
+    from quartermaster.nodes.scout_companion import CompanionProfile
+    profile = getattr(app, "_scout_profile", None)
+    if type(profile) is CompanionProfile:
+        # Approval is not presence. The explicit connection rechecks the live
+        # GPIO ownership before opening; drawing the menu never touches GPIO.
+        return profile.valid()
+    if _flow_configured(app):
+        return True
+    return profile is None and companion_ready_to_enable(app)
+
+
 def saved_gpio_available(app, node):
     """Keep the explicit top-connector action on an identified saved row."""
     from quartermaster.nodes.esp32 import IDENTITY_REVIEW, IDENTITY_SAVE_FAILED, IDENTITY_SAVING
     from quartermaster.ui.scout_link import available
     if not scout_nodes(app, [node]) or not node.get("configured") or node.get("connected") or \
             node.get("updating") or node.get("error") in (IDENTITY_REVIEW, IDENTITY_SAVE_FAILED, IDENTITY_SAVING):
+        return False
+    if hasattr(app.nodes, "scout_top_connected") and app.nodes.scout_top_connected():
         return False
     expected = getattr(getattr(app, "_scout_profile", None), "expected_factory_id", None)
     return (not available(app) or expected is None or node.get("id") == expected) and prepared(app)
@@ -200,7 +277,10 @@ def recovery_required(app, node=None):
 
 def managed_port(app):
     from quartermaster.nodes.scout_companion import CompanionProfile, PORT
-    return PORT if type(getattr(app, "_scout_profile", None)) is CompanionProfile else scout_gpio.PORT
+    profile = getattr(app, "_scout_profile", None)
+    if type(profile) is CompanionProfile or (profile is None and companion_ready_to_enable(app)):
+        return PORT
+    return scout_gpio.PORT
 
 
 def last_check_word(app):
@@ -312,12 +392,13 @@ def open_gpio(app):
     app.push(ScoutLink() if available(app) else ScoutGPIO())
 
 
-def blocked(app, own_worker=None, *, recovery=False):
+def blocked(app, own_worker=None, *, recovery=False, allow_preempt_auto=False):
     if not supported(app):
         return ui_message("CardputerZero only")
     if recovery_busy(app):
         return ui_message("Scout recovery is automatic. GPS and other radios are unchanged.")
-    if any(worker is not own_worker for worker, _ in active_checks(app)):
+    auto_worker = getattr(app, "_scout_auto_worker", None) if allow_preempt_auto else None
+    if any(worker is not own_worker and worker is not auto_worker for worker, _ in active_checks(app)):
         return ui_message("Finishing the previous Scout check")
     from quartermaster.nodes.scout_managed import RECOVERY_MARK
     from quartermaster.system import hardware
@@ -489,6 +570,7 @@ class ScoutGPIO(Screen):
             c.text((10, y), label, font("ui", 10), MUTED)
             c.text((89, y), value, font("bold", 10), color, width=W - 99)
         reason = blocked(app, self.worker)
+        setup_reason = ""
         if self.worker:
             detail = ui_message("Reading factory status. GPS keeps running.")
         elif reason:
@@ -499,7 +581,12 @@ class ScoutGPIO(Screen):
             age = max(0, int(self.clock() - self.checked_at))
             detail = ui_message("Last checked %d s ago. Press OK to check again.") % age
         else:
-            detail = ui_message("Press OK to check the seated Scout.")
+            setup_reason = companion_setup_reason(app)
+            if setup_reason:
+                detail = "Top Header — Host Pin Setup Needed: %s (Scout-Companion-Migration.md)" % setup_reason
+            else:
+                detail = ui_message("Press OK to check the seated Scout.")
         for index, line in enumerate(c.wrap(detail, W - 20, font("ui", 10))[:2]):
-            c.text((10, TOP + 92 + index * 12), line, font("ui", 9), AMBER if self.error or reason else MUTED)
+            c.text((10, TOP + 92 + index * 12), line, font("ui", 9),
+                   AMBER if self.error or reason or setup_reason else MUTED)
         c.text((10, TOP + 117), ui_message("Factory firmware: hub unavailable."), font("ui", 9), GOLD)

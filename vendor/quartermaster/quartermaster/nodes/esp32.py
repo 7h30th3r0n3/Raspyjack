@@ -111,6 +111,23 @@ LED_PINS = {
     "s3": frozenset(range(0, 19)) | {21} | frozenset(range(38, 43)) | frozenset(range(45, 49)),
 }
 CHIP_NAMES = {"c5": "ESP32-C5", "c3": "ESP32-C3", "c6": "ESP32-C6", "s3": "ESP32-S3"}
+C5_BOARDS = frozenset(("c5", "c5-8mb", "stamp-c5", "scout-c5"))
+
+
+def native_capabilities(hello):
+    """Constrain advertised radio bands without changing transport/identity evidence."""
+    if not isinstance(hello, dict):
+        return ()
+    capabilities = hello.get("capabilities", ())
+    if not isinstance(capabilities, (tuple, list, set, frozenset)) or any(
+            not isinstance(capability, str) for capability in capabilities):
+        return ()
+    caps = set(capabilities)
+    caps.discard("wifi6")  # No supported ESP32 node has a 6 GHz radio.
+    board = hello.get("board")
+    if not isinstance(board, str) or board not in C5_BOARDS:
+        caps.discard("wifi5")
+    return tuple(sorted(caps))
 
 
 def chip_of(board):
@@ -990,6 +1007,52 @@ class NodeManager:
             self._replan()
             return True
 
+    @staticmethod
+    def _link_macs(link):
+        macs = set()
+        if link is None:
+            return macs
+        for value in (getattr(link, "node_id", None),
+                      (getattr(link, "identity", None) or {}).get("factory"),
+                      (getattr(link, "identity", None) or {}).get("legacy")):
+            if isinstance(value, str) and value:
+                macs.add(value.lower())
+        return macs
+
+    @staticmethod
+    def _allows_led(link):
+        return link is not None and "noled" not in ((getattr(link, "hello", None) or {}).get("capabilities") or ())
+
+    def _same_mac_link(self, candidate):
+        macs = self._link_macs(candidate)
+        if not macs:
+            return None
+        for other in self.links.values():
+            if other is candidate or other.closed:
+                continue
+            if macs & self._link_macs(other):
+                return other
+        return None
+
+    def scout_top_connected(self):
+        """True when a top-connector Scout link is currently open."""
+        with self.lock:
+            return any(not link.closed and link.transport.startswith("scout-gpio-")
+                       for link in self.links.values())
+
+    def scout_usb_connected(self, expected_id=None):
+        """True when the exact Scout MAC is already connected over USB."""
+        expected = expected_id.lower() if isinstance(expected_id, str) and expected_id else None
+        if expected is None:
+            return False
+        with self.lock:
+            for link in self.links.values():
+                if link.closed or link.transport.startswith("scout-gpio-"):
+                    continue
+                if expected in self._link_macs(link):
+                    return True
+        return False
+
     def connect_scout(self, connector):
         """Explicit worker-only connection through an accepted experimental profile.
 
@@ -1050,6 +1113,8 @@ class NodeManager:
                 if recovering and (not self._scout_recovery.valid(recovery_token) or
                                    link.node_id != recovery_token.node_id):
                     raise ValueError("Scout recovery identity or activity changed")
+                if self._same_mac_link(link) is not None:
+                    raise ValueError("This node is already connected on USB")
                 if link.node_id in self.links or len(self.links) >= MAX_NODES:
                     raise ValueError("This node is already connected or the node limit is reached")
                 link.listener = self
@@ -1309,8 +1374,10 @@ class NodeManager:
         self.tries.pop(real, None)
         with self.lock:
             other = self.links.get(link.node_id)
+            if other is None or other.closed:
+                other = self._same_mac_link(link)
             if other is not None and not other.closed:
-                self.twins[real] = link.node_id
+                self.twins[real] = other.node_id
                 link.stop("")
                 hardware.let_go_port(real, "node")
                 return True
@@ -1321,7 +1388,7 @@ class NodeManager:
             self.started.discard(link.node_id)
             request = self._identity_request(link)
             entry = self._entry(link.node_id)
-            if entry is not None and entry.get("led") and self.supported(link.node_id):
+            if entry is not None and entry.get("led") and self.supported(link.node_id) and self._allows_led(link):
                 link.send("LED", *entry["led"].split(","))
             self._replan()
         if request is not None and self.on_identity is not None:
@@ -1795,7 +1862,9 @@ class NodeManager:
                 self.started.discard(node_id)
                 if self.owner is not None and node_id in self.plans:
                     self.left[node_id] = link.error
-                for real in [real for real, other in self.twins.items() if other == node_id]:
+                macs = self._link_macs(link)
+                for real in [real for real, other in self.twins.items()
+                             if other == node_id or (isinstance(other, str) and other.lower() in macs)]:
                     del self.twins[real]
                     self.tries[real] = (0, self.clock())
                 self._prune_identity_errors()
@@ -1870,12 +1939,9 @@ class NodeManager:
         hello = link.hello if link is not None and link.hello else (self.last.get(node_id) or {}).get("hello")
         if not hello:
             return ()
-        caps = set(hello["capabilities"])
-        caps.discard("wifi6")  # None of the supported native ESP32 targets supports 6 GHz.
+        caps = set(native_capabilities(hello))
         band = (self._entry(node_id) or {}).get("wifi_band", "auto")
-        # chip_of() intentionally has a legacy LED/default fallback. Radio
-        # eligibility must never infer C5 from an unknown display name.
-        if hello.get("board") not in ("c5", "c5-8mb", "stamp-c5", "scout-c5") or band == "2.4":
+        if band == "2.4":
             caps.discard("wifi5")
         if band == "5":
             caps.discard("wifi24")
@@ -1972,6 +2038,11 @@ class NodeManager:
             last = self.last.get(node_id) or {}
             connected = link is not None or air is not None and self.hub_ok and air.up(now)
             hello = live.hello if live is not None and live.hello else last.get("hello")
+            capabilities = list(native_capabilities(hello))
+            if "block" in capabilities:
+                # Legacy bridged receivers include external 6 GHz radios.
+                # They remain independent of native ESP32 channel ownership.
+                capabilities = list(hello["capabilities"])
             status = live.status if live is not None and live.status else last.get("status")
             heard = live.heard if live is not None and live.heard is not None else last.get("heard")
             plan = self.plans.get(node_id)
@@ -1991,7 +2062,7 @@ class NodeManager:
                 "transport": live.transport if live is not None else last.get("transport", "") if self.allow_scout else "",
                 "additive": live.additive if live is not None else False,
                 "transport_status": snapshot() if snapshot is not None else last.get("transport_status") if self.allow_scout else None,
-                "capabilities": list(hello["capabilities"]) if hello else [],
+                "capabilities": capabilities,
                 "ble": bool(entry and entry["ble"]), "led": entry.get("led", "") if entry else "",
                 "wifi_band": entry.get("wifi_band", "auto") if entry else "auto",
                 "wireless": bool(entry and entry.get("wireless")), "hub": hub,
@@ -2232,12 +2303,12 @@ class NodeManager:
             if live is not None and live.additive:
                 raise ValueError("Experimental Scout link supports scan and hub controls only")
             hello = live.hello if live is not None and live.hello else (self.last.get(node_id) or {}).get("hello")
-        if not led_ok(led, hello["board"] if hello else ""):
+        if (hello and "noled" in (hello.get("capabilities") or ())) or not led_ok(led, hello["board"] if hello else ""):
             raise ValueError("That is not an LED this node can use")
         self._set(node_id, "led", led)
         with self.lock:
             link = self._link(node_id)
-            if link is not None:
+            if link is not None and self._allows_led(link):
                 link.send("LED", *led.split(","))
 
     def _set(self, node_id, key, value):
@@ -2264,6 +2335,8 @@ class NodeManager:
                 if air is None or not self.hub_ok or not air.up(self.clock()):
                     return False
                 link = air
+            if not self._allows_led(link):
+                return False
             return link.send("IDENT", str(int(seconds)))
 
     def identity_update(self, node_id):
@@ -2426,7 +2499,8 @@ class NodeManager:
             self.last.pop(ticket["old"], None)
             self.left.pop(ticket["old"], None)
             entry = self._entry(node_id)
-            if entry.get("led") and self.links.get(node_id) is link and not link.closed and self.supported(node_id):
+            if entry.get("led") and self.links.get(node_id) is link and not link.closed and \
+                    self.supported(node_id) and self._allows_led(link):
                 link.send("LED", *entry["led"].split(","))
             self._key = None
             self._replan()

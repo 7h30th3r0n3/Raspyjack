@@ -34,6 +34,12 @@ Restart the Cardputer once after the first install. The install gives your user 
 
 Then open **Quartermaster** from the launcher.
 
+## What the 1.5.13 update preserves
+
+Use the package for your platform. An ordinary package upgrade retains saved settings, recordings and upload credentials, including your Channel priority and Monitor selection. It does not flash nodes, migrate Scout firmware or change the host's Wi-Fi country. Scout's experimental Companion migration remains a separate CardputerZero-only procedure.
+
+If a tri-band adapter is detected but 6 GHz is unavailable, open Hardware or Performance and follow the [6 GHz availability guide](six-ghz.md). Linux driver and country restrictions are separate from Quartermaster's Country setting. Updating the application does not itself make disabled channels usable.
+
 ## Checking for updates
 
 **Settings > Check for updates** asks the AppStore and GitHub if there is a newer version. Nothing is downloaded. You see one of these:
@@ -65,15 +71,15 @@ Your logs and settings stay where they are. See [Files and logs](files.md).
 
 The AppStore and the one command above are only for the CardputerZero. The command always fetches the CardputerZero package from the release with GitHub's **Latest** badge, so do not run it on a Pi.
 
-The DIY version comes from the Raspberry Pi releases on GitHub. Their tags start with `pi-v` and their names end in "for Raspberry Pi". They never have the **Latest** badge. A new Pi release is marked **Pre-release** until it has been tested. The release [Quartermaster 1.5.12 DIY for Raspberry Pi](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.12) has:
+The DIY version comes from the Raspberry Pi releases on GitHub. Their tags start with `pi-v` and their names end in "for Raspberry Pi". They never have the **Latest** badge. A new Pi release is marked **Pre-release** until it has been tested. The release [Quartermaster 1.5.13 DIY for Raspberry Pi](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.13) has:
 
-- a ready SD card image for each HAT: `quartermaster-pi-1.5.12-waveshare-1.44inch-lcd-hat.img.xz` and `quartermaster-pi-1.5.12-waveshare-1.3inch-lcd-hat.img.xz`,
+- a ready SD card image for each HAT: `quartermaster-pi-1.5.13-waveshare-1.44inch-lcd-hat.img.xz` and `quartermaster-pi-1.5.13-waveshare-1.3inch-lcd-hat.img.xz`,
 - `quartermaster.rpi-imager-manifest`, a small file that opens Raspberry Pi Imager with both images in its list,
-- the Pi package `quartermaster-pi_1.5.12_all.deb` and its checksums, for a card you already use.
+- the Pi package `quartermaster-pi_1.5.13_all.deb` and its checksums, for a card you already use.
 
 ### Flash a ready image (easiest)
 
-Flash the image for your HAT with Raspberry Pi Imager. In Imager's list, choose "Quartermaster 1.5.12 for the Waveshare 1.44inch LCD HAT (128×128)" or "Quartermaster 1.5.12 for the Waveshare 1.3inch LCD HAT (240×240)". The [DIY guide](../diy.md#easiest-way-flash-a-ready-image) has every step.
+Flash the image for your HAT with Raspberry Pi Imager. In Imager's list, choose "Quartermaster 1.5.13 for the Waveshare 1.44inch LCD HAT (128×128)" or "Quartermaster 1.5.13 for the Waveshare 1.3inch LCD HAT (240×240)". The [DIY guide](../diy.md#easiest-way-flash-a-ready-image) has every step.
 
 - The Pi starts Quartermaster by itself. The first start takes a few minutes, and the Pi may restart once. You do not need to restart it yourself.
 - The image logs in as user `pi` with password `pi`, and SSH is on. From a computer on the same network, type `ssh pi@quartermaster.local`. A user set in Raspberry Pi Imager replaces this login.

@@ -32,6 +32,13 @@ hotplug recovery and bounded retry. Popularity cannot change any of those permis
 request must be a subset of its pinned current share, and every full request must match that share.
 Changes to a share invalidate visit evidence from the previous generation.
 
+For a USB participant using popular visits, the first priority request uses the ordinary learned
+subset across its assigned bands. The second existing priority slot narrows to positively learned
+5 GHz frequencies in that subset when possible. No additional slot is created: the two-successful-pass
+limit and 15-second due-full threshold remain in force. Failed or stale completions cannot consume a
+slot, and an expired history profile or changed share requires full coverage as before. This is a
+request-frequency policy, not a driver dwell control or proof of faster physical scanning.
+
 Usable history is loaded outside scan callbacks. Missing or unusable history uses full assigned sweeps.
 An empty share waits without issuing an unrestricted request or creating a fake completed scan. A full
 sweep receipt describes completed assigned work; neither it nor a native PLAN/START/status or correlated

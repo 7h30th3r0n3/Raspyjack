@@ -18,7 +18,7 @@ The following table describes the available paths and their acceptance status.
 | Seated cap, existing host GPS setup | GPS status and positions through the host GPS reader | GPS lock retained during a factory C5 identification check |
 | Seated cap, Pingequa `1.1.0`, prepared GPIO UART | Explicit C5 identity check and host GPS status | Verified on one CardputerZero with a one-boot host configuration |
 | Seated cap, Pingequa factory `1.1.0` firmware | Factory Wi-Fi records, scanning-node operation and ESP-NOW hub operation over GPIO | Not implemented |
-| Seated cap, Pingequa Companion with the draft Quartermaster hub extension | Separate opt-in SYNC-2W host candidate; see [Companion guide](Scout-Companion.md) | Distributed Python transport has not passed equivalent sustained-traffic acceptance; native timing runtime is not included; keep working FLOW2 installations on FLOW2 |
+| Seated cap, Pingequa Companion `v0.4.1` (`b529da7`) | Opt-in SYNC-2W v4 top-connector profile (root marker or handheld one-click enable on BCM7-released hosts, auto-join on boot/activity, same-MAC dedup, `compat+noled` flash guard); see [Companion guide](Scout-Companion.md) | 2-hour 7-stage CardputerZero soak passed with constrained native C worker (`58.79 / 72.34 KB/s`, `4.91%` CPU) and vendored Python SYNC-2W v4 (`60 s` soak, `23.91 / 28.51 KB/s`); existing FLOW2 setups stay untouched unless migrated |
 | Seated cap, Quartermaster GPIO FLOW `1.3.2-scout-gpio-exp.3`, prepared host, 38400 baud | Explicit managed C5 connection; Scanner or dedicated Hub role | Cold-start identity/status and a short scanner wardrive with USB adapter replug passed on one setup; hub, Recon and wider loads remain unverified |
 | Detached cap, Pingequa firmware, USB | Explicit firmware and hardware information check | Factory `1.1.0` identified through native USB |
 | Detached cap, Quartermaster Scout node firmware, USB | Experimental scanner and cluster-hub software profile | Earlier Scout image writes and restarts checked; current `1.3.1-scout.1` image and remote-node traffic still need physical acceptance |
@@ -38,14 +38,21 @@ The GPIO guide includes [first installation using the CardputerZero itself](Scou
 updates, recovery and disabling the host setup. Flashing uses a USB data cable while detached; after setup,
 normal C5 data and GPS use the top connector with Scout USB unplugged.
 
-The alternative [Pingequa Companion integration](Scout-Companion.md) has a
-different transport, host approval and firmware requirement. It is not an
-in-place firmware replacement for FLOW2. Its guide explains the prerequisites,
-explicit approval, hub limitations and separate hardware acceptance plan.
-The current application package does not include its timing-qualified native
-runtime and constrained worker launcher. Results from a separately prepared
-host do not establish acceptance of a fresh package installation. Keep a
-working FLOW2 installation on its existing profile for this release.
+The alternative [Pingequa Companion integration](Scout-Companion.md) uses
+**SYNC-2W v4** with released `esp32-c5-companion v0.4.1`
+(`b529da7fcae00802cc6e989720292a28fb4833b4`) and remains opt-in so existing
+FLOW2 installations are never modified automatically. On a CardputerZero host
+whose boot configuration has already released `BCM7` (and has no FLOW2 marker),
+**Node > My nodes > Scout Cap** can verify `board=scout-c5`, `compat`, `noled`,
+`obsclock1`, and release semver `>= 0.4.1` and enable the top connector in one
+step without creating a root marker file, then auto-join coordinated scanning on
+subsequent boots and activities. Unmigrated hosts keep **My nodes** unchanged
+and report the read-only host pin setup diagnostic under **Settings > Scout Cap
+status > Top connector**. When a Scout running Companion firmware (`compat` +
+`noled`) is connected over USB or both USB and the top header, Quartermaster
+deduplicates the links by `@I`/`@H` factory MAC, hides inapplicable LED
+controls, and suppresses cross-family **Old firmware** / **Update firmware**
+prompts.
 
 For a previously verified GPIO connection interrupted during Wardrive or Recon, see
 [automatic recovery and its limits](Scout-GPIO-Flow.md#automatic-recovery-of-a-previously-connected-scout).
@@ -67,11 +74,11 @@ this repository. These credits describe the components' origins and do not imply
 
 ## Before connecting
 
-**Power off the host and detach Scout Cap before connecting the cap's USB-C port. Keep its USB socket unplugged
-while it is seated.** This is the arrangement tested for Quartermaster on CardputerZero. PINGEQUA's
+**Power off the host and detach Scout Cap before connecting the cap's USB-C port for flashing, and keep its USB socket unplugged during normal seated top-connector operation.** PINGEQUA's
 [web-flashing instructions](https://flash.pingequa.com/devices/scout-cap) also require detaching before USB
-flashing. Its product page describes additional power protection on Cardputer ADV; that does not establish
-simultaneous seated USB operation on CardputerZero.
+flashing.
+
+Scout Cap v1.0 hardware includes dual-sided back-feed protection (`B5819W` Schottky diode + `U23 AW35112FDR` power path). Controlled bench testing with Scout Cap v1.0 seated on CardputerZero alongside a 921600 baud USB-C link (`esp32-c5-companion v0.4.1`) recorded `vcgencmd get_throttled == 0x0` across 47/47 samples, uninterrupted USB operation across `ext_5v_out` `255 -> 0 -> 255` rail toggling, 1,488 concurrent `/dev/serial0` GNSS sentences with 0 checksum errors, and 60 s Wi-Fi + BLE + re-entry `#START` soak with 0 dropped frames. Even with that bench evidence, Quartermaster keeps detached USB flashing and USB-unplugged seated operation as the recommended everyday procedure; if both paths are present for the same board, Quartermaster deduplicates them by factory MAC so only one active link joins the scan pool.
 
 Keep a GPS source and baud rate that already work. The Scout status pages use Quartermaster's existing GPS
 reader and leave its settings in place. For a seated check, open **Hardware** and wait for a fresh GPS fix

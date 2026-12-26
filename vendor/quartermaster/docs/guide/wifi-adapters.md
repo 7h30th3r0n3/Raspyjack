@@ -174,7 +174,9 @@ discovery on every sweep. Hardware provides the adapter-specific requested/activ
 
 To scan 6 GHz, look for **6 GHz** in the adapter's supported bands on the Hardware screen. The **MediaTek MT7921AU** and **MT7925U** are examples. A Wi-Fi 6 or Wi-Fi 7 label alone does not specify the bands enabled for that model and country. The CardputerZero's built-in Wi-Fi covers 2.4 GHz.
 
-In the United States, 6 GHz may only be scanned by listening: the adapter waits to hear each network instead of calling out to it. Linux enforces this rule, and Quartermaster leaves it alone.
+Linux may mark enabled frequencies **no IR**, requiring passive listening rather than initiating transmissions. Quartermaster retains these enabled frequencies, excludes those marked **disabled**, and leaves enforcement to the driver. Available channels depend on the OS regulatory domain, firmware and driver.
+
+If a tri-band adapter has no 6 GHz results, open **Settings > Diagnostics > Wi-Fi availability**. This distinguishes enabled, disabled, unreported and unknown 6 GHz capabilities and shows the OS Wi-Fi country separately from Quartermaster's Country setting. The same checks apply to standalone DIY and RaspyJack installations. Follow [Missing 6 GHz on a USB adapter](six-ghz.md) before changing scan settings.
 
 With **All adapters listen > Auto** or **Off**, [Deep scan](deep-scan.md) retains ordinary coverage when
 there is only one 6 GHz adapter. **All USB** and **Debug all USB** can instead use that eligible,

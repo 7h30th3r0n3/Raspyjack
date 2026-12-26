@@ -39,8 +39,10 @@ def priority_rows(found):
                            ("full_usb_participant_count", ui_message("USB full shares"))):
             if key in priority:
                 rows.append((label, str(priority[key])))
+        internal_key = "internal_scan_independent_count" if "internal_scan_independent_count" in priority else \
+                       "fixed_participant_count"  # Older saved reports used internal radios as fixed coverage.
         for key, label in (("participant_count", ui_message("Shared radios")),
-                           ("fixed_participant_count", ui_message("Internal radios")),
+                           (internal_key, ui_message("Internal radios")),
                            ("independent_participant_count", ui_message("Independent radios")),
                            ("uncovered_channels", ui_message("Unassigned channels")),
                            ("generation", ui_message("Plan generation"))):
@@ -196,6 +198,8 @@ class Diagnostics(Details):
                      (ui_message("Waiting"), str(counts["pending"])),
                      (ui_message("Unavailable"), str(counts["failed"])),
                      (ui_message("Stopped"), str(counts["stopped"]))]
+        from quartermaster.ui.wifi_availability import rows as availability_rows
+        rows += availability_rows(found.get("radios", []))
         rows += priority_rows(found.get("channel_priority"))
         return rows
 

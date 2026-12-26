@@ -2,6 +2,9 @@
 
 Receipts establish operational scheduling, not RF reception. Priority visits
 cannot qualify a full share, and channel handoffs always expand before reducing.
+Internal NetworkManager radios keep ordinary application scans and their
+connection. Their independently controlled scans may overlap these shares and
+never reserve frequencies or qualify a controlled ownership handoff.
 """
 from dataclasses import dataclass
 import math
@@ -252,6 +255,7 @@ class Shared:
         self.generation = 0
         self.members, self.node_rows, self.node_expected, self.node_targets = {}, {}, {}, {}
         self.node_signatures = {}
+        self.node_receipts = {}
         self.node_transition = {}
         self.node_prior = {}
         self.usb_transition = {}
@@ -378,6 +382,33 @@ class Shared:
             _finite(stamp) and _finite(ttl) and 0 < ttl <= 10 and 0 <= self.clock() - stamp < ttl and \
             (phase is None or row.get("share_generation") == self.generation and row.get("share_phase") == phase) and \
             (frequencies is None or row["frequencies"] == frequencies)
+
+    def _committed_rows_locked(self, rows):
+        """Keep the original receipt deadline across a duplicate ACK/status gap."""
+        out = dict(rows)
+        for key, frequencies in self.node_targets.items():
+            row = rows.get(key, {})
+            if self._node_fresh(row, phase="committed", frequencies=frequencies):
+                self.node_receipts[key] = dict(row)
+                continue
+            prior = self.node_receipts.get(key, {})
+            # A delayed duplicate ACK can be newer than the last STATUS for
+            # the same running plan. It does not erase a still-fresh committed
+            # receipt, but cannot renew it either. Changes, explicit failures,
+            # missing inventory and ownership expiry never receive this grace.
+            if (not self.retired and self.ticket is not None and key not in self.suspended_nodes and
+                    row.get("committed_ack_gap") is True and
+                    row.get("acknowledged") is False and row.get("operational_claim") is False and
+                    row.get("status_valid") is True and row.get("reported_state") == "run" and
+                    row.get("plan_refused") is not True and
+                    all(row.get(field) == prior.get(field) for field in
+                        ("source_id", "recording_generation", "legal_frequencies", "frequencies", "plan_version",
+                         "share_generation", "share_phase")) and
+                    self._node_fresh(prior, phase="committed", frequencies=frequencies)):
+                out[key] = prior
+            else:
+                self.node_receipts.pop(key, None)
+        return out
 
     def _retire_locked(self, reason):
         code, recoverable = _RETIREMENTS.get(reason, (
@@ -654,6 +685,7 @@ class Shared:
             elif key in self.node_prior:
                 prior[key] = self.node_prior[key]
         self.node_prior = prior
+        self.node_receipts = {}
         self.topology_dirty = False
         self.generation += 1
         self.state, self.phase, self.reason = "pending", "preparing", "Preparing exact channel assignments"
@@ -682,21 +714,17 @@ class Shared:
         target = set(self.required)
         for worker in workers:
             target.update(worker["freqs"])
-        for fp in self.fixed:
-            target.update(fp[5])
         if len(target) > work_plan.MAX_FREQUENCIES:
             self._retire_locked("Too many enabled channels; restoring ordinary scans")
             return
         self.required = tuple(sorted(target))
-        fixed = [dict(freqs=fp[5], trusted=True, checked_at=self.internal_receipts[fp], ttl=FRESH_SECONDS)
-                 for fp in self.fixed]
         previous = {k: m.current or () for k, m in self.members.items()}
         previous.update({"node:" + k: r["frequencies"] for k, r in self.node_rows.items()})
         popular = self._popular()
         self.popular = popular
         self.popular_history_ready, self.popular_channel_count = bool(popular), len(popular)
         try:
-            plan = work_plan.allocate(workers, required=self.required, fixed=fixed, previous=previous,
+            plan = work_plan.allocate(workers, required=self.required, previous=previous,
                                       popular=popular, now=self.clock())
         except ValueError:
             self._retire_locked("Channel assignments could not be validated; restoring ordinary scans")
@@ -744,6 +772,7 @@ class Shared:
                 elif generations:
                     self.node_recording_generation = next(iter(generations))
                 if self.phase == "shared":
+                    rows = self._committed_rows_locked(rows)
                     missing = {key for key, frequencies in self.node_targets.items() if key in rows and
                         not self._node_fresh(rows[key], phase="committed", frequencies=frequencies)}
                     if missing:
@@ -780,7 +809,11 @@ class Shared:
             with self.lock:
                 if self.retired:
                     action = "cleanup"
-                elif self.members or rows or self.internal or self.required:
+                elif not self.members and not rows and not self.required:
+                    self.state, self.phase, self.reason = ("active", "independent", "Internal scans remain independent") \
+                        if self.internal_inventory else ("pending", "", "Waiting for eligible scan radios")
+                    self.deadline = None
+                elif self.members or rows or self.required:
                     changed = signatures != self.node_signatures or self.topology_dirty
                     if self.phase == "shared" and self._popular() != self.popular:
                         self._request_topology_locked()
@@ -788,17 +821,9 @@ class Shared:
                     self.node_rows, self.node_signatures = rows, signatures
                     if len(self.members) + len(rows) > MAX_PARTICIPANTS:
                         self._retire_locked("Too many scan participants; restoring ordinary scans")
-                    candidates = sorted((fp for fp in self.internal if fp in self.internal_receipts and
-                        0 <= self.clock() - self.internal_receipts[fp] < FRESH_SECONDS), key=lambda f: f[1:3])
-                    fixed, fixed_channels = [], set()
-                    for fp in candidates:
-                        if not fixed_channels.intersection(fp[5]):
-                            fixed.append(fp)
-                            fixed_channels.update(fp[5])
-                    fixed = tuple(fixed)
-                    changed = changed or fixed != self.fixed
+                    # Internal NetworkManager scans remain independent. Their
+                    # capability or receipts never remove controlled work.
                     if changed and not self.retired:
-                        self.fixed = fixed
                         self._restart_locked()
                     if self.deadline is not None and self.clock() >= self.deadline:
                         self._timeout_locked(rows)
@@ -861,6 +886,7 @@ class Shared:
                             else:
                                 self.state, self.phase, self.reason, self.deadline = "active", "shared", \
                                     "Some enabled channels have no available radio" if self.uncovered else "", None
+                                self.node_receipts = {key: dict(rows[key]) for key in self.node_targets}
                                 self.recovery_state = ""
                     elif self.phase == "shared":
                         for member in tuple(self.members.values()):
@@ -914,7 +940,6 @@ class Shared:
                     return
                 with self.lock:
                     replacement = set(f for m in self.members.values() if self._fresh(m) for f in m.current or ())
-                    replacement.update(f for fp in self.fixed for f in fp[5])
                 ok = not self.node_rows or self._node_call("commit_channel_shares",
                     self.ticket, generation, replacement_frequencies=tuple(sorted(replacement)))
                 with self.lock:
@@ -976,6 +1001,7 @@ class Shared:
         return completed
 
     def _internal_observer(self, fingerprint, token):
+        # Observational evidence only; it cannot qualify or reduce a share.
         def completed(adapter, outcome, duration):
             with self.lock:
                 if self.closed or self.retired or self._activity_stopped() or \
@@ -1025,8 +1051,6 @@ class Shared:
                 self.tuning_eased = {identity for identity in self.tuning_eased if identity in present}
                 for identity, (fp, _) in eligible.items():
                     self._target_locked(("usb", identity), fp[5])
-                for fp in internal:
-                    self._target_locked(("internal", fp[1], fp[2]), fp[5])
                 if not self.retired:
                     self._reconcile_locked()
             self._tick()
@@ -1128,9 +1152,10 @@ class Shared:
                     "popular_history_ready": self.popular_history_ready,
                     "popular_channel_count": self.popular_channel_count,
                     "independent_participant_count": min(64, self.independent_participant_count + self.independent_node_count +
-                        len(self.suspended_nodes) +
-                        sum(fp not in self.fixed for fp in self.internal_inventory)),
+                        len(self.suspended_nodes) + len(self.internal_inventory)),
                     "independent_count_known": self.independent_count_known,
+                    "internal_scan_independent_count": len(self.internal_inventory),
+                    "internal_background_uncontrolled": bool(self.internal_inventory),
                     "participant_count": len(self.members) + len(self.node_rows),
                     "usb_participant_count": len(self.members), "node_participant_count": len(self.node_rows),
                     "fixed_participant_count": len(self.fixed), "uncovered_channels": len(self.uncovered),

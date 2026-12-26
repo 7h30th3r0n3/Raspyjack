@@ -51,9 +51,12 @@ def node_status(value):
         ui_message('The hub is restarting. Try again.'),
         ui_message('Scout experimental transport is not enabled and accepted'),
         ui_message('Scout experimental connection is already open'),
+        ui_message('Scout automatic recovery is still finishing'),
         ui_message('Stop and save the current activity before recovering Scout'),
         ui_message('Scout experimental identity is incomplete'),
         ui_message('Scout connection was cancelled'),
+        ui_message('Finishing the previous Scout check'),
+        ui_message('This node is already connected on USB'),
         ui_message('This node is already connected or the node limit is reached'),
         ui_message('Choose a supported Wi-Fi band'),
         ui_message('5 GHz only needs an ESP32-C5 with 5 GHz support'),
@@ -193,8 +196,9 @@ def companion_firmware(node):
     # upstream builds without our hub extension or Scout's fixed LED policy.
     # It does not establish that a bundled native image is a valid update.
     board = node.get("board") or ""
+    caps = set(node.get("capabilities", ()))
     return node.get("transport") == "scout-gpio-sync2w-v1" or (
-        "c5" in board.split("-") and "compat" in node.get("capabilities", ()))
+        "compat" in caps and ("noled" in caps or "c5" in board.split("-")))
 
 
 def old_firmware(node):
@@ -574,7 +578,7 @@ class NodeDetail(Screen, ListMixin):
         if not node["hub"] and not foreign(node):
             actions.append(("ble", ui_message("Bluetooth"), ui_message("On") if node["ble"] else ui_message("Off")))
             actions.append(("band", ui_message("Wi-Fi bands"), BAND_NAMES.get(node.get("wifi_band"), ui_message("All supported"))))
-        if not foreign(node) and node.get("board") != "scout-c5":
+        if not foreign(node) and node.get("board") != "scout-c5" and "noled" not in node.get("capabilities", ()):
             actions.append(("light", ui_message("Light"), light_name(node)))
             actions.append(("identify", ui_message("Identify"), ui_message("Blink its light")))
         if old_firmware(node) and not air:

@@ -6,6 +6,7 @@ connection closes, so a crash of the app leaves no adapter in monitor mode.
 
 import errno
 import json
+import math
 import queue
 import socket
 import struct
@@ -15,6 +16,7 @@ import time
 SOCKET = "/run/quartermaster/radio.sock"
 HEADER = struct.Struct("<IIId")
 TIMEOUT = 25.0
+REPLY_POLL_SECONDS = .1
 MAX_ID = 2 ** 31 - 1
 WORDS = {
     "missing": "Radio helper not installed. Update Quartermaster in the AppStore.",
@@ -152,6 +154,8 @@ class Client:
             box.put(reply)
 
     def request(self, cmd, timeout=TIMEOUT, **args):
+        if timeout is not None and (not math.isfinite(timeout) or timeout < 0):
+            raise ValueError("timeout must be finite and non-negative, or None")
         box = queue.Queue(maxsize=1)
         with self.lock:
             if self.sock is None or self.closed.is_set():
@@ -166,9 +170,21 @@ class Client:
                 self._waiting.pop(rid, None)
                 raise HelperError(str(exc))
         try:
-            reply = box.get(timeout=timeout)
-        except queue.Empty:
-            raise HelperError("the radio helper did not answer")
+            # A process signal can reach the reader while the main thread is
+            # parked here. Return to Python periodically so its pending signal
+            # handler can drain the lease, without extending the RPC deadline.
+            deadline = None if timeout is None else time.monotonic() + timeout
+            remaining = timeout
+            while True:
+                try:
+                    reply = box.get(timeout=REPLY_POLL_SECONDS if remaining is None else
+                                    min(REPLY_POLL_SECONDS, remaining))
+                    break
+                except queue.Empty:
+                    if deadline is not None:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise HelperError("the radio helper did not answer") from None
         finally:
             with self.lock:
                 self._waiting.pop(rid, None)

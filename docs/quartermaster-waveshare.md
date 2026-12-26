@@ -41,6 +41,11 @@ as [RaspyJack #132](https://github.com/7h30th3r0n3/Raspyjack/pull/132); a pull r
 Use its current merge status and the device's actual **About** version when comparing reports. The bundled
 [provenance](../vendor/quartermaster/PROVENANCE.md) identifies the exact source supplied by this checkout.
 
+The 1.5.13 update adds **Settings > Diagnostics > Wi-Fi availability**, with enabled and disabled channel counts,
+the cached OS country and its source, the driver and USB product ID. Hardware also shows a concise 6 GHz status.
+An unavailable diagnostic remains unknown instead of proving that a band is absent. Quartermaster's own
+**Settings > Country** does not set the Linux Wi-Fi country. [6 GHz checks and report details](../vendor/quartermaster/docs/guide/six-ghz.md).
+
 When 6 GHz is missing, distinguish these cases before changing anything:
 
 - If the kernel reports no enabled 6 GHz frequencies, the app cannot assign them. Inspect the adapter model/driver,
@@ -72,10 +77,21 @@ kernel's restrictions. Inspect results privately and share only the relevant ver
 The radio helper notices when its installed source file changes. Once its existing clients have left and reset work
 has finished, it exits so the socket can start the updated helper. The package does not forcibly interrupt its clients.
 The RaspyJack installer checks that Quartermaster is closed before installing and compares the helper's actual file
-contents before and after APT. When those contents changed, it allows up to 30 seconds for the previous helper process
-to finish naturally. It checks PID and process start time, never kills a client, and does not restart the service or
-change radio settings. Unchanged helper contents do not cause a wait. If a client still owns the old helper, setup
-reports that the update is installed but radio cleanup is pending, and the payload leaves RaspyJack's menu active.
+contents before and after APT. Before APT starts, it saves a small administrative handoff receipt, separate from the
+app's settings and recordings. When the helper contents changed, it allows up to 30 seconds for possible old helper
+processes to finish naturally. This includes a helper that appeared during installation. A process proven to start
+after the installed file was observed is already new; ambiguous starts remain pending. Checks use boot identity,
+PID and process start time. They never kill a client, restart the service or change radio settings. Unchanged helper
+contents do not cause a wait.
+
+If cleanup has not finished, setup reports that the update is installed but cleanup is pending, and leaves
+RaspyJack's menu active. A newly started idle helper can take up to 60 seconds to exit; reaching the 30-second
+installation wait does not mean it is stuck. The receipt survives installer exit and package-version equality.
+Every later payload launch and equal-version installer retry checks it again without adding another menu wait.
+It clears only after the captured owners have exited or a reboot has removed them and the installed helper still
+matches. Interrupted installation or a helper that changed again requires the explicit `--repair` command below;
+PID exit alone cannot declare an unfinished package transaction successful. Receipts contain only phase, hashes
+and process/boot identities, are bounded, and reject unsafe ownership, permissions or links.
 Finish **Stop + save** and quit every Quartermaster session before an update; immediately opening another client can
 delay that idle handoff. If the app still requests a helper update afterward, close all its sessions and retry after
 the previous helper has exited. Inspect the helper service's journal if it remains active unexpectedly. A normal
@@ -99,8 +115,8 @@ The Waveshare menu no longer silently falls back to opening GPIO and SPI from a 
 | No display frame / no complete frame / app exit | Review the app's startup error in the RaspyJack service journal; verify that the complete RaspyJack integration and Pi package are installed. |
 | Setup failed | Review RaspyJack's payload log for the package build or APT error. |
 | Quartermaster is active | Stop + save and quit the existing app before retrying setup. The initial check defers installation; the same warning can also appear if an app starts while an update finishes. |
-| Update installed / Waiting for radio cleanup | Close other radio-helper clients and let cleanup finish before retrying. Do not kill an active recording. Inspect the helper journal if it remains active. |
-| Setup check failed | Keep Quartermaster closed and inspect the payload log. The check could not establish process/helper state; it did not force a service restart. |
+| Update installed / Waiting for radio cleanup | Close other radio-helper clients and let cleanup finish before retrying. An idle helper can take up to 60 seconds to exit. Retrying an equal package version does not bypass this check. Do not kill an active recording. |
+| Setup check failed / Run setup --repair | Keep Quartermaster closed, inspect the payload log and use the explicit repair command below. An interrupted transaction or unverifiable helper state cannot be declared complete from its version alone. |
 
 To reinstall the version bundled with this RaspyJack checkout, close Quartermaster and run the following **from the RaspyJack installation directory**:
 

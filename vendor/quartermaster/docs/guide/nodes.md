@@ -2,7 +2,9 @@
 
 [Back to the guide](README.md)
 
-A **node** is a small ESP32 board running the Quartermaster Node firmware. In its **Scanner** role, it scans Wi-Fi (and Bluetooth if you ask) beside your adapters. Quartermaster shares the channels out between the scanner nodes, so with more nodes each channel is heard more often. An ESP32-C5 scans 2.4 and 5 GHz. An ESP32-C3, C6 or S3 scans 2.4 GHz only, so Quartermaster gives those the 2.4 GHz channels and the C5s are free for the many 5 GHz channels. A **Hub** forwards observations from wireless nodes and does not scan itself. Nodes have no GPS and keep no logs: Quartermaster adds its own position and writes the log.
+A **node** is a small ESP32 board running the Quartermaster Node firmware. In its **Scanner** role, it scans Wi-Fi (and Bluetooth if you ask) beside your adapters. Quartermaster shares eligible channels between supported scanner nodes. An ESP32-C5 scans 2.4 and 5 GHz. An ESP32-C3, C6 or S3 scans 2.4 GHz only. No supported ESP32 node scans 6 GHz. Country limits, advertised capabilities and saved band choices still restrict each assignment. A **Hub** forwards observations from wireless nodes and does not scan itself. Nodes have no GPS and keep no logs: Quartermaster adds its own position and writes the log.
+
+Native node status uses the same ESP32 band limits as channel planning: only a recognized C5 board can show advertised 5 GHz support. Unknown board names cannot acquire C5 capabilities from the display or LED defaults. Existing C3, C6 and S3 profiles and flasher targets remain available. External Linux receivers in the [Biscuit](biscuit.md) and [JCMK](jcmk.md) modes retain their separate 6 GHz support when their radio supports it.
 
 You can use up to **20 nodes** in all, in any mix of chips: up to **8 on USB**, and up to **17 wireless nodes** through one hub.
 
@@ -242,6 +244,8 @@ The top port shares its UART with the Cap and the Grove port, so while it is set
 ## Wireless nodes
 
 Nodes do not have to be plugged in. One node stays on the Cardputer as the **hub**. Up to 17 more run on a battery or a USB charger and send what they hear to the hub by radio.
+
+With a verified Scout bridge or USB hub, native leaves can join the [shared USB/node channel plan](../design/shared-channels.md) only when both ends support `coord1` and return current matching plan receipts. Each C5 leaf is limited to its permitted 2.4/5 GHz channels; C3, C6 and S3 leaves remain limited to 2.4 GHz. The hub itself receives no scan share. Expired or mismatched receipts cannot keep a leaf's channels reserved, and rejoining needs fresh evidence. Internal Wi-Fi continues scanning independently and can overlap these controlled shares. This host protocol support does not establish RF coverage or physical Scout cluster reliability.
 
 1. Open the node that stays plugged in and choose **Role > Hub**. The hub does not scan itself. There is one hub: selecting another node moves that role. It needs node firmware 1.1.0 or later. Wait for a live, ready hub; the saved role alone does not establish a connection.
 2. Open that ready hub's detail screen and choose **Add a wireless node**. The same action remains available in **Node > My nodes**. Pairing stays open for 60 seconds. Press **OK** to open it again.

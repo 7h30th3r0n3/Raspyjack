@@ -19,6 +19,7 @@ import re
 import shutil
 import threading
 import time
+import weakref
 import zlib
 
 from quartermaster.alerts import recon, tones
@@ -77,6 +78,7 @@ LOG_INTERVAL = 30.0
 QUEUE_LIMIT = 256
 WRITE_BATCH = 32
 MAX_DEVICES = 4096
+CLASSIFICATION_CACHE_LIMIT = 8000
 MAX_WATCH, WATCH_LENGTH = 8, 32
 APPLE = ("airtag", "ibeacon", "listener")
 TAGS = ("airtag", "samsung_tag", "google_tag", "tile")
@@ -276,13 +278,17 @@ class SsidConflicts:
     def __init__(self):
         self.aps = OrderedDict()
         self.names = {}
+        self._open_counts = {}
 
     def _forget(self, bssid, ap):
         group = self.names.get(ap["ssid"])
         if group is not None:
+            if bssid in group:
+                self._open_counts[ap["ssid"]] -= int(ap["open"])
             group.discard(bssid)
             if not group:
                 del self.names[ap["ssid"]]
+                del self._open_counts[ap["ssid"]]
 
     def observe(self, networks, now):
         found = []
@@ -303,10 +309,17 @@ class SsidConflicts:
             self.aps[bssid] = ap
             self.aps.move_to_end(bssid)
             group = self.names.setdefault(ssid, set())
-            group.add(bssid)
+            if bssid not in group:
+                group.add(bssid)
+                self._open_counts[ssid] = self._open_counts.get(ssid, 0) + int(open_)
             while len(self.aps) > self.LIMIT:
                 self._forget(*self.aps.popitem(last=False))
             if ap["hits"] < 3 or now - ap["first"] < RUN_SPACING or len(group) < 2:
+                continue
+            # Most large ESS groups are entirely protected (or entirely open).
+            # No opposite-security peer means no possible conflict. Keep the
+            # original peer order when both kinds exist, including stale peers.
+            if self._open_counts[ssid] in (0, len(group)):
                 continue
             for other in group:
                 peer = self.aps[other]
@@ -315,6 +328,40 @@ class SsidConflicts:
                     found.append((ssid, bssid if open_ else other, other if open_ else bssid))
                     break
         return found
+
+
+class _Device(dict):
+    """Handoff relationships must not keep an evicted device's evidence alive."""
+
+    __slots__ = ("__weakref__",)
+
+
+def _handed(device):
+    reference = device.get("handed")
+    return reference() if reference is not None else None
+
+
+def _handoff_children(references):
+    if isinstance(references, weakref.ReferenceType):
+        child = references()
+        return [child] if child is not None else []
+    return list(references.values()) if references is not None else []
+
+
+def _link_handoff(parent, child):
+    # Both directions identify exact live instances without retaining an old
+    # address's evidence. Most handoffs form a chain, so one weakref suffices.
+    child["handed"] = weakref.ref(parent)
+    followers = parent.get("handed_to")
+    if followers is None or isinstance(followers, weakref.ReferenceType) and followers() is None:
+        parent["handed_to"] = weakref.ref(child)
+        return
+    if isinstance(followers, weakref.ReferenceType):
+        previous = followers()
+        followers = parent["handed_to"] = weakref.WeakValueDictionary()
+        if previous is not None:
+            followers[id(previous)] = previous
+    followers[id(child)] = child
 
 
 class DriveWatch:
@@ -334,7 +381,7 @@ class DriveWatch:
         self.log_start = None
         self.errors = 0
         self.no_speaker = self.speaker_said = False
-        self._cache = {}
+        self._cache = OrderedDict()
         self._incidents = {}
         self._banner, self._waiting = None, []
         self.started = self.quiet_until = None
@@ -347,6 +394,7 @@ class DriveWatch:
         self._log_batches = threading.local()
         self._synced = 0.0
         self._lock = threading.Lock()
+        self._log_lock = threading.Lock()
         self._ready = threading.Event()
         self._stop = threading.Event()
         self._discarded = threading.Event()
@@ -439,11 +487,11 @@ class DriveWatch:
                 self._close_recording()
 
     def _close_recording(self):
-        with self._lock:
+        with self._log_lock:
             self._close_log()
 
     def _close_log(self):
-        """Close the log while holding _lock."""
+        """Close the log while holding _log_lock, without blocking display state."""
         if self._log is not None:
             try:
                 self._log.close()
@@ -458,7 +506,7 @@ class DriveWatch:
         retains its bounded worker join and does not use this path.
         """
         self._discarded.set()
-        with self._lock:
+        with self._log_lock:
             self._close_log()
             try:
                 if self.log_path is not None and self.log_start:
@@ -675,33 +723,42 @@ class DriveWatch:
             while len(self._clashes) > 64:
                 self._clashes.popitem(last=False)
             return
-        if len(self._cache) > 8000:
-            self._cache.clear()
         if kind == "wifi":
             address, name = str(payload["bssid"]).upper(), payload.get("ssid") or ""
             key = ("wifi", address, name)
-            result = self._cache.get(key)
-            if result is None:
-                result = self._cache[key] = recon.classify_wifi(address, name)
+            result = self._classify_cached(key, recon.classify_wifi, address, name)
             return self._consider("wifi", 0, address, name, payload.get("rssi"), result, payload)
         address, address_type = str(payload.get("address", "")).upper(), payload.get("address_type", 1)
         ad = payload.get("raw_ad") or recon.advertisement_from_properties(
             payload.get("name"), payload.get("uuids", ()), payload.get("manufacturer"), payload.get("service_data"))
         key = ("ble", address, address_type, ad)
-        result = self._cache.get(key)
-        if result is None:
-            result = self._cache[key] = recon.classify_ble(address, address_type, ad)
+        result = self._classify_cached(key, recon.classify_ble, address, address_type, ad)
         self._burst(address, result, payload)
         self._consider("ble", address_type, address, payload.get("name") or result.get("name", ""),
                        payload.get("rssi"), result, payload)
+
+    def _classify_cached(self, key, classify, *args, **kwargs):
+        """Bound all input paths without periodically discarding every hot result.
+
+        Only the alert worker owns this cache. Eviction never removes device
+        evidence or log records; the next observation is classified again.
+        """
+        result = self._cache.get(key)
+        if result is not None:
+            self._cache.move_to_end(key)
+            return result
+        result = classify(*args, **kwargs)
+        self._cache[key] = result
+        while len(self._cache) > CLASSIFICATION_CACHE_LIMIT:
+            self._cache.popitem(last=False)
+        return result
 
     def _frame(self, event):
         frame = event.get("frame") or b""
         hopping = bool(event.get("hopping"))
         key = ("frame", event.get("address"), zlib.crc32(bytes(frame[:64])), hopping)
-        result = self._cache.get(key)
-        if result is None:
-            result = self._cache[key] = recon.classify_wifi(event.get("address"), frame=bytes(frame), hopping=hopping)
+        result = self._classify_cached(key, recon.classify_wifi, event.get("address"),
+                                       frame=bytes(frame), hopping=hopping)
         address = str(result.get("address") or event.get("address") or "").upper()
         item = {"channel": event.get("channel"), "frequency": event.get("frequency")}
         self._consider("wifi", 0, address, "", event.get("rssi"), result, item, source="monitor")
@@ -831,18 +888,21 @@ class DriveWatch:
             if fresh:
                 while len(self.devices) >= MAX_DEVICES:
                     self.devices.popitem(last=False)
-                device = self.devices[key] = {"first": now, "last": now, "run": now, "hits": 0, "notified": False,
+                device = self.devices[key] = _Device({"first": now, "last": now, "run": now, "hits": 0, "notified": False,
                                               "category": category, "confidence": confidence, "result": result,
                                               "logged_at": None, "best_rssi": rssi, "repeats": 0, "alert": None,
-                                              "sig": _signature(item, name) if transport == "ble" else None}
+                                              "sig": _signature(item, name) if transport == "ble" else None})
                 self._join_twin(key, device, now)
-                if device.get("handed") is not None:
+                if _handed(device) is not None:
                     device["replay"] = (transport, address_type, address, name, rssi, result, item, source, key)
             else:
                 self.devices.move_to_end(key)
-                handed = device.get("handed")
+                handed = _handed(device)
                 if handed is not None and handed["last"] > device["first"]:
                     device.update(notified=False, alert=None, skip=False, handed=None, replay=None)
+                elif handed is None:
+                    device.pop("handed", None)
+                    device.pop("replay", None)
                 handed_to = device.pop("handed_to", None) if not replay else None
                 away = self._age(transport, device["last"], now)
                 back = away >= PASS_SECONDS
@@ -903,8 +963,8 @@ class DriveWatch:
                     device["alert"] = self._raise(category, record, rssi)
             finally:
                 self._write(record)
-        for twin in handed_to or ():
-            if twin.get("handed") is device and twin.get("replay"):
+        for twin in _handoff_children(handed_to):
+            if _handed(twin) is device and twin.get("replay"):
                 again = twin.pop("replay")
                 self._consider(*again[:7], source=again[7], key=again[8], replay=True)
 
@@ -966,8 +1026,7 @@ class DriveWatch:
                 if transport == "ble" and address_type == 1 and kind == "ble" and kind_type == 1 and \
                         now - candidate["last"] <= HANDOFF_SECONDS and _same_device(device["sig"], candidate["sig"]):
                     shown, other = candidate["alert"], candidate
-                    device["handed"] = candidate
-                    candidate.setdefault("handed_to", []).append(device)
+                    _link_handoff(candidate, device)
                     break
                 if {transport, kind} == {"wifi", "ble"} and abs(now - candidate["first"]) <= TWIN_SECONDS and \
                         _near(address, kind_address):
@@ -1159,7 +1218,10 @@ class DriveWatch:
                 faults.note("Writing drive alerts")
 
     def _write_record(self, record):
-        with self._lock:
+        # Slow storage must not hold the lock used by banners and live counters.
+        # Close and explicit discard share this lock, so accepted writes retain
+        # their existing ordering and discard cannot race a delayed append.
+        with self._log_lock:
             if self._discarded.is_set():
                 return
             try:

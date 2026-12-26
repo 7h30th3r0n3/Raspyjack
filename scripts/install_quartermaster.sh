@@ -45,6 +45,11 @@ if [ "$(id -u)" != 0 ]; then
     echo "Run the Quartermaster installer as root to install its package and radio helper." >&2
     exit 1
 fi
+guard=$root/scripts/quartermaster_install_guard.py
+if [ ! -r "$guard" ]; then
+    echo "The Quartermaster setup checks are missing. Update the complete RaspyJack installation." >&2
+    exit 1
+fi
 installed() {
     [ "$(dpkg-query -W -f='${db:Status-Status}' "$1" 2>/dev/null)" = installed ]
 }
@@ -69,6 +74,7 @@ if installed "$package"; then
     bundled=$(dpkg-deb -f "$deb" Version)
     if dpkg --compare-versions "$current" ge "$bundled"; then
         if [ "$repair" = 0 ] && [ -x "$launcher" ]; then
+            /usr/bin/python3 -I "$guard" check
             echo "Quartermaster $current is already installed."
             exit 0
         fi
@@ -80,12 +86,11 @@ if installed "$package"; then
 fi
 chmod 0755 "$scratch"
 chmod 0644 "$deb"
-guard=$root/scripts/quartermaster_install_guard.py
-if [ ! -r "$guard" ]; then
-    echo "The Quartermaster setup checks are missing. Update the complete RaspyJack installation." >&2
-    exit 1
+if [ "$repair" = 1 ]; then
+    /usr/bin/python3 -I "$guard" before "$scratch/helper-before.json" --repair
+else
+    /usr/bin/python3 -I "$guard" before "$scratch/helper-before.json"
 fi
-/usr/bin/python3 -I "$guard" before "$scratch/helper-before.json"
 if ! DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get -y --no-remove --no-install-recommends \
         -o Dpkg::Options::=--force-confold --reinstall install "$deb"; then
     echo "Quartermaster installation failed. Check the Raspberry Pi OS package sources and the apt error above." >&2

@@ -1,12 +1,14 @@
 # CardputerZero Companion boot migration
 
-**Engineering evaluation only for this release.** The application package
-contains the Python SYNC-2W candidate, but not the timing-qualified native
-runtime and constrained worker launcher. The distributed Python path has not
-passed equivalent sustained-traffic acceptance. A successful boot trial or
-approval does not supply those runtime components. Keep working FLOW2
-installations on FLOW2; do not begin this migration using the package and
-Companion firmware alone. See the [Companion runtime status](Scout-Companion.md).
+This opt-in migration prepares the pinned CardputerZero CM0 image to run
+Pingequa Companion over SYNC-2W v4 (`v0.4.1`, commit
+`b529da7fcae00802cc6e989720292a28fb4833b4`). The application package ships
+both the zero-build Python SYNC-2W v4 worker and the constrained single-file
+C worker source (`qm_sync2w_worker.c` + `sync2w_fast.c`), which can be built
+and self-tested locally with `scout_companion_setup.py --build-worker` before
+or after approval. Keep working FLOW2 installations unchanged until you are
+ready to run this migration and verify the host. See the
+[Companion runtime status](Scout-Companion.md).
 
 This is an opt-in migration for the reviewed CardputerZero CM0 image. Installing
 Quartermaster does not perform it. It replaces the host ownership of the Scout
@@ -198,9 +200,16 @@ close Quartermaster and record the result:
 
 ```sh
 sudo python3 scout_companion_migrate.py --verify-boot --confirm-physical-checks
+sudo python3 scout_companion_setup.py --build-worker
 sudo python3 scout_companion_setup.py --check
 sudo python3 scout_companion_setup.py --approve --firmware-source REVIEWED_SOURCE_COMMIT
 ```
+
+Running `--build-worker` is optional: when the root-owned C worker and matching
+source-bound receipt exist under `/var/lib/quartermaster/scout-companion/`,
+Quartermaster prefers it automatically and falls back to the vendored Python
+SYNC-2W v4 worker otherwise. To remove an unchanged owned C worker later, run
+`sudo python3 scout_companion_setup.py --remove-worker`.
 
 For a host that used this migration owner, approval requires a completed
 normal-boot receipt, unchanged config and overlay, and the same firmware source

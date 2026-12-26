@@ -788,6 +788,16 @@ class SquareUI:
         y = self.top + 3
         c.text((5, y), card["tag"], self.small, card["color"])
         c.text_right(self.size - 5, y, "%d / %d" % (screen.top + 1, len(cards)), self.small, MUTED)
+        if card.get("availability_hint") and not self.large:
+            # A long USB product name must not push this actionable hint below
+            # the 128px footer. The full name remains in the adapter picker.
+            y += self.small.size + 5
+            c.text((5, y), card["title"], self.bold, width=self.size - 10)
+            y = self.paragraph(c, card["detail"], y + self.bold.size + 5,
+                               card.get("detail_color", MUTED), face=self.small)
+            if card.get("bands"):
+                self.paragraph(c, " / ".join(card["bands"]) + " GHz", y + 2, CYAN, face=self.small)
+            return
         y = self.paragraph(c, card["title"], y + self.small.size + 5, face=self.bold)
         if card.get("right"):
             y = self.paragraph(c, card["right"], y + 2, GOLD, face=self.small)

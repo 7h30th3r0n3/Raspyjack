@@ -1,7 +1,7 @@
 # Scout Cap implementation and maintainer guide
 
 This explains the CardputerZero Scout integration submitted with Quartermaster
-1.5.12: the hardware route, transport choices, application ownership, fixes and
+1.5.13: the hardware route, transport choices, application ownership, fixes and
 acceptance evidence. Start with the [user guide](scout-cap.md) for installation
 and daily use. The [pinned source and notices](../vendor/quartermaster/PROVENANCE.md)
 identify the application and firmware being described.
@@ -249,7 +249,11 @@ An [engineering note](https://github.com/valleytechsolutions/scout-cap-firmware/
 
 ## Verification and acceptance
 
-The 1.5.12 bundle is pinned in the [source record](../vendor/quartermaster/PROVENANCE.md). Its 47 integration tests passed with no skips on Debian 13 and Python 3.13.5, including the real extracted Pi renderer on both HAT sizes and flip settings. Both packages matched independent builds from the pinned source and the official 1.5.12 release packages in installed bytes and Unix metadata, including CardputerZero bytecode; compression and timestamps were excluded. These are software results, separate from the historical hardware checks below. The launcher and passive FLOW2 status helper retain their existing ownership paths.
+The 1.5.13 bundle is pinned in the [source record](../vendor/quartermaster/PROVENANCE.md). Its **73 integration tests passed with no skips** on Debian 13 and Python 3.13.5: 55 launcher, Waveshare and installer handoff checks, 12 Scout readiness checks and six shared input-return checks. The real extracted Pi renderer was exercised on both HAT sizes and flip settings. Both package targets matched independent builds from the pinned upstream source in installed bytes and Unix metadata, including CardputerZero bytecode; compression and timestamps were excluded. All 649 imported source blobs and modes match the release commit. These software results are separate from the historical hardware checks below.
+
+The installer handoff tests cover a helper appearing during APT, conservative boot/process start-time checks, persisted cleanup across equal-version retries, explicit repair after interrupted installation, and protected bounded receipt files. They do not stop helper clients or change radio settings. The launcher and passive FLOW2 status helper retain their existing hardware ownership paths. Companion 0.4.1 / SYNC-2W v4 is a separate explicitly approved application profile; its Python worker and optional native worker source do not turn the RaspyJack readiness page into a live C5 or GPS owner. [Companion guide](../vendor/quartermaster/docs/Scout-Companion.md).
+
+The previous 1.5.12 integration passed 47 tests and matched its own official release packages. Those results remain historical and do not replace validation of the current source.
 
 The Quartermaster 1.5.11 integration was exercised on Debian 13 / Python 3.13.5
 (Pillow 11.1.0, NumPy 2.2.4): **47 tests passed, with no skips**. These are 29 launcher

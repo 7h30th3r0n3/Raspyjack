@@ -292,12 +292,36 @@ def _wardrift_headers(accounts, name):
     return {"X-API-Key": accounts["wardrift_key"], "Content-Type": "text/csv", "X-File-Name": name}
 
 
-def _wardrift_receipt(data, kind):
+def _wardrift_capture_count(data):
+    """A modern aircraft receipt counts parsed aircraft separately from ground items and rewards."""
+    capture = data.get("capture")
+    count = capture.get("aircraft_count") if isinstance(capture, dict) else None
+    return count if data.get("accepted") is True and type(count) is int and count >= 0 else None
+
+
+def _wardrift_receipt(data, kind, aircraft_count=None):
     """An HTTP success is delivery only when Wardrift confirms records or a duplicate."""
     if data.get("ok") is False or data.get("success") is False or data.get("error"):
         return Outcome(REJECTED, "Wardrift refused the file: %s" % (_reason(data) or "no reason given"))
+    if kind == "aircraft" and data.get("accepted") is False:
+        return Outcome(REJECTED, "Wardrift refused the aircraft upload")
     if data.get("duplicate") is True:
         return Outcome(DUPLICATE, "Wardrift already had it")
+    if kind == "aircraft" and data.get("accepted") is True and "capture" in data:
+        captured = _wardrift_capture_count(data)
+        credited = data.get("adsb_count")
+        if captured is None or any(type(data[key]) is not int or data[key] < 0
+                                   for key in ("item_count", "adsb_count") if key in data) or \
+                credited is not None and credited > captured:
+            return Outcome(RETRY, "Wardrift answered without a valid aircraft receipt. Delivery is unconfirmed")
+        if captured == 0:
+            return Outcome(REJECTED, "Wardrift accepted no aircraft. The file is kept; check the site before retrying")
+        if aircraft_count is not None and captured != aircraft_count:
+            return Outcome(REJECTED, "Wardrift reported %d of %d aircraft. The file is kept; check the site before retrying" %
+                           (captured, aircraft_count))
+        detail = "Wardrift accepted upload; %d aircraft parsed" % captured
+        detail += "; %d credited" % credited if credited is not None else "; credit count unavailable"
+        return Outcome(DONE, detail)
     if "item_count" not in data and kind == "aircraft":
         credited = data.get("adsb_count")
         if type(credited) is int and credited >= 0:
@@ -350,11 +374,18 @@ def _wardrift_aircraft(path, accounts, base, sent=0, progress=None, counts=None)
     if any(type(value) is not int or value < 0 for value in (credited, credited_parts)) or \
             credited_parts > counted_parts - duplicates:
         credited = credited_parts = 0
+    capture_parts = known.get("capture_parts", 0)
+    if type(capture_parts) is not int or not 0 <= capture_parts <= counted_parts - duplicates:
+        capture_parts = 0
+    aircraft_count = sum(isinstance(item, dict) for item in data["aircraft"])
     parts = 0
 
     def totals():
-        return dict(accepted=counted, parts=counted_parts, duplicates=duplicates,
-                    credited=credited, credited_parts=credited_parts)
+        result = dict(accepted=counted, parts=counted_parts, duplicates=duplicates,
+                      credited=credited, credited_parts=credited_parts)
+        if capture_parts:
+            result["capture_parts"] = capture_parts
+        return result
 
     for number, body in enumerate(adsb.batches(data, now), 1):
         if number <= confirmed:
@@ -369,7 +400,9 @@ def _wardrift_aircraft(path, accounts, base, sent=0, progress=None, counts=None)
         else:
             status, reply = response
             answer = _json(reply)
-            receipt = _wardrift_receipt(answer, "aircraft") if status == 200 else _refused("Wardrift", status, answer)
+            expected = min(adsb.WARDRIFT_BATCH, aircraft_count - (number - 1) * adsb.WARDRIFT_BATCH)
+            receipt = _wardrift_receipt(answer, "aircraft", expected) if status == 200 else \
+                _refused("Wardrift", status, answer)
         if receipt.state not in (DONE, DUPLICATE):
             receipt.sent, receipt.counts = parts, totals()
             if parts:
@@ -380,7 +413,14 @@ def _wardrift_aircraft(path, accounts, base, sent=0, progress=None, counts=None)
         counted_parts += 1
         duplicates += receipt.state == DUPLICATE
         if receipt.state == DONE:
-            if "item_count" in answer:
+            captured = _wardrift_capture_count(answer)
+            if captured is not None:
+                counted += captured
+                capture_parts += 1
+                if "adsb_count" in answer:
+                    credited += answer["adsb_count"]
+                    credited_parts += 1
+            elif "item_count" in answer:
                 counted += answer["item_count"]
             else:
                 credited += answer["adsb_count"]
@@ -397,6 +437,11 @@ def _wardrift_aircraft(path, accounts, base, sent=0, progress=None, counts=None)
     detail = "Wardrift has it"
     if counted_parts != parts:
         detail += "; acceptance count unavailable"
+    elif capture_parts == counted_parts - duplicates:
+        detail = "Wardrift accepted upload; %d aircraft parsed" % counted
+        detail += "; %d credited" % credited if credited_parts == capture_parts else "; credit count unavailable"
+    elif capture_parts:
+        detail = "Wardrift confirmed upload; %d aircraft reported, %d aircraft credited" % (counted, credited)
     elif credited_parts:
         detail = "Wardrift confirmed upload (%d aircraft credited)" % credited
         if counted:
@@ -474,7 +519,8 @@ def _wdgwars_aircraft(path, accounts, base, sent=0, counts=None, progress=None, 
             import hashlib
             import hmac
             nonce = secrets.token_hex(8)
-            encoded = base64.b64encode(json.dumps({"aircraft": part}, separators=(",", ":")).encode()).decode("ascii")
+            payload = {"networks": [], "aircraft": part, "meshcore_nodes": []}
+            encoded = base64.b64encode(json.dumps(payload, separators=(",", ":")).encode()).decode("ascii")
             sig = hmac.new(key.encode(), (nonce + encoded).encode("ascii"), hashlib.sha256).hexdigest()
             body = json.dumps({"data": encoded, "nonce": nonce, "sig": sig}).encode()
             response = _guarded(lambda: _request("POST", base + "/api/upload", headers, [body], timeout=180))
@@ -863,7 +909,7 @@ class Ledger:
         if not isinstance(counts, dict):
             return self._held(clean)
         count_fields = ("new", "seen", "merged", "refused", "skipped", "unconfirmed", "pending",
-                        "accepted", "counted", "parts", "duplicates", "credited", "credited_parts")
+                        "accepted", "counted", "parts", "duplicates", "credited", "credited_parts", "capture_parts")
         if any(type(counts[field]) is not int or counts[field] < 0 for field in count_fields if field in counts):
             return self._held(clean)
         if service == "wdgwars" and mesh.is_mesh(name) and sent:
@@ -887,6 +933,29 @@ class Ledger:
             if isinstance(out.get("source"), dict):
                 out["source"] = dict(out["source"])
             return out
+
+    def status_entries(self, names, *, wait=True):
+        """One consistent display snapshot; a busy durable write may defer a refresh.
+
+        Sending and receipt persistence keep their existing blocking operations.
+        Only the three fields used for display counts are copied, without a
+        second copy of receipt payloads or the complete historical ledger.
+        """
+        if not self.lock.acquire(blocking=wait):
+            return None
+        try:
+            found = {}
+            for name in names:
+                services = self.data.get(name, {})
+                for service in sites(name):
+                    entry = services.get(service, {})
+                    out = {key: entry[key] for key in ("state", "detail") if key in entry}
+                    if isinstance(entry.get("manual"), dict):
+                        out["manual"] = {key: entry["manual"][key] for key in ("failures", "polls")}
+                    found[name, service] = out
+            return found, self.unsaved
+        finally:
+            self.lock.release()
 
     @staticmethod
     def _valid_source(source):
@@ -1478,12 +1547,20 @@ class Uploader:
                 out[service] = "rejected" if state == REJECTED else "waiting"
         return out
 
-    def status(self):
+    def poll_status(self):
+        """Refresh display counts unless a receipt is still being saved."""
+        return self.status(wait=False)
+
+    def status(self, *, wait=True):
         accounts = keys.load(self.accounts_path)
         files = [path.name for path in self.logs()]
+        snapshot = self.ledger.status_entries(files, wait=wait)
+        if snapshot is None:
+            return None
+        records, unsaved = snapshot
         services = {}
         for service in SERVICES:
-            entries = [self.ledger.entry(name, service) for name in files if service in sites(name)]
+            entries = [records[name, service] for name in files if service in sites(name)]
             states = [entry.get("state", "") for entry in entries]
             ready = keys.configured(accounts, service)
             state, detail, when = self.last.get(service, ("", "", None))
@@ -1499,7 +1576,7 @@ class Uploader:
         manual_waiting = manual_paused = 0
         for name in files:
             for service in sites(name):
-                entry = self.ledger.entry(name, service)
+                entry = records[name, service]
                 intent = entry.get("manual")
                 if isinstance(intent, dict) and entry.get("state") not in SETTLED:
                     paused = intent["failures"] >= MAX_MANUAL_FAILURES or intent["polls"] >= JOB_POLL_LIMIT or \
@@ -1508,7 +1585,7 @@ class Uploader:
                     manual_waiting += not paused
         return {"files": len(files), "services": services, "waiting": waiting, "current": self.current,
                 "current_action": self.current_action, "manual_waiting": manual_waiting, "manual_paused": manual_paused,
-                "queue_error": self.queue_error if self.ledger.unsaved else "",
+                "queue_error": self.queue_error if unsaved else "",
                 "uploading": self.current is not None,
                 "next_try": self.next_try if self.cfg.get("auto_upload", True) or self._polling or manual_waiting else None,
                 "auto": bool(self.cfg.get("auto_upload", True)), "keys": len(keys.ready(accounts))}

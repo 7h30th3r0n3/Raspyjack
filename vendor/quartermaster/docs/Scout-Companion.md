@@ -5,18 +5,21 @@ Companion firmware on Scout Cap. It is a separate transport from the existing
 Quartermaster Scout FLOW2 firmware. Installing Quartermaster does not select
 it, change the boot configuration, change a saved node, or flash Scout.
 
-This integration is an **experimental host candidate, disabled by default**.
-The distributed package uses the Python SYNC-2W transport. It does not include
-the timing-qualified native runtime and constrained worker launcher used in
-separate hardware tests. The distributed Python transport has not passed
-equivalent sustained-traffic acceptance.
+This integration uses the **SYNC-2W v4** hardware-paced half-duplex transport
+with Pingequa Companion `v0.4.1` (commit
+`b529da7fcae00802cc6e989720292a28fb4833b4`) and remains **opt-in, disabled by
+default** so existing FLOW2 installations are never changed on upgrade.
+The CardputerZero package ships both the zero-build vendored Python SYNC-2W v4
+worker (`23.91 KB/s` half-duplex / `28.51 KB/s` unidirectional measured on
+CardputerZero) and the source for Quartermaster's constrained single-file C
+worker (`qm_sync2w_worker.c` wrapping `sync2w_fast.c` with `-DSYNC2W_SHARED_LIB`),
+which an administrator can build and self-test locally via
+`tools/scout_companion_setup.py --build-worker` (`58.79 KB/s` half-duplex /
+`72.34 KB/s` unidirectional at `4.91%` CPU in 2-hour hardware soaking).
 
-**Keep a working FLOW2 installation on FLOW2 for this release.** Do not migrate
-it using the application package and Companion firmware alone. Software tests,
-firmware builds and a successful connection on a separately prepared host do
-not establish that a fresh package installation has passed GPIO timing, hub
-traffic, GPS coexistence or recovery testing. The migration procedure remains
-available for controlled engineering evaluation.
+Existing FLOW2 installations stay on FLOW2 until explicitly migrated through
+the [Companion migration guide](Scout-Companion-Migration.md) and approved with
+`tools/scout_companion_setup.py --approve`.
 
 ## Firmware and attribution
 
@@ -26,17 +29,19 @@ license and origin record with the vendored source.
 
 * [Pingequa Scout Cap product information](https://www.pingequa.com/products/cardputer-adv-scout-cap)
 * [Pingequa Companion repository](https://github.com/pingequalab/esp32-c5-companion)
-* [Upstream v0.4.0-rc3 release](https://github.com/pingequalab/esp32-c5-companion/releases/tag/v0.4.0-rc3)
-* [Native Quartermaster hub contribution, draft PR 1](https://github.com/pingequalab/esp32-c5-companion/pull/1)
-* [Reviewed hub protocol and limitations](https://github.com/valleytechsolutions/esp32-c5-companion/blob/6ba6936807d00be159541f8cd64d9cb1192e6c97/docs/QM_HUB.md)
+* [Upstream v0.4.1 release](https://github.com/pingequalab/esp32-c5-companion/releases/tag/v0.4.1)
+* [Merged native Quartermaster hub contribution, PR 1](https://github.com/pingequalab/esp32-c5-companion/pull/1)
+* [Reviewed hub protocol and limitations](https://github.com/pingequalab/esp32-c5-companion/blob/b529da7fcae00802cc6e989720292a28fb4833b4/docs/QM_HUB.md)
 
-The companion hub candidate is pinned to source commit
-`6ba6936807d00be159541f8cd64d9cb1192e6c97`. The upstream release alone does
-not contain that draft hub extension. The source reports firmware version
-`0.4.0-rc` in its Quartermaster HELLO, even though the upstream release tag is
-`v0.4.0-rc3`. The host checks the advertised board, factory identity and
-required capabilities as well as this version. A version string or a saved
-approval marker is not proof that a board contains a particular binary.
+The reviewed companion baseline is pinned to release `v0.4.1` at source commit
+`b529da7fcae00802cc6e989720292a28fb4833b4`, which merges the native
+Quartermaster hub, `obsclock1` observation timing, 45-country `#CHANMASK`, and
+SYNC-2W v4 firmware support. The firmware reports semantic version `0.4.1` in
+its Quartermaster HELLO. The host requires a release semantic version `>= 0.4.1`
+(rejecting pre-release tags and older versions), locks the negotiated version
+for the life of the connection, and verifies the advertised board (`scout-c5`),
+factory identity, and required capabilities. A version string or saved approval
+marker is not remote attestation of the flash contents.
 
 ## Separate C5 and GPS connections
 
@@ -151,10 +156,25 @@ prerequisites passed at that time. They are checked again when connecting.
 ## Explicit approval after host preparation
 
 Only after a separately reviewed host migration and installation of the
-reviewed Scout firmware, the administrator can approve this profile:
+reviewed Scout firmware (`v0.4.1`), the administrator can optionally build the
+constrained native C worker and approve this profile:
 
 ```sh
-cd /usr/share/APPLaunch/apps/quartermaster && sudo python3 tools/scout_companion_setup.py --approve --firmware-source 6ba6936807d00be159541f8cd64d9cb1192e6c97
+cd /usr/share/APPLaunch/apps/quartermaster && sudo python3 tools/scout_companion_setup.py --build-worker
+cd /usr/share/APPLaunch/apps/quartermaster && sudo python3 tools/scout_companion_setup.py --approve --firmware-source b529da7fcae00802cc6e989720292a28fb4833b4
+```
+
+`--build-worker` compiles `quartermaster/vendor/pingequa_sync2w/qm_sync2w_worker.c`
+with `-O2 -Wall -Wextra -Werror`, runs its offline `--self-test`, and installs
+the root-owned binary and source-bound SHA-256 receipt under
+`/var/lib/quartermaster/scout-companion/`. At runtime `open_port()` verifies
+root ownership, non-writable parent directories, `O_NOFOLLOW`, no SUID/SGID
+bits, and matching source/binary SHA-256 hashes before launching the native C
+worker; if absent or mismatched, it falls back cleanly to the vendored Python
+SYNC-2W v4 worker. To remove an unchanged owned C worker later:
+
+```sh
+cd /usr/share/APPLaunch/apps/quartermaster && sudo python3 tools/scout_companion_setup.py --remove-worker
 ```
 
 Approval checks that applications are closed, no boot trial is pending, the
@@ -242,10 +262,25 @@ then boot with Scout USB empty. Check these stages independently:
 7. USB Wi-Fi addition/removal and C5 connection recovery while other radios
    continue, followed by a multi-hour run and review of saved records.
 
-Host tests, package checks and firmware builds should pass before these
-steps. Physical pass/fail evidence must be recorded separately. Until it is
-available, describe this integration as a candidate rather than established
-replacement support for existing Scout installations.
+Host tests, package checks and firmware builds pass before physical testing.
+Hardware acceptance on CardputerZero with Scout Cap v1.0 running
+`esp32-c5-companion v0.4.1` (`b529da7fcae00802cc6e989720292a28fb4833b4`) has
+been recorded across all seven stages, including a 2-hour (`7,200 s`) top-header
+SYNC-2W v4 soak:
+
+* **Native C SYNC-2W v4 (2-hour soak)**: `58.79 KB/s` half-duplex / `72.34 KB/s`
+  unidirectional at `4.91%` CPU; `48,369` uplink frames and `398,120` polls
+  with `handshakes=1`, `crc_retry=0`, `dl_rst=0`, `pty_drop=0`, `cs_err=0`,
+  `rst=0`; `1,436 / 1,436` `#CLOCK/@T` probes (`5.87 ms` median / `21.29 ms`
+  max RTT); `115,537` concurrent `/dev/serial0` GNSS sentences with `0` errors;
+  8 periodic `#STOP/#START` NimBLE BLE cycles with zero heap drift
+  (`min=40,144 B`, `median=42,660 B`).
+* **Vendored Python SYNC-2W v4 (60 s soak)**: `23.91 KB/s` half-duplex /
+  `28.51 KB/s` unidirectional, `23 / 23` assertions passed with `0` CRC retries
+  and `0` dropped records.
+* **Direct Hub & USB regression**: wireless direct leaf relay `15 / 15`
+  (`257` frames) and detached USB `921600` `44 / 44` passed; `BCM23` stayed
+  `INPUT` throughout.
 
 ## Other C5 boards and future node firmware
 

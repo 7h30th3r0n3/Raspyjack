@@ -136,22 +136,33 @@ class SharedChannels:
                                            "dropped", "plan", "heap"))
             receipts = getattr(link, "_control_evidence", {})
             acknowledged = True
+            plan_ack_gap, start_confirmed = False, False
             for command in ("PLAN", "START"):
                 ack = receipts.get(command)
                 requested = getattr(link, "_shared_requests", {}).get(command)
-                acknowledged &= bool(ack and requested and ack[0] is True and
-                                     ack[4] == manager.recording_generation == requested[1] and
-                                     ack[2] >= requested[2] and
-                                     (command != "PLAN" or ack[1] == str(plan.version) == str(requested[0])) and
-                                     stamp is not None and timestamp >= ack[2] and
-                                     ((stamp[1] - ack[3]) & 0xffffffff) < 0x80000000)
-            operational = bool(fresh and valid_status and acknowledged and status.get("state") == "run" and
-                               status.get("plan") == plan.version and not manager._error(link.node_id) and
-                               set(current) <= set(legal))
+                matched = bool(ack and requested and ack[0] is True and
+                               ack[4] == manager.recording_generation == requested[1] and
+                               ack[2] >= requested[2] and
+                               (command != "PLAN" or ack[1] == str(plan.version) == str(requested[0])) and
+                               stamp is not None)
+                ordered = bool(matched and timestamp >= ack[2] and
+                               ((stamp[1] - ack[3]) & 0xffffffff) < 0x80000000)
+                acknowledged &= ordered
+                if command == "START":
+                    start_confirmed = ordered
+                else:
+                    # Host-only evidence for a duplicate PLAN acknowledgement
+                    # arriving after an already-qualified running STATUS. The
+                    # coordinator may retain its earlier receipt, not this row.
+                    plan_ack_gap = bool(matched and requested[2] <= timestamp < ack[2] <= now and
+                                        0 < ((ack[3] - stamp[1]) & 0xffffffff) < 0x80000000)
+            running = bool(fresh and valid_status and status.get("state") == "run" and
+                           status.get("plan") == plan.version and not manager._error(link.node_id) and
+                           set(current) <= set(legal))
             stopped = receipts.get("STOP")
-            if stopped and stopped[0] is True and stamp is not None and \
-                    ((stamp[1] - stopped[3]) & 0xffffffff) >= 0x80000000:
-                operational = False
+            stopped_after_status = bool(stopped and stopped[0] is True and stamp is not None and
+                                        ((stamp[1] - stopped[3]) & 0xffffffff) >= 0x80000000)
+            operational = running and acknowledged and not stopped_after_status
             scoped = ticket is not None and participant_id in (ticket.targets or {})
             # This saved-source key only replaces its previous legal/user
             # target scope after reconnect. Ownership evidence must still use
@@ -166,6 +177,9 @@ class SharedChannels:
                          "plan_refused": manager.refused.get(link.node_id) == plan.version,
                          "share_generation": ticket.generation if scoped else None,
                          "share_phase": ticket.phase if scoped else "",
+                         "committed_ack_gap": bool(scoped and ticket.phase == "committed" and not link.AIR and
+                                                   running and start_confirmed and plan_ack_gap and
+                                                   not stopped_after_status),
                          "transport_kind": "wireless" if link.AIR else "local"}
             if link.AIR:
                 row.update(manager._wireless_coord.status(link, plan))

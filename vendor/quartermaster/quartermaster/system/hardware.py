@@ -17,6 +17,8 @@ import subprocess
 import threading
 import time
 
+from quartermaster.system import wifi_regulatory
+
 SYS_NET = Path("/sys/class/net")
 # Biscuit node mode's second monitor, not an adapter.
 ANSWERER = re.compile(r"qmack[0-9]")
@@ -284,6 +286,7 @@ def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
             usb_id = "%s:%s" % (_read(usb / "idVendor").lower(), _read(usb / "idProduct").lower())
             product = " ".join(x for x in (_read(usb / "manufacturer"), _read(usb / "product")) if x)
         info = {"bands": [], "monitor": False, "freqs": []}
+        availability = wifi_regulatory.unknown_bands()
         # The Hardware watch asks every few seconds, so what iw said is kept a minute: the bands still follow a Wi-Fi
         # country set meanwhile, and stay while iw cannot answer. A radio plugged in again gets a new phy name, so it
         # is asked again.
@@ -291,18 +294,25 @@ def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
         cached = _phy_info.get(key) if runner is subprocess.run else None
         if cached is not None:
             info = cached[1]
+            availability = info.get("band_availability", availability)
         if (cached is None or time.monotonic() - cached[0] >= PHY_INFO_SECONDS) and phy and shutil.which("iw"):
             try:
                 result = runner(["iw", "phy", phy, "info"], capture_output=True, text=True, errors="replace", timeout=5,
                                 check=False)
                 if result.returncode == 0:
                     info = parse_iw_phy(result.stdout)
+                    availability = wifi_regulatory.parse_band_availability(result.stdout)
+                    info["band_availability"] = availability
                     if runner is subprocess.run:
                         if len(_phy_info) >= 16:
                             _phy_info.clear()
                         _phy_info[key] = (time.monotonic(), info)
+                else:
+                    availability = wifi_regulatory.unknown_bands()
             except (OSError, subprocess.SubprocessError):
-                pass
+                availability = wifi_regulatory.unknown_bands()
+        elif not phy or not shutil.which("iw"):
+            availability = wifi_regulatory.unknown_bands()
         label = USB_ADAPTERS.get(usb_id) or DRIVER_CHIPSETS.get(driver) or product or driver or "Wi-Fi adapter"
         adapters.append({
             "wifi_health": wifi_health.read(name, phy, sys_net=sys_net),
@@ -310,6 +320,9 @@ def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
             "product": product, "chipset": DRIVER_CHIPSETS.get(driver, ""), "label": label,
             "bands": list(info["bands"]), "band_label": band_label(info["bands"]), "monitor": info["monitor"],
             "freqs": list(info.get("freqs") or ()),
+            "band_availability": dict(availability, enabled_counts=dict(availability["enabled_counts"]),
+                                      disabled_counts=dict(availability["disabled_counts"])),
+            "wifi_regulatory": wifi_regulatory.snapshot(phy),
             "radio_id": radio_identity("wifi", base / "device", usb, _read(base / "phy80211" / "macaddress")),
             "_identity_port": str((base / "device").resolve()),
             "mac": _read(base / "address").upper(), "type": _read(base / "type"),

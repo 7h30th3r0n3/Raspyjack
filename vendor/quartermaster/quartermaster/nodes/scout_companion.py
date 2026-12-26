@@ -18,10 +18,18 @@ from quartermaster.system import hardware
 
 TRANSPORT = "scout-gpio-sync2w-v1"
 PORT = "/run/quartermaster/scout-companion"
-SOURCE_COMMIT = "6ba6936807d00be159541f8cd64d9cb1192e6c97"
-FIRMWARE = "0.4.0-rc"
+SOURCE_COMMIT = "b529da7fcae00802cc6e989720292a28fb4833b4"
+FIRMWARE = "0.4.1"
 _REQUIRED = frozenset(("wifi24", "wifi5", "compat", "noled", "espnow", "hub"))
 _OPTIONAL = frozenset(("ble", "coord1", "obsclock1"))
+_SEMVER = re.compile(r"([0-9]|[1-9][0-9]*)\.([0-9]|[1-9][0-9]*)\.([0-9]|[1-9][0-9]*)")
+
+
+def _semver(value):
+    if type(value) is not str:
+        return None
+    matched = _SEMVER.fullmatch(value)
+    return tuple(int(part) for part in matched.groups()) if matched is not None else None
 
 
 @dataclass(frozen=True)
@@ -30,6 +38,7 @@ class CompanionProfile:
     accepted: bool = False
     source_commit: str = SOURCE_COMMIT
     expected_factory_id: str | None = None
+    require_obsclock: bool = False
 
     def valid(self):
         identity = self.expected_factory_id
@@ -42,14 +51,17 @@ class CompanionProfile:
             return False
         identity = hello.get("id")
         caps = hello.get("capabilities", ())
+        reported_ver, min_ver = _semver(hello.get("firmware")), _semver(self.firmware)
         return type(identity) is str and re.fullmatch(r"[0-9a-f]{12}", identity) is not None and \
             identity not in ("000000000000", "ffffffffffff") and \
             (self.expected_factory_id is None or identity == self.expected_factory_id) and \
-            hello.get("protocol") == "1" and hello.get("firmware") == self.firmware and \
+            hello.get("protocol") == "1" and reported_ver is not None and min_ver is not None and \
+            reported_ver >= min_ver and \
             type(hello.get("chip")) is str and re.fullmatch(r"[0-9]{1,2}\.[0-9]{1,2}", hello["chip"]) is not None and \
             (hello.get("flash_mb"), hello.get("psram_mb"), hello.get("board")) == (4, 0, "scout-c5") and \
             isinstance(caps, (tuple, list, frozenset)) and all(type(cap) is str for cap in caps) and \
             len(caps) == len(set(caps)) and _REQUIRED <= set(caps) <= _REQUIRED | _OPTIONAL and \
+            (not self.require_obsclock or "obsclock1" in caps) and \
             hello.get("country") in planner.COUNTRIES and hello.get("state") in ("idle", "run") and \
             type(hello.get("plan")) is int and 0 <= hello["plan"] <= 0xffffffff
 
@@ -187,7 +199,10 @@ class CompanionConnector:
                     port.verified_hello, port.verified_identity = hello_fields, [
                         "I", "1", identity["factory"], identity["legacy"], "efuse6"]
                     port.profile = replace(self.profile, expected_factory_id=hello["id"])
-                    port.verify_hello = port.profile.matches
+                    locked_firmware = hello["firmware"]
+                    port.verify_hello = lambda candidate, profile=port.profile, fw=locked_firmware: (
+                        profile.matches(candidate) and isinstance(candidate, dict) and
+                        candidate.get("firmware") == fw)
                     self.leases.mark_port(PORT, None)
                     self._phase = "connected"
                     return port

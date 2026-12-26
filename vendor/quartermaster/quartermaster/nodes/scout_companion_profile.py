@@ -13,8 +13,8 @@ import stat
 
 MARKER = "etc/quartermaster/scout-companion.json"
 FLOW_MARKER = "etc/quartermaster/scout-gpio.json"
-PROFILE = {"schema": 1, "profile": "cm0-scout-sync2w-v1", "firmware": "0.4.0-rc",
-           "source_commit": "6ba6936807d00be159541f8cd64d9cb1192e6c97"}
+PROFILE = {"schema": 1, "profile": "cm0-scout-sync2w-v1", "firmware": "0.4.1",
+           "source_commit": "b529da7fcae00802cc6e989720292a28fb4833b4"}
 
 
 def companion_reserved(profile, *, cardputer=False):
@@ -75,11 +75,44 @@ def read(root=Path("/"), owner=0):
         return None
 
 
-def approved(*, cardputer=False, root=Path("/"), owner=0):
+def host_ready(*, cardputer=False, root=Path("/")):
+    """Read-only check that the CardputerZero host has released BCM7 for SYNC-2W.
+
+    Never writes boot config, loads or unloads kernel modules, or touches GPIO.
+    Returns (True, "") when ready, else (False, reason).
+    """
+    if cardputer is not True or os.name != "posix":
+        return False, "CardputerZero only"
+    root = Path(root).absolute()
+    if os.path.lexists(root / FLOW_MARKER):
+        return False, "FLOW2 profile is configured"
+    if not (root / "proc/device-tree/model").is_file():
+        return False, "CardputerZero model not verified"
+    from quartermaster.nodes.scout_companion_transport import preflight
+    try:
+        preflight(cardputer=True, root=root, require_power=False)
+    except (OSError, ValueError) as exc:
+        return False, str(exc) or "Top connector host pin setup needed"
+    return True, ""
+
+
+def candidate(*, cardputer=False, root=Path("/")):
+    """Return an unpersisted Companion profile when the host pins are already ready."""
+    ready, _ = host_ready(cardputer=cardputer, root=root)
+    if not ready:
+        return None
+    from quartermaster.nodes.scout_companion import CompanionProfile
+    return CompanionProfile(firmware=PROFILE["firmware"], accepted=True, require_obsclock=True)
+
+
+def approved(*, cardputer=False, root=Path("/"), owner=0, cfg=None):
     if cardputer is not True or os.name != "posix" or type(owner) is not int or owner < 0:
         return None
     value = read(root, owner)
-    if value is None:
-        return None
-    from quartermaster.nodes.scout_companion import CompanionProfile
-    return CompanionProfile(firmware=value["firmware"], accepted=True)
+    if value is not None:
+        from quartermaster.nodes.scout_companion import CompanionProfile
+        return CompanionProfile(firmware=value["firmware"], accepted=True)
+    if isinstance(cfg, dict) and cfg.get("scout_companion_enabled") is True and \
+            cfg.get("top_board", "standard") == "standard":
+        return candidate(cardputer=True, root=root)
+    return None

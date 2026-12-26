@@ -21,6 +21,7 @@ HAT_CODES = (0, 1, 2, 3, 4, 4, 5, 7)
 HOME, ACTIONS = 7, 6
 ACTION_HOLD = 0.6
 INSTALLER = Path(__file__).resolve().parents[2] / "scripts/install_quartermaster.sh"
+INSTALL_RECEIPT = Path("/var/lib/raspyjack/quartermaster-install/pending.json")
 
 
 class LaunchError(Exception):
@@ -70,6 +71,7 @@ def prepare(display, framebuffer):
     user = login_user()
     if not os.access(command[0], os.X_OK):
         raise SetupNeeded(target)
+    check_install_handoff()
     env = {"HOME": user.pw_dir, "USER": user.pw_name, "LOGNAME": user.pw_name,
            "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
     if display == "CARDPUTER_320" and framebuffer:
@@ -206,18 +208,37 @@ def run_hat(command, options, panel, pins, read, *, startup=45):
                 raise
 
 
+def setup_result(code):
+    if code == 73:
+        raise LaunchError("Quartermaster is active.\nSave and quit it.\nThen retry setup.")
+    if code == 75:
+        raise LaunchError("Update installed.\nWaiting for radio cleanup.\nSee payload.log.")
+    if code == 74:
+        raise LaunchError("Setup check failed.\nKeep Quartermaster closed.\nRun setup --repair.")
+    if code:
+        raise LaunchError("Setup failed.\nSee payload.log")
+
+
+def check_install_handoff():
+    try:
+        INSTALL_RECEIPT.lstat()
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise LaunchError("Cannot check update.\nKeep Quartermaster closed.\nSee setup guide.") from error
+    try:
+        result = subprocess.run(["/usr/bin/python3", "-I", str(INSTALLER.with_name("quartermaster_install_guard.py")),
+                                 "check"], stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise LaunchError("Cannot check update.\nKeep Quartermaster closed.\nSee setup guide.") from error
+    setup_result(result.returncode)
+
+
 def install(target, log_path):
     with open(log_path, "ab") as log:
         result = subprocess.run(["/bin/bash", str(INSTALLER), "--target", target],
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
-    if result.returncode == 73:
-        raise LaunchError("Quartermaster is active.\nSave and quit it.\nThen retry setup.")
-    if result.returncode == 75:
-        raise LaunchError("Update installed.\nWaiting for radio cleanup.\nSee payload.log.")
-    if result.returncode == 74:
-        raise LaunchError("Setup check failed.\nKeep Quartermaster closed.\nSee payload.log.")
-    if result.returncode:
-        raise LaunchError("Setup failed.\nSee payload.log")
+    setup_result(result.returncode)
 
 
 def upgrade_target(command):
