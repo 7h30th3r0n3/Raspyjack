@@ -111,6 +111,16 @@ Check the WIKI for more ! https://github.com/7h30th3r0n3/Raspyjack/wiki
     <td><a href="https://shop.m5stack.com/products/m5stack-cardputer-zero?ref=7h30th3r0n3">Buy</a></td>
   </tr>
   <tr>
+    <td><strong>PINGEQUA Scout Cap</strong> <sub>(CardputerZero)</sub></td>
+    <td>ESP32-C5 2.4/5 GHz Wi-Fi + BLE + L86 GNSS top-port expansion cap (use code <code>EVIL5</code> for 5% off)</td>
+    <td><a href="https://collabs.shop/ofcl4f">Buy</a></td>
+  </tr>
+  <tr>
+    <td><strong>PINGEQUA Hydra RF (424 / 824 / 924)</strong> <sub>(CardputerZero)</sub></td>
+    <td>Dual-radio CC1101 Sub-GHz (433 / 868 / 915 MHz) + nRF24L01+ 2.4 GHz expansion cap (use code <code>EVIL5</code> for 5% off)</td>
+    <td><a href="https://collabs.shop/yu8kfp">433 MHz</a> / <a href="https://collabs.shop/7fxkdd">868 MHz</a> / <a href="https://www.pingequa.com/products/cardputer-adv-hydra-rf-924?dt_id=3857457&amp;utm_source=affiliate&amp;ref=7h30th3r0n3">915 MHz</a></td>
+  </tr>
+  <tr>
     <td><strong>LoRa and GPS receivers</strong></td>
     <td>Record Meshtastic and MeshCore packets with an Elecrow MeshStick SX1262, MeshToad E22, USB LoRaPipe, or the CardputerZero LoRa/GPS cap. A separate USB GPS works on CardputerZero and Waveshare DIY. Open Evil-LORA-Tunnel from the reconnaissance or hardware payload menu.</td>
     <td><a href="docs/evil-lora-tunnel.md">Recorder guide</a></td>
