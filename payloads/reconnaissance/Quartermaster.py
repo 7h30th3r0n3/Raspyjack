@@ -210,6 +210,12 @@ def install(target, log_path):
     with open(log_path, "ab") as log:
         result = subprocess.run(["/bin/bash", str(INSTALLER), "--target", target],
                                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT)
+    if result.returncode == 73:
+        raise LaunchError("Quartermaster is active.\nSave and quit it.\nThen retry setup.")
+    if result.returncode == 75:
+        raise LaunchError("Update installed.\nWaiting for radio cleanup.\nSee payload.log.")
+    if result.returncode == 74:
+        raise LaunchError("Setup check failed.\nKeep Quartermaster closed.\nSee payload.log.")
     if result.returncode:
         raise LaunchError("Setup failed.\nSee payload.log")
 

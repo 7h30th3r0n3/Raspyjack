@@ -80,6 +80,12 @@ if installed "$package"; then
 fi
 chmod 0755 "$scratch"
 chmod 0644 "$deb"
+guard=$root/scripts/quartermaster_install_guard.py
+if [ ! -r "$guard" ]; then
+    echo "The Quartermaster setup checks are missing. Update the complete RaspyJack installation." >&2
+    exit 1
+fi
+/usr/bin/python3 -I "$guard" before "$scratch/helper-before.json"
 if ! DEBIAN_FRONTEND=noninteractive /usr/bin/apt-get -y --no-remove --no-install-recommends \
         -o Dpkg::Options::=--force-confold --reinstall install "$deb"; then
     echo "Quartermaster installation failed. Check the Raspberry Pi OS package sources and the apt error above." >&2
@@ -89,4 +95,5 @@ if [ ! -x "$launcher" ]; then
     echo "The Quartermaster launcher is missing after package installation." >&2
     exit 1
 fi
+/usr/bin/python3 -I "$guard" after "$scratch/helper-before.json"
 echo "Quartermaster is installed."

@@ -36,6 +36,14 @@ def menu_functions(names, **namespace):
 
 
 class QuartermasterTests(unittest.TestCase):
+    def test_setup_deferrals_do_not_look_like_successful_launches(self):
+        messages = {73: "Save and quit", 74: "Setup check failed", 75: "Waiting for radio cleanup", 1: "Setup failed"}
+        for code, message in messages.items():
+            with self.subTest(code=code), patch("builtins.open", mock_open()), \
+                    patch.object(launcher.subprocess, "run", return_value=SimpleNamespace(returncode=code)), \
+                    self.assertRaisesRegex(launcher.LaunchError, message):
+                launcher.install("pi", "/unused/payload.log")
+
     def test_joystick_uses_the_live_map_and_never_repeats_confirmation(self):
         held = {13}
         for order in [(6, 19, 5, 26, 13, 21, 20, 16), (19, 6, 26, 5, 13, 16, 20, 21)]:

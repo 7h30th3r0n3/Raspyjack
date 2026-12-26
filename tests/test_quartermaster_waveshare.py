@@ -278,13 +278,18 @@ class WaveshareTests(unittest.TestCase):
     def test_repair_reinstalls_equal_version_but_never_downgrades_or_removes_other_variant(self):
         source = (ROOT / "scripts/install_quartermaster.sh").read_text()
         for target in ("pi", "cardputer"):
-            for version, repair, other, missing, expected, install in (
-                    ("1.5.7", False, False, False, 0, False), ("1.5.7", True, False, False, 0, True),
-                    ("1.5.8", True, False, False, 1, False), ("1.5.8", False, False, False, 0, False),
-                    ("1.5.6", True, False, False, 0, True), ("1.5.7", True, True, False, 1, False),
-                    ("1.5.8", True, False, True, 1, False), ("1.5.8", False, False, True, 1, False),
-                    ("1.5.7", False, False, True, 0, True)):
-                with self.subTest(target=target, version=version, repair=repair, other=other, missing=missing), \
+            for version, repair, other, missing, expected, install, before, after in (
+                    ("1.5.7", False, False, False, 0, False, 0, 0), ("1.5.7", True, False, False, 0, True, 0, 0),
+                    ("1.5.8", True, False, False, 1, False, 0, 0), ("1.5.8", False, False, False, 0, False, 0, 0),
+                    ("1.5.6", True, False, False, 0, True, 0, 0), ("1.5.7", True, True, False, 1, False, 0, 0),
+                    ("1.5.8", True, False, True, 1, False, 0, 0), ("1.5.8", False, False, True, 1, False, 0, 0),
+                    ("1.5.7", False, False, True, 0, True, 0, 0),
+                    ("1.5.6", True, False, False, 73, False, 73, 0),
+                    ("1.5.6", True, False, False, 74, False, 74, 0),
+                    ("1.5.6", True, False, False, 75, True, 0, 75),
+                    ("1.5.6", True, False, False, 74, True, 0, 74)):
+                with self.subTest(target=target, version=version, repair=repair, other=other, missing=missing,
+                                  before=before, after=after), \
                         tempfile.TemporaryDirectory() as folder:
                     root = Path(folder)
                     commands = root / "bin"
@@ -302,7 +307,9 @@ class WaveshareTests(unittest.TestCase):
 
                     # Every mutating installer command is replaced before execution.
                     # Version comparisons still use Debian's real dpkg implementation.
-                    builder = tool("python", 'for out; do :; done\ntouch "$out/package.deb"\nprintf "%s\\n" "$out/package.deb"\n')
+                    builder = tool("python", 'case "$2" in *quartermaster_install_guard.py) '
+                                   f'case "$3" in before) exit {before};; after) exit {after};; esac;; esac\n'
+                                   'for out; do :; done\ntouch "$out/package.deb"\nprintf "%s\\n" "$out/package.deb"\n')
                     deb = tool("dpkg-deb", f'case "$3" in Package) echo {package};; Version) echo 1.5.7;; *) exit 99;; esac\n')
                     apt = tool("apt-get", f'printf "%s\\n" "$*" > "{root / "apt-call"}"\n'
                                f'touch "{app}"\nchmod 0755 "{app}"\n')
@@ -311,6 +318,7 @@ class WaveshareTests(unittest.TestCase):
                          f'*" {package}") echo installed;; *) echo {"installed" if other else "not-installed"};; esac\n')
                     scripts = root / "scripts"
                     scripts.mkdir()
+                    (scripts / "quartermaster_install_guard.py").touch()
                     vendor = root / "vendor/quartermaster/tools"
                     vendor.mkdir(parents=True)
                     (vendor / "build_deb.py").touch()
