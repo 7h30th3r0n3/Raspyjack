@@ -18,7 +18,7 @@ Quartermaster **1.5.6** adds direct links to saved radio logs on CardputerZero a
 2. Open **Logs** and press **Tab** to cycle **All**, **Wi-Fi / BT**, **Aircraft** and **Mesh**. On Waveshare DIY, choose **Type** from the K3 actions menu.
 3. From the aircraft list or **Local Captures**, **U** opens the saved **Aircraft logs**. Local Captures holds separate track/frame files; opening uploads does not convert or send those raw captures.
 4. In **Radio > LoRa**, choose **Saved mesh logs**. **U** also opens them from the live nodes, chat or packet screen.
-5. Open a saved log to read its result for each service. **U** requests an upload. Aircraft and mesh require a WDGWars or Wardrift key; a WiGLE key does not enable those destinations.
+5. For every eligible saved recording, return to the **All** list and choose **Upload all saved** (**U**). To send only one file, highlight it in a filtered list or open its details, then choose **Upload this log**. Aircraft and mesh require a WDGWars or Wardrift key; a WiGLE key does not enable those destinations.
 
 If the filtered list is empty, viewing aircraft or decoded packets alone is not enough. A wardrive must have recorded data after its first usable GPS fix and finished saving. Check the saved-drive summary and any storage warning. AIR/MESH files can exist without a Wi-Fi CSV, and are retained after uploading.
 
@@ -26,9 +26,9 @@ Mesh uploads contain identified node observations, not chat text or arbitrary ra
 
 An accepted receipt confirms delivery to the service, not points. Wardrift mesh results distinguish confirmed nodes from accepted telemetry reports: discovery-only uploads can correctly show zero reports. Aircraft receipts distinguish accepted records from credited aircraft; a confirmed upload can earn zero new credits. Empty or malformed successful HTTP replies remain unconfirmed and retry; explicit refusals remain visible. Check the site's corresponding records when validating a fresh upload.
 
-When WDGWars queues an import, its job ID stays with the saved log. **One Upload press is enough to follow that accepted job:** Quartermaster checks its status automatically, including with **Only when asked** selected and after reopening the app. These follow-up checks finish the file already submitted; they do not authorize sending other waiting files. A queued aircraft batch can finish and continue the remaining batches of that same file. Quartermaster keeps the job ID while processing is unconfirmed and checks it instead of resending queued data.
+When WDGWars queues an import, its job ID stays with the saved log. **One Upload press is enough to follow that accepted job:** Quartermaster checks its status automatically, including with **Only when asked** selected and after reopening the app. The saved manual batch also continues with its other authorized files. A status check does not grant permission for any additional file outside that batch. A queued aircraft batch can finish and continue the remaining batches of that same file. Quartermaster keeps the job ID while processing is unconfirmed and checks it instead of resending queued data.
 
-Healthy queued-job checks start after 5 seconds, then wait 10, 20, 30 and at most 60 seconds between checks. Multiple pending jobs take turns; a long-running job does not prevent another from completing. Connection failures, or a failure at another service in the same pass, use the longer retry schedule below. With **Only when asked**, checks pause after 30 attempts per job if processing is still unconfirmed; **Upload** resumes checks of the same job. A refused key pauses them until the key is repaired. Completed processing and import failures are reported separately; completed processing can still import zero new records. Original files remain on the device.
+Healthy queued-job checks start after 5 seconds, then wait 10, 20, 30 and at most 60 seconds between checks. Multiple pending jobs make progress within bounded worker passes; a long-running job does not prevent another from completing. Connection failures, or a failure at another service in the same pass, use the longer retry schedule below. With **Only when asked**, checks pause after 30 attempts per job if processing is still unconfirmed; **Upload** resumes checks of the same job. A refused key pauses them until the key is repaired. Completed processing and import failures are reported separately; completed processing can still import zero new records. Original files remain on the device.
 
 WDGWars mesh receipts must account for the whole submitted batch before Quartermaster advances to the next batch. An incomplete or inconsistent count stays pending. All-zero counters without an explicit error or duplicate message also remain unconfirmed: a zero rejected count does not mean every node was refused. The server provides aggregate counts, so Quartermaster cannot identify individual unconfirmed rows; a later attempt retries that unresolved batch while preserving every earlier confirmed batch. If the counts exceed the batch size, Quartermaster also leaves the receipt unconfirmed: it cannot safely infer which counters overlap. This can leave a server-processed batch pending until a usable receipt or explicit duplicate confirmation arrives; check the website if it persists. Explicit whole-batch duplicate receipts remain accepted. Merged nodes are shown separately from new nodes.
 
@@ -90,9 +90,15 @@ Keys are stored on the Cardputer in a file only your user can read.
 
 ## When logs are sent
 
-With **Settings > Send logs** on **Automatic** (the default), finished logs are sent whenever the Cardputer is online. A wardrive's log is sent once you stop the wardrive, never while it is still being written. On a very long drive the log is split into parts of 8 MB, and a finished part may be sent while you still drive. With **Only when asked**, press **U** on the Logs screen or on the summary of a wardrive.
+With **Settings > Send logs** on **Automatic** (the default), finished logs are sent whenever the Cardputer is online. A wardrive's log is sent once you stop the wardrive, never while it is still being written. On a very long drive the log is split into parts of 8 MB, and a finished part may be sent while you still drive.
 
-With **Automatic**, if a site cannot be reached, Quartermaster tries again later, waiting longer each time (1, 2, 5, 10 and 15 minutes). With **Only when asked**, a failed submission waits for another Upload press. Already accepted WDGWars jobs use the status-check schedule described above.
+With **Only when asked**, one **Upload all saved** press on **Logs > All** records the currently eligible saved file and destination pairs in the upload history. That request includes Wi-Fi/Bluetooth, AIR and MESH files, each sent only to the supported sites whose keys are configured at that moment. Wi-Fi and Bluetooth share one WiGLE-format file, so they do not need separate presses. An active recording, empty file, local no-fix record or raw viewer capture is not eligible. A confirmed delivery is not sent again, and a damaged-history review hold remains in place.
+
+The batch remains authorized after an app restart. **Only when asked** still excludes recordings saved later and destinations enabled after the press; press **Upload all saved** again to include those. Uploading one selected log authorizes that file only. Previously accepted WDGWars jobs can still have their status checked, without submitting another file outside the selected request.
+
+With **Automatic**, an unreachable site is retried after 1, 2, 5, 10 and then 15 minutes. A manual batch also retries temporary failures with bounded backoff, stopping after five failed attempts for a file and destination. It then waits for another deliberate Upload press. A refused key pauses that destination until it is repaired. Healthy queued or processing responses do not consume this failure allowance: accepted WDGWars jobs use the separate status-check schedule described above. A processing job does not prevent other eligible files in the batch from being submitted.
+
+**Queued: N uploads** counts file and destination pairs, not files or imported networks. A Wi-Fi/Bluetooth log with three configured sites counts as three uploads. The Sites screen shows the next retry time while authorized work remains, and **Checking upload progress at WDGWars** when it is resuming an accepted job. After that job completes, any remaining aircraft batches in the same authorized file can follow. Queued or processing is not a delivery confirmation. If no eligible pair can be admitted, the screen says **No uploads queued. Check log status.** instead of claiming a transfer started. If the queue cannot be saved, uploads pause and **Upload queue could not be saved. Check storage.** appears; repair storage before retrying.
 
 ## Recovering upload history
 
@@ -100,9 +106,11 @@ Quartermaster stores delivery receipts in `uploads.json` beside its `logs` direc
 
 An entry whose delivery or resume position cannot be trusted shows **Upload history needs review**. Other valid entries continue normally. If the entire history cannot be read as JSON, existing recordings are held for review instead of resending the archive; new recordings can still upload. If the original cannot be preserved or read because of a storage error, uploads pause until storage recovers.
 
+Partial-upload progress is tied to the saved file's size and modification time, separately from permission to upload. Changed values or a missing trustworthy binding require review before that progress can be reused; a changed bound file remains held while its values differ. Complete delivery receipts from older versions stay confirmed. Previously accepted WDGWars jobs without a binding can still have their status checked, but an unbound aircraft job cannot automatically submit more parts: its result is retained for review. A matching binding alone never authorizes an upload with **Only when asked**. After checking the site, deliberately retrying a review-held file can start it again and resend previously accepted content.
+
 Check the affected file on the service's website before retrying it from that file's details with **U**. A general Upload press does not clear these review holds. Keep the recovery copy private: it contains saved filenames and service receipt details. Recovery never deletes or rewrites the original recordings.
 
-If a damaged entry still contains a valid WDGWars job ID, its first explicit retry checks **only that job**. The original batch progress stays intact. A completed job cannot establish that the entire file was delivered when its batch history is damaged, so the file remains marked for review. After checking the site's result, another deliberate retry of that individual file starts it again; previously accepted batches may be submitted again. Other held files remain held. An invalid job ID is cleared only by an explicit retry of that file after review.
+If a damaged entry still contains a valid WDGWars job ID and its file binding permits status recovery, its first explicit retry checks **only that job**. The original batch progress stays intact. A completed job cannot establish that the entire file was delivered when its batch history is damaged, so the file remains marked for review. After checking the site's result, another deliberate retry of that individual file starts it again; previously accepted batches may be submitted again. Other held files remain held. An invalid job ID is cleared only by an explicit retry of that file after review.
 
 ## Joining your home Wi-Fi
 
@@ -111,13 +119,22 @@ Logs upload over whatever network the built-in Wi-Fi has joined. To join one, op
 - **OK** on a network asks for its password and joins it. **Peek** in the text box shows what you typed. A saved network joins with its saved password.
 - **D** forgets a network that Quartermaster saved. Networks saved elsewhere, such as in the CardputerZero settings or Raspberry Pi Imager, are left alone.
 - Once it joins, Quartermaster offers to add the network to **Ignored networks**, so your home network is never logged or uploaded.
-- Uploads start as soon as it joins. Saved networks join by themselves later, as before.
+- Automatic uploads and previously authorized manual batches can continue once it joins. Joining Wi-Fi does not authorize future recordings when **Only when asked** is selected. Saved networks join by themselves later, as before.
 - Joining never runs during a wardrive, and only the built-in Wi-Fi is used. USB adapters keep scanning.
 - WPA2 and WPA3 personal networks and open networks can be joined. Enterprise networks cannot.
 
 ## Uploads on the Logs screen
 
-Press **L** on the menu. The line over the list of logs says how the uploads stand, for example "Every log has been sent", "2 uploads waiting" or "Add a key to start uploading". On the right it says **Automatic** or **Manual**, as **Settings > Send logs** is set. **U** uploads now.
+Press **L** on the menu. The line over the list of logs says how the uploads stand, for example "Every log has been sent", "2 uploads waiting" or "Add a key to start uploading". On the right it says **Automatic** or **Manual**, as **Settings > Send logs** is set.
+
+| Where | Upload action |
+| --- | --- |
+| **Logs > All**, **U: Upload all saved** | Queue every eligible saved file for its configured destinations, regardless of which row is highlighted. A highlighted LOCAL row is still excluded from the batch. |
+| **Wi-Fi / BT**, **Aircraft** or **Mesh** filtered list, **U: Upload this log** | Queue only the highlighted saved file. |
+| An individual log's details, **Upload this log** or **Retry this log** | Queue only that file. Retry is shown for a refused entry; confirmed receipts stay confirmed. |
+| **Sites > Upload all saved** or the saved wardrive summary's **Upload now** | Queue all eligible saved files, as on Logs > All. |
+
+A list containing only LOCAL records shows the local-recording explanation and has no Upload action. In a mixed All list, Upload all saved remains available even with a LOCAL row highlighted; LOCAL records are still excluded.
 
 Press **S** for **Sites**. Each site shows:
 
@@ -127,11 +144,16 @@ Press **S** for **Sites**. Each site shows:
 
 | Key on Sites | What it does |
 | --- | --- |
-| **OK** | Upload now |
+| **OK** | Upload all saved |
 | **T** | Test your keys |
 | **K** | Go to Keys |
 
-Open a log on the Logs screen to see what each site did with it, and press **U** to send it again.
+Open a log on the Logs screen to see what each site did with it. Its **U** action sends or retries only that log; it does not resend copies already confirmed by a site.
+
+For aircraft logs, delivery and reward credit are separate. Wardrift can accept an upload and report the number of
+aircraft it parsed while awarding zero aircraft credit. Quartermaster shows these counts separately when the
+service supplies them. A zero Wi-Fi/Bluetooth item count does not reject a confirmed aircraft upload. Missing,
+malformed or incomplete aircraft receipts remain unconfirmed, and the original log stays saved.
 
 Up to 1.4.23, Uploads was a screen of its own, with the tile **Uploads** and the key **U** on the menu. Everything it showed is now on the Logs screen and its Sites.
 
@@ -166,7 +188,7 @@ If a saved log stays orange (**Waiting**), open **Settings > Keys**, highlight t
    ```
 
 4. Look for the correct date and time, **System clock synchronized: yes** and **NTP service: active**. If it still says **no**, wait a minute and run `timedatectl status` again. If it stays unsynchronized, check the internet connection and the OS time service.
-5. Test the saved WiGLE key again. Open **Logs** (**L**). If the file is still waiting, press **U** once to upload. Press **S** for **Sites** or open the log to confirm WiGLE received it. On a Waveshare Pi, hold **K3** in Logs for **Upload now** or **Sites**.
+5. Test the saved WiGLE key again. Open **Logs** (**L**). If the file is still waiting, press **U** once to upload. Press **S** for **Sites** or open the log to confirm WiGLE received it. On a Waveshare Pi, hold **K3** in Logs for **Upload all saved** or **Sites**.
 
 A certificate-date failure leaves the log queued. If the date is correct and the same error persists, the site's certificate may be out of date. Keep certificate verification on. Report the exact message and app version without sharing keys or logs.
 
@@ -180,7 +202,7 @@ A certificate-date failure leaves the log queued. If the date is correct and the
 
 **Entering keys on the Pi.** Move to a key and press **OK**. Then hold **K3** for the keyboard on the screen, or type on a USB keyboard. What you type shows as dots. See [Typing in a text box on a Pi](wardrive.md#typing-in-a-text-box-on-a-pi). On a key, **K3** offers **Test** and **Remove**. Under the list you see whether that key is saved, and what its last test said.
 
-**Uploads on the Logs screen.** On Logs, **K3** offers **Upload now** and **Sites**. The Sites screen shows the CardputerZero layout. **OK** uploads now, and **K3** offers **Test keys** and **Keys**.
+**Uploads on the Logs screen.** In **Logs > All**, **K3** offers **Upload all saved** and **Sites**. Filtered lists and individual log details offer **Upload this log** instead. The Sites screen shows each destination's status. **OK** queues all eligible saved files, and **K3** offers **Test keys** and **Keys**.
 
 **Where the keys are kept.** A ready SD card image keeps them in another folder. See [Files and logs](files.md#on-a-diy-raspberry-pi).
 

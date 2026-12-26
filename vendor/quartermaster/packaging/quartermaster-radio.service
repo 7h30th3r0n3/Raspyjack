@@ -5,7 +5,8 @@ Requires=quartermaster-radio.socket
 [Service]
 Type=simple
 DynamicUser=yes
-User=quartermaster-radiod
+User=quartermaster-radio-helper
+Group=quartermaster-radio-helper
 ExecStart=/usr/bin/python3 -I /usr/lib/quartermaster/radiod.py
 RuntimeDirectory=quartermaster-radiod
 RuntimeDirectoryPreserve=yes

@@ -12,6 +12,7 @@
 #include "freertos/task.h"
 
 #include "chip.h"
+#include "coordination.h"
 #include "node.h"
 #include "profile.h"
 #if NODE_SCOUT_GPIO_POLL_BENCH
@@ -38,6 +39,9 @@ enum { PORT_USB, PORT_UART, PORT_GPIO, PORTS, PORT_UNKNOWN = -1, PORT_SCOUT = -2
 typedef struct {
     char kind;
     uint32_t t;
+#if NODE_OBSERVATION_CLOCK
+    uint32_t clock_generation, observation_start, observation_end;
+#endif
 #if NODE_SCOUT_GPIO_FLOW
     uint32_t epoch, uncertainty;
 #endif
@@ -50,6 +54,10 @@ typedef struct {
             bool ok;
         } a;
         char text[LOG_MAX + 1];
+        char coord_token[17];
+#if NODE_OBSERVATION_CLOCK
+        observation_sample_t clock;
+#endif
         wire_cluster_t c;
         wire_node_t n;
         wire_joiner_t j;
@@ -140,6 +148,21 @@ static void write_rec(const rec_t *r)
     switch (r->kind) {
     case 'W':
         n = proto_wifi(line, sizeof(line), seq++, node_ms() - r->t, &r->w);
+#if NODE_OBSERVATION_CLOCK
+        if (n > 0 && r->clock_generation) {
+            char timed[PROTO_LINE_MAX + 1];
+            int m = node_observation_line(timed, sizeof(timed), r->clock_generation,
+                                          r->observation_start, r->observation_end, line, (size_t)n);
+            if (m < 0) {
+                __atomic_add_fetch(&node.dropped, 1, __ATOMIC_RELAXED);
+                return;
+            }
+            if (m > 0) {
+                memcpy(line, timed, (size_t)m + 1);
+                n = m;
+            }
+        }
+#endif
         break;
     case 'B':
         n = proto_ble(line, sizeof(line), seq++, node_ms() - r->t, &r->b);
@@ -156,6 +179,14 @@ static void write_rec(const rec_t *r)
         n = proto_status(line, sizeof(line), seq++, &s);
         break;
     }
+    case 'Q':
+        n = node_coord_line(line, sizeof(line), r->coord_token);
+        break;
+#if NODE_OBSERVATION_CLOCK
+    case 'T':
+        n = observation_clock_reply(line, sizeof(line), &r->clock);
+        break;
+#endif
     case 'H': {
         proto_hello_t h;
         node_hello(&h);
@@ -235,6 +266,7 @@ static void prepare(pending_t *p, const rec_t *r)
         n = proto_status(line, PROTO_LINE_MAX + 1, seq++, &s);
         break;
     }
+    case 'Q': n = node_coord_line(line, PROTO_LINE_MAX + 1, r->coord_token); break;
     case 'H': {
         proto_hello_t h;
         node_hello(&h);
@@ -393,7 +425,18 @@ static bool scout_command_ok(const char *line, size_t n)
         return false;
     }
     if (strcmp(c.name, "TO") == 0) {
+        if (c.argc >= 2 && strcmp(c.argv[1], "COORD") == 0) {
+            proto_cmd_t remote = c;
+            remote.argc -= 2;
+            for (int i = 0; i < remote.argc; ++i) {
+                remote.argv[i] = c.argv[i + 2];
+            }
+            return coord_args(&remote);
+        }
         return c.argc >= 2 && (strcmp(c.argv[1], "HELLO") == 0 || strcmp(c.argv[1], "PLAN") == 0);
+    }
+    if (strcmp(c.name, "COORD") == 0) {
+        return coord_args(&c);
     }
     static const char *const allowed[] = {"HELLO", "PLAN", "START", "STOP", "HUB", "USB", "PAIR", "ADMIT", "FORGET"};
     for (size_t i = 0; i < sizeof(allowed) / sizeof(allowed[0]); ++i) {
@@ -552,7 +595,7 @@ static bool put(const rec_t *r, TickType_t wait)
         __atomic_add_fetch(&node.dropped, 1, __ATOMIC_RELAXED);
         return false;
     }
-    QueueHandle_t target = r->kind == 'A' || r->kind == 'H' ? control_queue : queue;
+    QueueHandle_t target = r->kind == 'A' || r->kind == 'H' || r->kind == 'Q' ? control_queue : queue;
     if (xQueueSend(target, &owned, wait) == pdTRUE) {
 #else
     if (xQueueSend(queue, r, wait) == pdTRUE) {
@@ -571,6 +614,32 @@ bool uplink_wifi(const proto_wifi_t *w, uint32_t t, TickType_t wait)
 #endif
     return put(&r, wait);
 }
+
+#if NODE_OBSERVATION_CLOCK
+bool uplink_wifi_observation(const proto_wifi_t *w, uint32_t start, uint32_t end,
+                             uint32_t generation, bool known, TickType_t wait)
+{
+    uint32_t span = end - start;
+    rec_t r = {.kind = 'W', .t = start + span / 2, .w = *w,
+               .observation_start = start, .observation_end = end,
+               .clock_generation = known && span < UINT32_C(0x80000000) ? generation : 0};
+    return put(&r, wait);
+}
+
+void uplink_clock(const observation_sample_t *sample)
+{
+    rec_t r = {.kind = 'T', .clock = *sample};
+    /* A correlated sample should not wait behind a full observation batch.
+     * Keep the existing capacity and every admitted observation intact. */
+    if (xQueueSendToFront(queue, &r, 0) == pdTRUE) {
+        if (node.role == ROLE_AIR) {
+            air_clock_queued();
+        }
+    } else {
+        __atomic_add_fetch(&node.dropped, 1, __ATOMIC_RELAXED);
+    }
+}
+#endif
 
 #if NODE_SCOUT_GPIO_FLOW
 bool uplink_wifi_interval(const proto_wifi_t *w, uint32_t start, uint32_t end, TickType_t wait)
@@ -619,6 +688,13 @@ void uplink_hello(void)
 void uplink_status(void)
 {
     rec_t r = {.kind = 'S'};
+    put(&r, pdMS_TO_TICKS(100));
+}
+
+void uplink_coord(const char *token)
+{
+    rec_t r = {.kind = 'Q'};
+    snprintf(r.coord_token, sizeof(r.coord_token), "%s", token);
     put(&r, pdMS_TO_TICKS(100));
 }
 

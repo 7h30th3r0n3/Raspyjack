@@ -7,6 +7,7 @@ stays silent until they are switched on. Whatever this app switches on, it switc
 from pathlib import Path
 import re
 import threading
+import time
 
 RAILS = (Path("/sys/class/leds/ext_5v_out/brightness"), Path("/sys/class/leds/grove_5v_out/brightness"))
 SUPPLIES = Path("/sys/class/power_supply")
@@ -59,8 +60,14 @@ class Rails:
         self.paths = [Path(path) for path in paths]
         self.keep = keep
         self._original = {}
+        self._switched_at = {}
         self._users = {}
         self._lock = threading.Lock()
+
+    def switched_on_at(self, path):
+        """Monotonic timestamp when this Rails instance switched path on from 0, else None."""
+        with self._lock:
+            return self._switched_at.get(Path(path))
 
     def on(self, user="gps", paths=None):
         """Switch on every supply that is off. True when one was switched on just now."""
@@ -75,6 +82,7 @@ class Rails:
                     if value == "0":
                         path.write_text("1")
                         self._original[path] = value
+                        self._switched_at[path] = time.monotonic()
                         self._users.setdefault(path, set()).add(user)
                         switched = True
                 except OSError:
@@ -118,6 +126,7 @@ class Rails:
                 except OSError:
                     pass
                 self._original.pop(path, None)
+                self._switched_at.pop(path, None)
                 self._users.pop(path, None)
 
     def restore_all(self):

@@ -74,6 +74,8 @@ def _contains(haystack, needle):
 _AXON_WORD = re.compile(r"(?<![a-z0-9])(?:axon|bodyworn)", re.I | re.ASCII)
 _BODYWORN_WORD = re.compile(r"(?<![a-z0-9])bodyworn", re.I | re.ASCII)
 _FLOCK_WORD = re.compile(r"(?<![a-z0-9])(?:flock|penguin|pigvision)", re.I | re.ASCII)
+# The advertised bridge names have a four-hex suffix. Names are only weak evidence.
+_WARDRIVER_NAME = re.compile(r"(?:WardriveESP|iosESP)-[0-9a-f]{4}", re.I | re.ASCII)
 
 
 def safe_text(raw):
@@ -219,6 +221,8 @@ def named(name, base):
     if _equal_name(name, "flock noir") or _named_prefix(name, "dragon detector"):
         return (base, NONE, "detector dashboard, not a camera")
     if base == "Ble":
+        if _WARDRIVER_NAME.fullmatch(name):
+            return ("Wardriver", LOW, "advertised name; spoofable")
         serial = len(name) == 10 and name.isdigit() and name.isascii()
         if _fs_name(name) or serial or _equal_name(name, "FS Ext Battery") or _FLOCK_WORD.search(name):
             return ("Flock", LOW, "Flock/battery name match; arbitrary names are unverified")
@@ -648,6 +652,12 @@ _DULT = bytes((0x85, 0x2a, 0x9f, 0x57, 0xc5, 0x2a, 0xed, 0x88, 0x26, 0xc2, 0xf4,
 _HEYCYAN = bytes.fromhex("7905fff0b5ce4e99a40f4b1e122d00d0")[::-1]
 # Bluetooth company IDs of camera makers, from the Bluetooth SIG list.
 CAMERA_COMPANIES = {0x0c19: "Arlo", 0x0e25: "Hikvision", 0x05a1: "Yi", 0x02f2: "GoPro"}
+# SquachWatch-CYD signatures at 8b1a456, GPL-3.0. Member identifiers also occur on
+# door stations, sensors and accessories; they do not establish a camera model.
+CAMERA_MEMBER_COMPANIES = {0x0d5b: "Axis", 0x10d7: "Insta360"}
+CAMERA_MEMBER_SERVICES = {0xfd3a: "Verkada", 0xfd3b: "Verkada", 0xfc2c: "Verkada",
+                          0xfea6: "GoPro", 0xfea5: "GoPro", 0xfc2d: "Insta360", 0xfc2e: "Insta360",
+                          0xfc2f: "Insta360", 0xfc30: "Insta360"}
 
 
 def _assigned_uuid16(d, width):
@@ -695,7 +705,7 @@ def parse_ble(p, adv_length=0):
                        "axon_service", "smarttag", "biscuit", "flock_service", "snap", "snap_service", "vuzix",
                        "chipolo", "axon_bwc", "raven", "tile", "google", "ibeacon", "serial", "fox",
                        "google_service", "drone_service", "apple_pairing", "ibeacon_extra", "sonos",
-                       "camera_company", "findmy_near", "airtag_unpaired", "siri", "lovense", "realtek", "uart",
+                       "camera_company", "camera_member", "findmy_near", "airtag_unpaired", "siri", "lovense", "realtek", "uart",
                        "kiiroo", "lovespouse", "lovense_maker", "svakom", "heycyan"), False)
     raven_services, name, drone, company, toy = 0, "", None, None, None
     beacon = owner = None
@@ -716,6 +726,8 @@ def parse_ble(p, adv_length=0):
         s["google_service"] |= uuid == 0xfeaa
         s["drone_service"] |= uuid == 0xfffa
         s["sonos"] |= uuid == 0xfe07
+        if uuid in CAMERA_MEMBER_SERVICES:
+            s["camera_member"] = s["camera_member"] or CAMERA_MEMBER_SERVICES[uuid]
         s["uart"] |= uuid == 0xfff0
         s["kiiroo"] |= uuid == 0x1900
         if 0x3100 <= uuid <= 0x3500 and not uuid & 0xff:
@@ -743,6 +755,8 @@ def parse_ble(p, adv_length=0):
             s["sonos"] |= cid == 0x05a7
             if cid in CAMERA_COMPANIES:
                 s["camera_company"] = CAMERA_COMPANIES[cid]
+            if cid in CAMERA_MEMBER_COMPANIES:
+                s["camera_member"] = s["camera_member"] or CAMERA_MEMBER_COMPANIES[cid]
             s["realtek"] |= cid == 0x005d
             s["lovespouse"] |= cid == 0x00ff and d[2:10] == _LOVESPOUSE
             s["lovense_maker"] |= cid == 0x026c and d[2:4] == b"\xff\x21"
@@ -905,6 +919,9 @@ def parse_ble(p, adv_length=0):
             match = ("Drone", LOW, "FFFA service; no valid aircraft Remote ID decoded")
         elif s["apple_pairing"]:
             match = ("Tracker", LOW, "Apple advert of an AirTag's size; may be another Find My accessory")
+    # A broad member identifier must not replace a more specific existing signature.
+    if s["camera_member"] and match[1] < MEDIUM:
+        match = ("Camera", MEDIUM, "%s camera-vendor identifier; model/recording unknown" % s["camera_member"])
     return {"valid": True, "name": name, "company": company, "match": match, "drone": drone, "beacon": beacon,
             "owner": owner, "serial": numeric and company is None and match[0] == "Flock" and match[1] == LOW}
 
@@ -1003,6 +1020,7 @@ def _with_axon(current, signals):
 
 
 _FAMILY_CATEGORY = {"Flock": "flock", "Alpr": "alpr", "Axon": "axon", "IBeacon": "ibeacon", "Ring": "ring",
+                    "Wardriver": "hacker",
                     "Camera": "camera", "Drone": "drone", "SmartTag": "samsung_tag", "GoogleTag": "google_tag",
                     "Tile": "tile", "Meta": "glasses", "Raven": "raven", "Skimmer": "skimmer",
                     "Pineapple": "hacker", "Pwnagotchi": "hacker", "Nyanbox": "hacker", "Halehound": "hacker",
@@ -1042,6 +1060,8 @@ def _result(match, drone=None, beacon=None):
     elif category == "listener":
         vendor = "Sonos" if "Sonos" in evidence else "Apple" if "Siri" in evidence else \
             "Google" if "Google" in evidence else ""
+    elif " camera-vendor identifier;" in evidence:
+        vendor = evidence.split(" camera-vendor identifier;", 1)[0]
     elif "OUI" in evidence or "product unverified" in evidence:
         cut = [i for i in (evidence.find(" OUI"), evidence.find(";")) if i >= 0]
         vendor = evidence[:min(cut)] if cut else evidence

@@ -6,6 +6,7 @@ from quartermaster.system.language import count_message, join_messages, message 
 from quartermaster.alerts import drive_watch, recon, tones
 from quartermaster.system import config
 from quartermaster.ui import icons
+from quartermaster.ui.wifi_text import network_title, radio_details
 from quartermaster.ui.recon_text import (category_label, category_name, category_short, confidence_name,
                                           confidence_short, evidence_text, flood_title, recon_error, tone_name)
 from quartermaster.ui.gfx import (ALARM_FILL, AMBER, BANNER_TEXT, BG, CONTENT_BOTTOM, CYAN, FAINT, GLASS_FILL, GOLD,
@@ -53,7 +54,7 @@ def away(here, there):
 def device_title(device):
     name = device.get("name") or ""
     if device["transport"] == "wifi":
-        return name or ui_message("(hidden network)")
+        return network_title(name, device.get("previous_name"), device.get("address"))
     return name or device.get("vendor") or (device.get("category") and category_label(device["category"], device.get("label"))) or device["address"]
 
 
@@ -183,7 +184,9 @@ class Recon(Screen, ListMixin):
             c.text((x, yy + 3), "W" if wifi else "B", font("monob", 8), GOLD if wifi else CYAN)
             x += 10
             title = ui_message("FOLLOWING  %s") % device_title(device) if device.get("follow") else device_title(device)
-            c.text((x, yy + 2), title, font("ui", 10), RED if device.get("follow") else FAINT if stale else TEXT,
+            historical = wifi and not device.get("name") and bool(device.get("previous_name"))
+            c.text((x, yy + 2), title, font("ui", 10),
+                   RED if device.get("follow") else FAINT if stale else MUTED if historical else TEXT,
                    width=W - x - 98)
             if device.get("category"):
                 grade_dots(c, W - 96, yy + 4, device.get("confidence", 0))
@@ -260,7 +263,8 @@ class Recon(Screen, ListMixin):
                 c.select(y, row - 2, x0=4, x1=ui.size - 6)
             rssi = device.get("rssi")
             signal = fmt_rssi(rssi) + (" dBm" if rssi is not None else "")
-            c.text((9, y), device_title(device), ui.body, FAINT if age > 60 else TEXT,
+            historical = device["transport"] == "wifi" and not device.get("name") and bool(device.get("previous_name"))
+            c.text((9, y), device_title(device), ui.body, FAINT if age > 60 else MUTED if historical else TEXT,
                    width=ui.size - c.text_width(signal, ui.small) - 24)
             c.text_right(ui.size - 9, y + 2, signal, ui.small, FAINT if age > 60 else rssi_color(rssi))
             transport = "Wi-Fi" if device["transport"] == "wifi" else ui_message("Bluetooth")
@@ -272,6 +276,9 @@ class Recon(Screen, ListMixin):
                 confidence = confidence_short(device.get("confidence", recon.LOW))
                 words += ui_message(" · %s · %s") % (category_short(category), confidence)
                 tint = CATEGORY_COLOR.get(category, MUTED)
+            elif device["transport"] == "wifi" and not device.get("name"):
+                words = radio_details(device.get("band"), device.get("channel"), device.get("security"),
+                                      device.get("rssi"))
             last = ago(age)
             c.text((9, y + 16), words, meta, tint, width=ui.size - c.text_width(last, meta) - 24)
             c.text_right(ui.size - 9, y + 16, last, meta, MUTED)
@@ -348,9 +355,18 @@ class ReconDetail(Details):
         if device.get("follow"):
             rows.append((ui_message("Following"), ui_message("Heard at several places you have been, over ten minutes or more"), RED))
         if device["transport"] == "wifi":
-            radio = (device.get("channel") or "?", device.get("frequency") or "?", device.get("security") or "?")
-            rows += [(ui_message("Name"), device.get("name") or ui_message("(hidden)")), (ui_message("Address"), device["address"]),
-                     (ui_message("Channel"), "%s  ·  %s MHz  ·  %s" % radio)]
+            rows.append((ui_message("Name"), device.get("name") or ui_message("(hidden)")))
+            if not device.get("name"):
+                if device.get("previous_name"):
+                    rows += [("", ui_message("Previously seen as: %s") % device["previous_name"], MUTED),
+                             ("", ui_message("Remembered name; not confirmed now."), MUTED)]
+                else:
+                    rows.append(("", ui_message("No network name is available for this access point."), MUTED))
+            rows += [("BSSID", device["address"]),
+                     (ui_message("Band"), "%s GHz" % (device.get("band") or "?")),
+                     (ui_message("Channel"), "%s  ·  %s MHz" % (device.get("channel") or "?",
+                                                               device.get("frequency") or "?")),
+                     (ui_message("Security"), device.get("security") or "?")]
         else:
             rows += [(ui_message("Name"), device.get("name") or "—"),
                      (ui_message("Address"), ui_message("%s (%s)") % (device["address"], ADDRESS_KIND.get(device.get("address_type"), "?")))]

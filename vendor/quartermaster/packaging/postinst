@@ -9,6 +9,33 @@
 # The helper's socket waits for the first connection; nothing listens in monitor mode until
 # Deep scan is turned on in Settings and a wardrive or Recon starts.
 set -e
+# The system bus must resolve this service identity without dynamic-user NSS.
+# Keep the account separate from the login users and from the old dynamic name.
+helper=quartermaster-radio-helper
+if ! getent passwd "$helper" >/dev/null; then
+    if getent group "$helper" >/dev/null; then
+        echo "Quartermaster helper group exists without its service account; installation stopped." >&2
+        exit 1
+    fi
+    adduser --system --group --no-create-home --home /nonexistent --shell /usr/sbin/nologin "$helper"
+fi
+# Only a local, nonlogin system account with its private primary group is accepted.
+# Never modify or reuse an unrelated account that happens to have the same name.
+helper_entry=$(getent -s files passwd "$helper") || exit 1
+helper_gid=$(printf '%s\n' "$helper_entry" | awk -F: '
+    NR == 1 && NF == 7 && $1 == "quartermaster-radio-helper" &&
+    $3 ~ /^[0-9]+$/ && $3 > 0 && $3 < 1000 &&
+    $4 ~ /^[0-9]+$/ && $4 > 0 && $4 < 1000 &&
+    $6 == "/nonexistent" && $7 == "/usr/sbin/nologin" { valid=1; gid=$4; next }
+    { valid=0 }
+    END { if (NR != 1 || !valid) exit 1; print gid }
+') || { echo "Quartermaster helper account is not a dedicated nonlogin system account." >&2; exit 1; }
+helper_group=$(getent -s files group "$helper") || exit 1
+printf '%s\n' "$helper_group" | awk -F: -v gid="$helper_gid" '
+    NR == 1 && NF == 4 && $1 == "quartermaster-radio-helper" && $3 == gid && $4 == "" { valid=1; next }
+    { valid=0 }
+    END { if (NR != 1 || !valid) exit 1 }
+' || { echo "Quartermaster helper group does not match its dedicated service account." >&2; exit 1; }
 if ! getent group quartermaster-radio >/dev/null; then
     addgroup --system quartermaster-radio
 fi

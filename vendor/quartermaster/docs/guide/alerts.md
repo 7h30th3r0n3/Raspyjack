@@ -2,6 +2,10 @@
 
 [Back to the guide](README.md)
 
+The [December 19 passive detection review](detection-review.md) lists additional
+vendor signatures, their confidence limits, and ambiguous rules deliberately left
+out. These additions use existing categories and do not turn on Monitor mode.
+
 Quartermaster can warn you about cameras, trackers and other gear it hears. There are two ways:
 
 - **Drive Alerts** run during a normal wardrive, from what the wardrive already hears. They use no radio of their own and never change your logs. The one exception is LoRaWAN: when **LoRaWAN networks** is on, the Cap LoRa-1262 adds a 30-second LoRaWAN turn to its listening, which leaves a little less time for Meshtastic and MeshCore.

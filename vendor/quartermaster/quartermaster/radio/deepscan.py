@@ -20,7 +20,7 @@ import queue
 import threading
 import time
 
-from quartermaster.radio import helper_client, planner
+from quartermaster.radio import channel_priority, helper_client, planner
 from quartermaster.system import faults
 
 DRIVERS = frozenset({"mt7921u", "mt7925u", "mt76x2u", "mt76x0u", "rtw88_8822bu", "rtw88_8821cu", "ath9k_htc"})
@@ -37,6 +37,7 @@ CAPTURE_BUDGET = 18.0
 OVERHEAD = 1.5
 PSC6 = tuple(range(5, 234, 16))
 LOOK6 = 150
+POPULAR_DWELL, POPULAR_EXTRA_MS, MONITOR_CYCLE_MS = 250, 600, 12000
 STAGGER = 1.5
 CALM = 6
 MOVED_FOR = 30.0
@@ -405,7 +406,7 @@ class FullBandPlan(HopPlan):
         self.independent = independent
         self.visited_by_radio = {}
 
-    def build_all(self):
+    def build_all(self, preferred=(), weighted_radios=()):
         if self.independent:
             # A diagnostic sweep lets each antenna visit its whole list, rather than sharing that list.
             out, kept = {}, {}
@@ -441,6 +442,21 @@ class FullBandPlan(HopPlan):
             load[vif] += dwell + SWITCH_MS
             self.visited[freq] = self.round
         self.round += 1
+        preferred, weighted_radios = set(preferred), set(weighted_radios)
+        for vif, steps in out.items():
+            if vif not in weighted_radios:
+                continue
+            extra = min(POPULAR_EXTRA_MS, max(0, MONITOR_CYCLE_MS - sum(d + SWITCH_MS for _, d in steps)))
+            candidates = [index for index, (freq, dwell) in enumerate(steps)
+                          if freq in preferred and dwell < POPULAR_DWELL]
+            if not candidates:
+                continue
+            offset = (self.round - 1) % len(candidates)
+            for index in candidates[offset:] + candidates[:offset]:
+                freq, dwell = steps[index]
+                added = min(extra, POPULAR_DWELL - dwell)
+                steps[index] = freq, dwell + added
+                extra -= added
         return out
 
 
@@ -497,6 +513,7 @@ class DeepScan:
         self.timers = True
         self.tuned = []
         self.tuning = {}
+        self.tuning_owner = None
         self.eased = set()
         self.stats = {}
         self.counts = {"flock": 0, "deauth": 0, "networks": 0}
@@ -524,6 +541,34 @@ class DeepScan:
         self._metrics_at = None
         self._coverage_at = None
         self._metrics_supported = True
+        self._channel_history = None
+        self._dwell_listener = None
+        self._dwell_slow = set()
+
+    def configure_channel_history(self, logs, *, active=lambda path: False):
+        """Prepare optional history without reading logs on an activity or scan callback."""
+        if (self._channel_history is None and not self._stop.is_set() and self.cfg.get("deep_scan") and
+                self.usb_mode and not self.debug and self.cfg.get("wifi_channel_priority") in ("popular", "coordinated")):
+            self._channel_history = channel_priority.History(logs, active=active)
+
+    def _monitor_preferences(self):
+        if self._channel_history is None or self._stop.is_set():
+            return (), ()
+        self._channel_history.start()
+        profile = self._channel_history.snapshot()
+        if profile is None:
+            return (), ()
+        permitted = {freq for entry in self.listeners.values() for freq in entry["freqs"] or ()}
+        learned = {freq for freq, score in profile.scores if score > 0}
+        preferred = tuple(freq for freq in profile.preferred(permitted) if freq in learned)
+        candidates = set(self.listeners) - self._dwell_slow
+        if self.cfg.get("wifi_channel_priority") == "coordinated":
+            if len(self.listeners) < 2 or not candidates:
+                return (), ()
+            if self._dwell_listener not in candidates:
+                self._dwell_listener = min(candidates)
+            candidates = {self._dwell_listener}
+        return preferred, candidates
 
     @property
     def vif(self):
@@ -536,6 +581,11 @@ class DeepScan:
         return None
 
     def open(self):
+        if self.tuning_owner is not None:
+            # The individual managed scan leases own their helper sessions.
+            # Opening an idle legacy session consumes capacity and creates an
+            # unnecessary second lifetime for the same saved preference.
+            return False
         if not wanted(self.cfg):
             return False
         self.client, self.state, self.detail = self._connect()
@@ -697,7 +747,10 @@ class DeepScan:
         """Each monitor's steps to the helper. Returns the monitors whose plan was refused."""
         if self.plan is None:
             return []
-        if isinstance(self.plan, (SplitPlan, FullBandPlan)):
+        if isinstance(self.plan, FullBandPlan):
+            preferred, weighted = self._monitor_preferences()
+            plans = self.plan.build_all(preferred, weighted)
+        elif isinstance(self.plan, SplitPlan):
             plans = self.plan.build_all()
         else:
             plans = {self.vif: self.plan.build()}
@@ -717,6 +770,8 @@ class DeepScan:
                 continue
             self.steps[vif] = steps
             measured = reply.get("cycle_ms") if isinstance(reply, dict) else None
+            if isinstance(measured, (int, float)) and measured > MONITOR_CYCLE_MS:
+                self._dwell_slow.add(vif)
             cycles.append(max(HopPlan.cycle_seconds([(f, d) for f, _, d in steps]),
                               measured / 1000.0 if isinstance(measured, (int, float)) else 0.0))
         self._plan_at = time.monotonic()
@@ -951,7 +1006,45 @@ class DeepScan:
         except (helper_client.HelperError, queue.Full):
             pass
 
+    def delegate_tuning(self, owner):
+        """The coordinated session owns tuning from startup through recovery."""
+        if owner is not None and not owner.incompatible:
+            self.tuning_owner = owner
+
+    def tuned_names(self):
+        if self.tuning_owner is not None:
+            return [name for name, state in self.tuning_owner.tuning_status().items()
+                    if state.get("state") == "applied"]
+        return list(self.tuned)
+
+    def reset_port(self, port):
+        """Retain Power guard's existing checked reset without a second tuning owner."""
+        if self._stop.is_set():
+            return False
+        client, temporary = self.client, False
+        if client is None:
+            if self.tuning_owner is None:
+                return None
+            client, state, _ = self._connect()
+            if client is None:
+                # Capacity/transport errors are temporary; Power guard must
+                # not permanently mark this physical port unsupported.
+                return None if state in ("missing", "no_group") else False
+            temporary = True
+        try:
+            if self._stop.is_set():
+                return False
+            client.request("usb_reset", port=port)
+        except helper_client.HelperError as exc:
+            return None if "unknown command" in str(exc) else False
+        finally:
+            if temporary:
+                client.close()
+        return True
+
     def tune(self, adapters):
+        if self.tuning_owner is not None:
+            return
         if self.client is None or not self.cfg.get("radio_tuning"):
             return
         for a in adapters:
@@ -967,6 +1060,8 @@ class DeepScan:
 
     def ease(self, name):
         """Undo Radio tuning on one adapter while it stays plugged in, as USB power runs short."""
+        if self.tuning_owner is not None:
+            return self.tuning_owner.ease_tuning(name)
         if self.client is None or name not in self.tuned:
             return False
         try:
@@ -1238,6 +1333,8 @@ class DeepScan:
             except Exception:
                 faults.note("Saving USB monitor debug measurements")
         self._stop.set()
+        if self._channel_history is not None:
+            self._channel_history.close()
         self._stop_monitor()
         self.joining = {}
         for name in self.tuned[::-1]:
@@ -1279,7 +1376,12 @@ class DeepScan:
         return {"state": self.state, "detail": self.detail, "monitor": self.monitor, "vif": self.vif,
                 "reasons": dict(self.roles.get("reasons", {})), "unavailable": self.roles.get("unavailable", ""),
                 "stats": dict(self.stats), "counts": dict(self.counts), "error": self.error, "debug": self.debug,
-                "tuning": dict(self.tuning), "plan": self.cfg.get("deep_scan_plan", "balanced"),
+                "tuning": (self.tuning_owner.tuning_status() if self.tuning_owner is not None else dict(self.tuning)),
+                "plan": self.cfg.get("deep_scan_plan", "balanced"),
+                "dwell_policy": "independent-popular" if self._channel_history is not None else "unchanged",
+                "dwell_weighted_channels": sum(dwell > LOOK6 for steps in self.steps.values() for _, _, dwell in steps)
+                    if isinstance(self.plan, FullBandPlan) else 0,
+                "dwell_cycle_budget_ms": MONITOR_CYCLE_MS if self._channel_history is not None else 0,
                 "level": self.level, "all": self.all_mode, "listeners": listeners, "cap": self.cap,
                 "paused": sorted(self.paused), "joining": sorted(self.joining), "dropped": self.dropped,
                 "joined": self.joined, "queue_dropped": self.forward_dropped, "coverage": list(self.coverage),

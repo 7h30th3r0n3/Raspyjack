@@ -10,12 +10,105 @@ import threading
 import time
 
 from quartermaster import __version__
+from quartermaster.system.process_health import ProcessHealth
+from quartermaster.system.scan_status import SCAN_OUTCOMES, checked_failure
 
 MAX_RADIOS = 16
 MAX_BYTES = 64 * 1024
 MAX_DEPTH = 12
 MAX_FREQUENCIES = 512
 COUNTERS = ("observations", "new", "with_fix", "without_fix", "filtered", "waiting", "late", "errors")
+CHANNEL_PRIORITY_STATES = ("no-history", "incompatible", "no-adapter", "pending", "active", "failed", "stopped")
+SHARED_REASON_CODES = frozenset(("handoff-timeout", "node-expired", "scope-changed", "ownership-timeout",
+                                "inventory-unavailable", "scan-failed", "plan-rejected", "invalid-receipt",
+                                "invalid-plan", "capacity-limit", "owner-changed", "retry-exhausted"))
+SHARED_RECOVERY_STATES = frozenset(("restoring", "stabilizing", "backoff", "retrying", "exhausted", "terminal"))
+
+
+def shared_recovery_snapshot(status):
+    """Retain only fixed recovery codes and bounded counts, never exception text."""
+    if not isinstance(status, dict) or status.get("policy") != "shared":
+        return {}
+    out = {}
+    for key, allowed in (("reason_code", SHARED_REASON_CODES), ("recovery_state", SHARED_RECOVERY_STATES)):
+        value = status.get(key)
+        if isinstance(value, str) and value in allowed:
+            out[key] = value
+    attempts, limit = status.get("recovery_attempts"), status.get("recovery_max_attempts")
+    if type(attempts) is int and type(limit) is int and 0 <= attempts <= limit <= 3:
+        out.update(recovery_attempts=attempts, recovery_max_attempts=limit)
+    remaining = status.get("recovery_remaining_seconds")
+    if type(remaining) in (int, float) and 0 <= remaining <= 300 and math.isfinite(remaining):
+        out["recovery_remaining_seconds"] = round(remaining, 1)
+    return out
+
+
+def channel_priority_snapshot(status):
+    """Keep bounded optional scheduling evidence, never radio or observation identities."""
+    if not isinstance(status, dict) or status.get("state") not in CHANNEL_PRIORITY_STATES:
+        return None
+    out = {"state": status["state"]}
+    if status.get("policy") == "coordinated":
+        out["policy"] = "coordinated"
+        age = status.get("anchor_age_seconds")
+        if type(age) in (int, float) and 0 <= age <= 31_536_000 and math.isfinite(age):
+            out["anchor_age_seconds"] = round(age, 1)
+    if status.get("policy") == "shared":
+        out["policy"] = "shared"
+        mode = status.get("visit_mode")
+        if isinstance(mode, str) and mode in ("auto", "popular", "coordinated"):
+            out["visit_mode"] = mode
+        priority, full = status.get("priority_usb_participant_count"), status.get("full_usb_participant_count")
+        if (type(priority) is int and type(full) is int and 0 <= priority <= 32 and 0 <= full <= 32
+                and priority + full <= 32 and (priority + full == 0 or
+                    status.get("state") == "active" and status.get("phase") == "shared")):
+            out.update(priority_usb_participant_count=priority, full_usb_participant_count=full)
+        out.update(shared_recovery_snapshot(status))
+        if status.get("phase") in ("preparing", "expanding", "settling", "shared", "recovering", "restoring", "ordinary", "independent"):
+            out["phase"] = status["phase"]
+        # Counts describe the plan, not RF coverage. Never copy assignment
+        # interfaces, node identifiers, frequency lists or free-form reasons.
+        for key in ("participant_count", "fixed_participant_count", "usb_participant_count", "node_participant_count",
+                    "internal_scan_independent_count"):
+            value = status.get(key)
+            if type(value) is int and 0 <= value <= 32:
+                out[key] = value
+        for key, limit in (("uncovered_channels", MAX_FREQUENCIES), ("generation", 2_147_483_647),
+                           ("independent_participant_count", 64), ("quarantined_participant_count", 32),
+                           ("recovering_participant_count", 64), ("topology_epoch", 2_147_483_647),
+                           ("popular_channel_count", 9)):
+            value = status.get(key)
+            if type(value) is int and 0 <= value <= limit:
+                out[key] = value
+        if type(status.get("popular_history_ready")) is bool:
+            out["popular_history_ready"] = status["popular_history_ready"]
+        if type(status.get("internal_background_uncontrolled")) is bool:
+            out["internal_background_uncontrolled"] = status["internal_background_uncontrolled"]
+        if status.get("independent_count_known", True) is not True:
+            out["independent_count_known"] = False
+            out.pop("independent_participant_count", None)
+    if status.get("phase") in ("full", "priority"):
+        out["phase"] = status["phase"]
+    for key in ("full_sweeps", "priority_sweeps", "priority_passes", "history_channels"):
+        value = status.get(key)
+        if type(value) is int and 0 <= value <= 1_000_000:
+            out[key] = value
+    age = status.get("full_age_seconds")
+    if type(age) in (int, float) and 0 <= age <= 31_536_000 and math.isfinite(age):
+        out["full_age_seconds"] = round(age, 1)
+    if type(status.get("history_truncated")) is bool:
+        out["history_truncated"] = status["history_truncated"]
+    failure = checked_failure({"phase": status.get("failure_phase"), "category": status.get("failure_category")})
+    if failure:
+        out["failure_phase"], out["failure_category"] = failure["phase"], failure["category"]
+    restored = (status.get("ordinary_restored") is True or status.get("reason") ==
+                "Popular channels unavailable; ordinary scans restored")
+    if status.get("policy") == "shared":
+        restored = (status.get("ordinary_restored") is True and status.get("state") == "failed" and
+                    status.get("phase") == "ordinary")
+    if restored:
+        out["ordinary_restored"] = True
+    return out
 
 
 def radio_info(adapter):
@@ -85,6 +178,17 @@ def _report(found):
         if not isinstance(found["version"], str) or len(found["version"]) > 64:
             raise ValueError("Invalid performance version")
         clean["version"] = found["version"]
+    if "channel_priority" in found:
+        priority = channel_priority_snapshot(found["channel_priority"])
+        if priority is not None:
+            clean["channel_priority"] = priority
+    if "process" in found:
+        if not isinstance(found["process"], dict):
+            raise ValueError("Invalid process measurements")
+        clean["process"] = {}
+        _numbers(found["process"], clean["process"],
+                 ("samples", "rss_bytes", "peak_rss_bytes", "swap_bytes", "peak_sampled_swap_bytes", "major_faults"),
+                 ("cpu_seconds",))
     if "radios" in found:
         radios = found["radios"]
         if not isinstance(radios, list) or len(radios) > MAX_RADIOS + 1:
@@ -96,6 +200,12 @@ def _report(found):
             item = {}
             _numbers(radio, item, COUNTERS + ("sweeps", "scan_errors"),
                      ("sweep_seconds", "sweep_max", "processing_seconds"))
+            if "scan_outcomes" in radio:
+                outcomes = radio["scan_outcomes"]
+                if not isinstance(outcomes, dict) or any(key not in SCAN_OUTCOMES for key in outcomes):
+                    raise ValueError("Invalid scan outcomes")
+                item["scan_outcomes"] = {}
+                _numbers(outcomes, item["scan_outcomes"], SCAN_OUTCOMES)
             for key, pattern in (("name", r"(?:Radio [0-9]{1,2}|Monitor pool)"),
                                  ("driver", r"[A-Za-z0-9_-]{0,32}"),
                                  ("usb_id", r"(?:[0-9a-fA-F]{4}:[0-9a-fA-F]{4})?")):
@@ -123,6 +233,15 @@ def _report(found):
                 raise ValueError("Invalid monitor debug flag")
             item["debug"] = monitor["debug"]
         _numbers(monitor, item, ("queue_dropped",), nullable=("cpu", "parse_us", "switch_gap_ms", "coverage_age"))
+        if "dwell_policy" in monitor:
+            if monitor["dwell_policy"] not in ("unchanged", "independent-popular"):
+                raise ValueError("Invalid monitor dwell policy")
+            item["dwell_policy"] = monitor["dwell_policy"]
+        for key, maximum in (("dwell_weighted_channels", 384), ("dwell_cycle_budget_ms", 12000)):
+            if key in monitor:
+                if type(monitor[key]) is not int or not 0 <= monitor[key] <= maximum:
+                    raise ValueError("Invalid monitor dwell measurement")
+                item[key] = monitor[key]
         if "coverage" in monitor:
             coverage = monitor["coverage"]
             if not isinstance(coverage, list) or len(coverage) > MAX_RADIOS:
@@ -172,6 +291,11 @@ def monitor_snapshot(status):
     monitor = {key: stats.get(key) for key in ("cpu", "parse_us", "switch_gap_ms")}
     monitor.update(coverage=status.get("coverage", []), coverage_age=status.get("coverage_age"),
                    queue_dropped=status.get("queue_dropped", 0))
+    if status.get("dwell_policy") in ("unchanged", "independent-popular"):
+        monitor["dwell_policy"] = status["dwell_policy"]
+    for key, maximum in (("dwell_weighted_channels", 384), ("dwell_cycle_budget_ms", 12000)):
+        if type(status.get(key)) is int and 0 <= status[key] <= maximum:
+            monitor[key] = status[key]
     if status.get("debug") is True:
         listeners = status.get("listeners") or []
         if not isinstance(listeners, list) or not isinstance(monitor["coverage"], list) or \
@@ -228,8 +352,9 @@ def read(log):
 
 
 class DrivePerformance:
-    def __init__(self, clock=time.monotonic):
+    def __init__(self, clock=time.monotonic, *, health=None):
         self.clock = clock
+        self.health = health if health is not None else ProcessHealth()
         self.lock = threading.Lock()
         self.radios = {}
         self.started = self.ended = None
@@ -253,6 +378,8 @@ class DrivePerformance:
         return self.radios[key]
 
     def batch(self, adapter, counts, seconds):
+        # Proc reads are rate-limited and never hold the scan/GPS counters lock.
+        self.health.snapshot()
         with self.lock:
             if self.ended is not None:
                 return
@@ -261,11 +388,15 @@ class DrivePerformance:
                 radio[key] += counts.get(key, 0)
             radio["processing_seconds"] += max(0.0, seconds)
 
-    def sweep(self, adapter, seconds, success):
+    def sweep(self, adapter, seconds, success, *, outcome=None):
         with self.lock:
             if self.ended is not None:
                 return
             radio = self._radio(adapter)
+            if outcome in SCAN_OUTCOMES:
+                measured = radio.setdefault("scan_outcomes", {key: 0 for key in SCAN_OUTCOMES})
+                if success:
+                    measured[outcome] += 1
             if success:
                 radio["sweeps"] += 1
                 radio["sweep_seconds"] += max(0.0, seconds)
@@ -302,6 +433,7 @@ class DrivePerformance:
             self.sync_max = max(self.sync_max, seconds)
 
     def finish(self):
+        self.health.snapshot(finish=True)
         with self.lock:
             if self.ended is None:
                 self.ended = self.clock()
@@ -309,13 +441,20 @@ class DrivePerformance:
                 self.gps_at = self.ended
 
     def snapshot(self):
+        health = self.health.snapshot()
         with self.lock:
             now = self.clock() if self.ended is None else self.ended
             extra = max(0.0, now - self.gps_at) if self.gps_at is not None and not self.gps_ok else 0.0
             radios = [dict(r, bands=list(r["bands"])) for r in self.radios.values()]
-            return {"schema": 1, "version": __version__, "complete": self.ended is not None,
+            for radio in radios:
+                if "scan_outcomes" in radio:
+                    radio["scan_outcomes"] = dict(radio["scan_outcomes"])
+            found = {"schema": 1, "version": __version__, "complete": self.ended is not None,
                     "seconds": max(0.0, now - self.started) if self.started is not None else 0.0,
                     "gps_missing_seconds": self.gps_missing + extra,
                     "gps_longest_gap_seconds": max(self.gps_longest, self.gps_gap + extra),
                     "gps_losses": self.gps_losses, "radios": radios, "syncs": self.syncs,
                     "sync_seconds": self.sync_seconds, "sync_max_seconds": self.sync_max}
+            if health:
+                found["process"] = health
+            return found

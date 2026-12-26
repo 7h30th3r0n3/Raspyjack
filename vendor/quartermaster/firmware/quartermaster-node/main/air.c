@@ -11,6 +11,9 @@
 
 #define ACK_WAIT_MS 40
 #define HANDOVER_MS 150
+#if NODE_OBSERVATION_CLOCK
+#define CLOCK_REPLY_GRACE_MS 10
+#endif
 #define POLL_IDLE_MS 2000
 #define HOP_LISTEN_MS 150
 #define WAIT_LISTEN_MS 1000
@@ -64,6 +67,10 @@ static volatile bool reboot_pending;
 static volatile uint32_t reboot_at;
 static uint8_t answer;
 static wire_ack_t ack;
+#if NODE_OBSERVATION_CLOCK
+static uint32_t clock_admissions;
+static bool ack_clock_reply;
+#endif
 
 static uint8_t parent[6], hops = 1;
 static bool via_relay, next_known, parent_relays;
@@ -239,6 +246,9 @@ static void carried_in(const wire_ack_t *a, uint32_t now)
 
 static void acked(const wire_ack_t *a)
 {
+#if NODE_OBSERVATION_CLOCK
+    ack_clock_reply = false;
+#endif
     uint32_t now = node_ms();
     xSemaphoreTake(out_lock, portMAX_DELAY);
     wire_out_ack(&out, a->seq, a->flags);
@@ -262,7 +272,14 @@ static void acked(const wire_ack_t *a)
         if (wire_seen_fresh(&cmds, a->cmd[i].id)) {
             memcpy(cmd, a->cmd[i].line, a->cmd[i].len);
             cmd[a->cmd[i].len] = 0;
+#if NODE_OBSERVATION_CLOCK
+            uint32_t before = __atomic_load_n(&clock_admissions, __ATOMIC_RELAXED);
+#endif
             node_remote(cmd, a->cmd[i].len);
+#if NODE_OBSERVATION_CLOCK
+            ack_clock_reply |= a->cmd[i].len >= 7 && memcmp(cmd, "#CLOCK,", 7) == 0 &&
+                               __atomic_load_n(&clock_admissions, __ATOMIC_RELAXED) != before;
+#endif
         }
     }
 }
@@ -514,6 +531,36 @@ static bool wait_ack(const uint8_t to[6], uint32_t ms)
     }
 }
 
+#if NODE_OBSERVATION_CLOCK
+void air_clock_queued(void)
+{
+    __atomic_add_fetch(&clock_admissions, 1, __ATOMIC_RELAXED);
+}
+
+static bool clock_response_ready(uint32_t start, uint32_t budget, bool was_running)
+{
+    uint32_t waiting = node_ms();
+    while (paired && node.role == ROLE_AIR && !(answer & (WA_BUSY | WA_BYE)) &&
+           (!was_running || (node.running && (answer & WA_RUN)))) {
+        uint32_t now = node_ms(), spent = now - start, waited = now - waiting;
+        if (spent >= budget) {
+            break;
+        }
+        if (!empty()) {
+            return true;
+        }
+        if (waited >= CLOCK_REPLY_GRACE_MS ||
+            pdMS_TO_TICKS(CLOCK_REPLY_GRACE_MS - waited) == 0 || pdMS_TO_TICKS(budget - spent) == 0) {
+            break;
+        }
+        /* The idle AIR task and uplink both run at priority 5. Yield a tick
+         * for an admitted reply, without extending this handover's budget. */
+        vTaskDelay(1);
+    }
+    return false;
+}
+#endif
+
 static bool exchange_with(const uint8_t to[6], uint8_t ch, uint32_t budget, bool search, bool patient)
 {
     if (!out.buf || !radio_channel(ch)) {
@@ -523,13 +570,17 @@ static bool exchange_with(const uint8_t to[6], uint8_t ch, uint32_t budget, bool
     bool heard = false;
     unsigned misses = 0;
     while (paired && node.role == ROLE_AIR) {
+#if NODE_OBSERVATION_CLOCK
+        bool was_running = node.running;
+#endif
         wire_data_t h = {
             .session = session,
-            .now = node_ms(),
             .cmd_ack = cmds.last,
             .flags = (cmds.have ? WD_CMD_ACK : 0) | (node.running ? WD_RUN : 0) | WD_RELAY,
         };
         xSemaphoreTake(out_lock, portMAX_DELAY);
+        /* Queue stamps must not be newer than this packet's clock. */
+        h.now = node_ms();
         uint32_t lost = out.lost;
         int n = search && !heard ? wire_out_poll(&out, frame, sizeof(frame), &h)
                                  : wire_out_frame(&out, frame, radio_max(), &h);
@@ -544,6 +595,16 @@ static bool exchange_with(const uint8_t to[6], uint8_t ch, uint32_t budget, bool
             heard = true;
             misses = 0;
             wire_air_linked(&st, ch, node_ms());
+#if NODE_OBSERVATION_CLOCK
+            if (ack_clock_reply) {
+                /* Empty polls keep their data sequence. A fresh CLOCK reply
+                 * can therefore travel in the same handover, rather than
+                 * waiting for the next scan chunk or the idle poll timer. */
+                if (!clock_response_ready(start, budget, was_running)) {
+                    break;
+                }
+            } else
+#endif
             if ((poll && !search) || (answer & WA_BUSY) || empty()) {
                 break;
             }

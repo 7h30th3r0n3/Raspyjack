@@ -7,6 +7,7 @@ import re
 
 from quartermaster.system.language import message as ui_message
 from quartermaster.system.language import choices as language_choices
+from quartermaster.system.scan_policy import visit_mode
 
 PATH = Path(os.environ.get("QUARTERMASTER_CONFIG", str(Path.home() / ".config" / "quartermaster" / "config.json")))
 ON_OFF = [(True, ui_message("On")), (False, ui_message("Off"))]
@@ -31,6 +32,10 @@ SECTIONS = [
                                             ("5+6", "5 + 6 GHz")], ui_message("Networks on other bands are left out.")),
         ("wifi_pause", ui_message("Pause between sweeps"), [(0.0, ui_message("None")), (1.0, "1 s"), (3.0, "3 s"), (10.0, "10 s")],
          ui_message("None is fastest. A pause saves battery.")),
+        ("wifi_channel_priority", ui_message("Channel priority"), [("auto", ui_message("Auto")),
+         ("popular", ui_message("Popular + full sweeps")),
+         ("coordinated", ui_message("Full + popular (2 USB)"))],
+         ui_message("Split enabled channels between eligible radios. Each radio scans its full assigned share.")),
         ("power_guard", ui_message("Power guard"), ON_OFF,
          ui_message("Starts USB radios one by one and eases extra adapters when USB power runs short, so the GPS keeps going.")),
         ("hub_power", ui_message("USB hub power"), [(False, ui_message("Auto")), (True, ui_message("Hub has power"))],
@@ -61,7 +66,7 @@ SECTIONS = [
         ("usb_warn_ma", ui_message("USB load warning"), [(1000, "1,000 mA"), (1500, "1,500 mA")],
          ui_message("Warn above this estimated USB load. Port capacity and Power guard protections stay the same.")),
         ("radio_assignments", ui_message("Radio assignments"), None,
-         ui_message("Enable Wi-Fi radios or choose a Bluetooth controller. Wi-Fi scans supported bands automatically.")),
+         ui_message("Choose Wi-Fi scan bands per adapter or a Bluetooth controller. Auto keeps automatic allocation.")),
     ]),
     (ui_message("DEEP SCAN"), [
         ("deep_scan", ui_message("USB monitor mode"), [(False, ui_message("Off")), (True, ui_message("On")), ("debug", ui_message("Debug all USB"))],
@@ -79,6 +84,9 @@ SECTIONS = [
          "changed.")),
     ]),
     (ui_message("LOGGING"), [
+        ("log_without_fix", ui_message("Record without GPS"), [("off", ui_message("Off")),
+         ("summary", ui_message("Summary only")), ("rows", ui_message("Summary + local rows"))],
+         ui_message("Optional local records before or between GPS fixes. Unlocated data is never uploaded.")),
         ("log_rows", ui_message("Rows per device"), [("extremes", ui_message("Closest + furthest")), ("track", ui_message("Full track"))],
          ui_message("Closest + furthest keeps two rows per device in a log. Full track adds rows as you move.")),
         ("rssi_step", ui_message("Log when signal changes"), [(2, "2 dB"), (4, "4 dB"), (6, "6 dB"), (10, "10 dB")],
@@ -334,7 +342,8 @@ def _backup(path):
 
 def load(path=PATH):
     """The settings. For a damaged file, those of the backup or the defaults, and "config_restored" says which."""
-    cfg = dict(DEFAULTS, country_set=False, adsb_set=False, drive_alert_sounds=default_sounds(), jcmk_core="",
+    cfg = dict(DEFAULTS, country_set=False, adsb_set=False, scout_companion_enabled=False,
+               drive_alert_sounds=default_sounds(), jcmk_core="",
                radio_assignments={})
     cfg.update(default_lists())
     path = Path(path)
@@ -346,6 +355,7 @@ def load(path=PATH):
         return cfg
     from quartermaster.system.radio_choices import entries
     cfg["radio_assignments"] = entries(data.get("radio_assignments"))
+    data = dict(data, wifi_channel_priority=visit_mode(data.get("wifi_channel_priority")))
     for key, _, choices, _ in SETTINGS:
         if choices and key in data and any(data[key] == v and type(data[key]) is type(v) for v, _ in choices):
             cfg[key] = data[key]
@@ -427,6 +437,7 @@ def load(path=PATH):
             cfg["drive_alert_sounds"]["adult"] = default_sounds()["adult"]
     cfg["country_set"] = data.get("country_set") is True and "country" in data
     cfg["adsb_set"] = data.get("adsb_set") is True
+    cfg["scout_companion_enabled"] = data.get("scout_companion_enabled") is True
     if cfg["adsb"] is False and not cfg["adsb_set"]:
         cfg["adsb"] = "auto"
     cfg["nodes"] = node_entries(data.get("nodes"))
@@ -458,7 +469,8 @@ def save(cfg, path=PATH):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     keys = list(DEFAULTS) + list(LISTS) + ["drive_alert_sounds", "cluster_key", "country_set", "adsb_set",
-                                           "wardrift_reporter", "wardrift_sequence", "jcmk_core", "radio_assignments"]
+                                           "scout_companion_enabled", "wardrift_reporter", "wardrift_sequence",
+                                           "jcmk_core", "radio_assignments"]
     old = _read(path)
     if old:
         _write(_backup(path), json.dumps(old, indent=1) + "\n")

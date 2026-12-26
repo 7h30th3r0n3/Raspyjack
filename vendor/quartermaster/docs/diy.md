@@ -1,7 +1,10 @@
 # Build a DIY Quartermaster
 
-Quartermaster 1.5.9 adds separate interface language packs and optional native HackRF ADS-B reception. Wi-Fi adapters use automatic band selection; monitor-mode controls and Bluetooth controller selection remain available.
-The DIY images remain prereleases while physical display and hardware acceptance continues.
+This guide covers Quartermaster 1.5.13 for Waveshare DIY Raspberry Pi handhelds. The update reduces long-drive memory retention and display stalls, preserves final per-visit summary counts, and corrects aircraft upload requests and receipt handling. Controlled USB radios and supported nodes share all eligible bands across the three [Channel priority choices](guide/channel-priority.md), while internal Wi-Fi scans independently with its overlap reported separately. Auto scans full assigned shares; popular choices revisit learned channels within those shares, with a learned 5 GHz focus and bounded optional All USB monitor dwell. Radio tuning and shared scans use one owner per USB radio.
+
+New [Wi-Fi availability diagnostics](guide/six-ghz.md) show whether Linux has enabled or disabled 6 GHz, the OS Wi-Fi country and the source of those rules. The OS country is separate from Quartermaster's Country setting. These checks do not change the country, driver, scan plan or NetworkManager state. Enabled channels are not proof of reception.
+
+Both Waveshare displays keep their compact list menus, live Wi-Fi and Bluetooth totals, detailed views and alerts. Saved settings are preserved, Auto remains the default selection, and USB Monitor remains Off by default. Native wireless coordination requires matching candidate hub and leaf firmware and fresh receipts; older wireless nodes remain independent. CardputerZero Scout GPIO support is not included in DIY. The DIY images remain prereleases while physical display and hardware acceptance continues. Interface language packs and native HackRF reception retain their acceptance limits.
 
 This guide is for the DIY version of Quartermaster, which runs on a Raspberry Pi with a Waveshare LCD HAT. If you have an M5Stack CardputerZero, you need the other version: install it from the CardputerZero AppStore (share code **WARD**), and follow the [README](../README.md) and the [user guide](guide/README.md). To tell the two versions apart, see [How the DIY version differs from the CardputerZero](#how-the-diy-version-differs-from-the-cardputerzero).
 
@@ -60,16 +63,16 @@ The optional HG board profile is experimental; physical hardware acceptance is p
 Each Raspberry Pi release has two ready SD card images, one for each HAT. They boot straight into Quartermaster. You do not need to type any commands.
 
 1. Install [Raspberry Pi Imager](https://www.raspberrypi.com/software/) on your computer. Use the newest version.
-2. Download [quartermaster.rpi-imager-manifest](https://github.com/valleytechsolutions/Quartermaster/releases/download/pi-v1.5.9/quartermaster.rpi-imager-manifest) and open it. It is a small file that tells Imager where the two images are. Imager starts with the Quartermaster images in its list.
+2. Download [quartermaster.rpi-imager-manifest](https://github.com/valleytechsolutions/Quartermaster/releases/download/pi-v1.5.13/quartermaster.rpi-imager-manifest) and open it. It is a small file that tells Imager where the two images are. Imager starts with the Quartermaster images in its list.
 
    If opening the file does not start Imager, open Imager yourself. Click **App Options**, then **Edit** beside **Content Repository**. Choose **Use custom file**, pick the file you downloaded and click **Apply & Restart**.
 3. Choose your Pi model and click **Next**.
-4. Click **Quartermaster 1.5.9**, choose the image for your HAT and click **Next**. Imager downloads the image for you.
+4. Click **Quartermaster 1.5.13**, choose the image for your HAT and click **Next**. Imager downloads the image for you.
 
 | Your HAT | Image to choose |
 | --- | --- |
-| 1.44inch HAT (128×128) | Quartermaster 1.5.9 for the Waveshare 1.44inch LCD HAT (128×128) |
-| 1.3inch HAT (240×240) | Quartermaster 1.5.9 for the Waveshare 1.3inch LCD HAT (240×240) |
+| 1.44inch HAT (128×128) | Quartermaster 1.5.13 for the Waveshare 1.44inch LCD HAT (128×128) |
+| 1.3inch HAT (240×240) | Quartermaster 1.5.13 for the Waveshare 1.3inch LCD HAT (240×240) |
 
 5. Choose your microSD card and click **Next**. Use one of 8 GB or more.
 6. Imager shows its set-up pages one after another. Go through them with **Next**. You can leave a page empty, except **Localisation**: there **Next** works only after you choose a city. We recommend filling in two pages.
@@ -113,7 +116,7 @@ The real folders are in `/var/lib/quartermaster/quartermaster/`. Any user in the
 - **Wrong HAT?** Put the card in your computer. Windows may then show another drive from the card and offer to format it. Click **Cancel**, because formatting it erases Quartermaster. Then open the drive called **bootfs**, and open `quartermaster.txt` in a text editor. Change the last line to `display=st7735-128` for the 1.44inch HAT or `display=st7789-240` for the 1.3inch HAT. Save it, then put the card back in the Pi.
 - **Wi-Fi country.** Wi-Fi and Bluetooth are switched on from the first start, so scanning works right away. The image does not choose a country for you. Until you set yours, Wi-Fi keeps to the channels that are allowed everywhere, which leaves out 6 GHz and a few other channels. Set it on Imager's **Localisation** page in step 6, or log in and run `sudo raspi-config nonint do_wifi_country US` with your own two-letter country code in place of `US`. The Pi reminds you at each login until a country is set.
 - Quartermaster runs under its own built-in `_quartermaster` account, which has no password and cannot log in. It starts the same way whichever login user you have.
-- **Flashing an image file yourself.** Each [Pi release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.9) also has the two image files under **Assets**, each named after its HAT: `quartermaster-pi-1.5.9-waveshare-1.44inch-lcd-hat.img.xz` and `quartermaster-pi-1.5.9-waveshare-1.3inch-lcd-hat.img.xz`. Write one with **Use custom** in Imager or with balenaEtcher. Neither needs the file unpacked. Some other tools, such as Win32 Disk Imager, need it unpacked first. Raspberry Pi Imager 2 shows no set-up pages for a file chosen this way, so the card starts with the default login and without your Wi-Fi network or country. Set the country as shown above, and join a network from the Pi with `sudo nmtui`, as **The Pi never shows up on the network** under [Troubleshooting](#troubleshooting) shows.
+- **Flashing an image file yourself.** Each [Pi release](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.13) also has the two image files under **Assets**, each named after its HAT: `quartermaster-pi-1.5.13-waveshare-1.44inch-lcd-hat.img.xz` and `quartermaster-pi-1.5.13-waveshare-1.3inch-lcd-hat.img.xz`. Write one with **Use custom** in Imager or with balenaEtcher. Neither needs the file unpacked. Some other tools, such as Win32 Disk Imager, need it unpacked first. Raspberry Pi Imager 2 shows no set-up pages for a file chosen this way, so the card starts with the default login and without your Wi-Fi network or country. Set the country as shown above, and join a network from the Pi with `sudo nmtui`, as **The Pi never shows up on the network** under [Troubleshooting](#troubleshooting) shows.
 - The images work on the Zero W, Zero 2 W, 3B, 3B+ and 4B. The images of the newest Pi release are rebuilt every month with the latest Raspberry Pi OS updates.
 - **Updating.** To update only Quartermaster, log in and run the commands of step 3 under [Assemble and install manually](#assemble-and-install-manually) on the Pi, then restart the Pi with `sudo reboot`. Skip steps 4 and 5 there, because the image has already done them. Step 3 fetches the version this guide is for, and the guide of each Pi release has the commands for its own version. The package does not change what the image set up. So on a card that was flashed with an image older than 1.2.9, your login can still read only `~/quartermaster/logs` after the update. To read `~/quartermaster/recon` and `~/quartermaster/aircraft` too, flash the newest image. On a card flashed with an image older than 1.5.0, your login cannot read `~/quartermaster/listen`, and the newest image opens it too.
 - **Flashing the newest image.** Flashing erases the card. Before you flash, copy all four folders, `logs`, `recon`, `aircraft` and `listen`, to your computer, as [Log in](#log-in) shows. On a card that was flashed with an image older than 1.2.9, your login cannot read `recon` and `aircraft` yet, and on one older than 1.5.0 it cannot read `listen`. So log in first and type `sudo chmod -R g+rX ~/quartermaster/recon ~/quartermaster/aircraft ~/quartermaster/listen` on the Pi. If the Pi says that one of them does not exist, there is nothing in it to copy. Your settings and upload keys are erased too, so set them again after flashing. After flashing, the Pi has new SSH keys and your computer may refuse to connect. Type `ssh-keygen -R quartermaster.local` on your computer once, then connect again. If you connect with another name or with the Pi's address, type that in place of `quartermaster.local`, for example `ssh-keygen -R 192.168.1.23`.
@@ -127,18 +130,18 @@ Use the steps below instead if you want to install Quartermaster on a card you a
 
 1. With the Pi powered off, align pin 1 and seat the HAT on the GPIO header. Plug in the GPS. On a Zero use the micro-USB port marked **USB** for data and **PWR IN** for power.
 2. For a new build, write Raspberry Pi OS Lite (Trixie) to the microSD. Zero 2 W, 3B, 3B+ and 4B can use 32-bit or 64-bit. The original Zero W needs 32-bit. RaspyJack's DIY guide uses the 32-bit edition. In Raspberry Pi Imager, set a username, a network and SSH. If your existing build runs Raspberry Pi OS Bookworm with the standard Raspberry Pi repositories, you can install on that card starting at step 3.
-3. Boot the Pi and log in over SSH with the user you set in Imager, as [Log in](#log-in) shows. Then run these commands on the Pi. The first one makes a folder for this version and moves into it. The others download the installer and its checksum from the release [Quartermaster 1.5.9 DIY for Raspberry Pi](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.9) into that folder and install it. Each version gets its own folder, so the files of an older version are never checked or installed by mistake.
+3. Boot the Pi and log in over SSH with the user you set in Imager, as [Log in](#log-in) shows. Then run these commands on the Pi. The first one makes a folder for this version and moves into it. The others download the installer and its checksum from the release [Quartermaster 1.5.13 DIY for Raspberry Pi](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.13) into that folder and install it. Each version gets its own folder, so the files of an older version are never checked or installed by mistake.
 
 ```sh
-mkdir -p ~/quartermaster-pi-1.5.9 && cd ~/quartermaster-pi-1.5.9
-release=https://github.com/valleytechsolutions/Quartermaster/releases/download/pi-v1.5.9
-wget "$release/quartermaster-pi_1.5.9_all.deb" "$release/SHA256SUMS"
+mkdir -p ~/quartermaster-pi-1.5.13 && cd ~/quartermaster-pi-1.5.13
+release=https://github.com/valleytechsolutions/Quartermaster/releases/download/pi-v1.5.13
+wget "$release/quartermaster-pi_1.5.13_all.deb" "$release/SHA256SUMS"
 sudo apt update
 sudo raspi-config nonint do_spi 0
-sha256sum --check SHA256SUMS && sudo apt install ./quartermaster-pi_1.5.9_all.deb
+sha256sum --check SHA256SUMS && sudo apt install ./quartermaster-pi_1.5.13_all.deb
 ```
 
-Check that the checksum command reports `OK` before installing. To build the same version from source, check out `pi-v1.5.9` and run `python3 tools/build_deb.py --target pi` on Raspberry Pi OS or Debian Trixie. The Pi package is written to `build/`. Use that path for the install command.
+Check that the checksum command reports `OK` before installing. To build the same version from source, check out `pi-v1.5.13` and run `python3 tools/build_deb.py --target pi` on Raspberry Pi OS or Debian Trixie. The Pi package is written to `build/`. Use that path for the install command.
 
 4. The installed display setting is for the 1.44inch HAT. For the **1.3inch HAT**, choose its setting before you restart.
 
@@ -167,7 +170,9 @@ Both HATs have the same controls: a joystick on one side of the screen and three
 | Return to Home without ending a drive | Tap **K3**. |
 | Open actions or the keyboard | Hold **K3** for 0.6 seconds. |
 
-**During a wardrive**, left and right cycle the recent list in opposite directions. This changes only the view. Your collection settings stay the same.
+**On the menu**, up and down move one item at a time. Left and right move a page. The list stops at its first and last items, and the highlighted row stays visible.
+
+**During a wardrive**, the main screen shows Wi-Fi, Bluetooth and their combined **Total found**, plus the timer and GPS status. Left and right still change the recent-list filter used by **Pan details**. This changes only that detailed view; it never changes collection settings or the three main totals.
 
 **Check controls.** From Home, hold **K3**, choose **Check controls** and press the stick. Push each direction once. The most recent input turns gold and the other inputs you tried have a green outline. Press the center or K1 to light **OK**. Press **K2** to return. Tapping **K3** from any screen returns to Home without stopping a drive. Finish any firmware write before leaving its screen.
 
@@ -177,7 +182,7 @@ Both HATs have the same controls: a joystick on one side of the screen and three
 
 **Typing.** In a text box, hold **K3** to open a keyboard on the screen. Move to a character and press **OK** to type it. **⌫** deletes the last character, **✓** saves, and **␣** is a space. The keyboard shows 32 characters at a time. Move down past the bottom row for more, such as capital letters, numbers and symbols. **K2** closes the keyboard. With the keyboard closed, **OK** saves and **K2** cancels. An upload key shows as dots while you type it.
 
-**A USB keyboard** works too, with the same keys as on the CardputerZero. The arrow keys or **F X Z C** move, **Enter** is **OK**, **Esc** goes back, and the letter keys do what they do on the CardputerZero. **Tab** and the keys for up and down work differently, to match the HAT. **Tab** does the same as holding **K3**. Up and down, on the arrow keys or on **F** and **X**, do what the joystick does: on the menu they move one item at a time within the current column, and in a question, such as "Stop the wardrive?", they show more of the text. There, only left and right change the choice. In a text box, a USB keyboard types straight in. Plug it in before you switch the Pi on, because Quartermaster looks for a keyboard only when it starts. On a Zero, plug it into the port marked **USB**, through the OTG hub when something else is plugged in too.
+**A USB keyboard** works too, with the same keys as on the CardputerZero. The arrow keys or **F X Z C** move, **Enter** is **OK**, **Esc** goes back, and the letter keys do what they do on the CardputerZero. **Tab** and the keys for up and down work differently, to match the HAT. **Tab** does the same as holding **K3**. Up and down, on the arrow keys or on **F** and **X**, do what the joystick does: on the menu they move one item at a time through the list, and in a question, such as "Stop the wardrive?", they show more of the text. There, only left and right change the choice. In a text box, a USB keyboard types straight in. Plug it in before you switch the Pi on, because Quartermaster looks for a keyboard only when it starts. On a Zero, plug it into the port marked **USB**, through the OTG hub when something else is plugged in too.
 
 ### Where the CardputerZero keys are
 
@@ -220,19 +225,19 @@ The alert screens and the lists under Settings work the same way. [Drive Alerts 
 
 These pictures show the main DIY screens on both HATs. The 1.44inch HAT is on the left, drawn at twice its size. The 1.3inch HAT is on the right, at its own size. Quartermaster drew these pictures itself, with sample data. They are not photos of a running Pi.
 
-**The menu.** All eight items fit on both displays. Start on **Wardrive**. Move right to **Hardware**, then down to **Settings**. Press the stick to open it. The line below the grid shows the status of the selected item. Here it shows 3 radios.
+**The menu.** Both displays use a compact list with several visible rows and a highlighted selection. All eight actions remain available. Start on **Wardrive**, move up or down to an action, then press the stick to open it. Left and right page through the list. The view stays filled at the end instead of scrolling into empty space. The line below the list shows the selected action's status; here it shows 3 radios. Alerts temporarily use that status area while keeping the selected row visible.
 
 | Waveshare 1.44inch LCD HAT | Waveshare 1.3inch LCD HAT |
 | --- | --- |
-| <img src="screens/diy/128/menu.png" width="256" alt="The 1.44inch HAT shows all eight items in two columns with Wardrive selected and 3 radios below"> | <img src="screens/diy/240/menu.png" width="240" alt="The 1.3inch HAT shows all eight items in two columns with Wardrive selected and 3 radios below"> |
+| <img src="screens/diy/128/menu.png" width="256" alt="The 1.44inch HAT shows a compact menu list with Wardrive selected and 3 radios below"> | <img src="screens/diy/240/menu.png" width="240" alt="The 1.3inch HAT shows a compact menu list with Wardrive selected and 3 radios below"> |
 
-**A wardrive.** This wardrive is 26 minutes in and has a GPS fix. It has found 412 Wi-Fi networks and 187 Bluetooth devices, and written 1,677 rows to the log. The devices heard last are under the counts. **OK** asks whether to stop it, **K3** opens its actions, and **K2** goes back to the menu while it keeps running.
+**A wardrive.** This wardrive is 26 minutes in and has a GPS fix. It has found 412 Wi-Fi networks and 187 Bluetooth devices, so **Total found** is 599. These are the same tracked unique counters used by the shared wardrive engine; repeated observations and extra log rows do not increase the combined total. Aircraft and mesh counts stay separate. The DIY main view omits the network-name ticker and per-band count row so the totals remain readable. **OK** asks whether to stop it, holding **K3** opens its actions, and **K2** goes back to the menu while it keeps running. **Pan details** retains the detailed network list, band counts and recording-row count. LoRa-only wardrives show mesh-node and packet totals instead.
 
 | Waveshare 1.44inch LCD HAT | Waveshare 1.3inch LCD HAT |
 | --- | --- |
-| <img src="screens/diy/128/wardrive.png" width="256" alt="A wardrive on the 1.44inch HAT: 26 minutes in with a GPS fix, 412 Wi-Fi networks, 187 Bluetooth devices and 1,677 rows"> | <img src="screens/diy/240/wardrive.png" width="240" alt="A wardrive on the 1.3inch HAT: 26 minutes in with a GPS fix, 412 Wi-Fi networks, 187 Bluetooth devices, 1,677 rows and the devices heard last"> |
+| <img src="screens/diy/128/wardrive.png" width="256" alt="A wardrive on the 1.44inch HAT: GPS fix, 412 Wi-Fi networks, 187 Bluetooth devices and 599 total found"> | <img src="screens/diy/240/wardrive.png" width="240" alt="A wardrive on the 1.3inch HAT: GPS fix, 412 Wi-Fi networks, 187 Bluetooth devices and 599 total found"> |
 
-**The actions of a wardrive.** Hold **K3** to open this list. **Filter: All** changes which devices the list shows. **Alerts** lists the alerts of this wardrive. **Pan details** shows the CardputerZero screen. Move to one and press **OK**, or press **K2** to close the list.
+**The actions of a wardrive.** Hold **K3** to open this list. **Filter: All** changes which devices the detailed list shows, without changing the main totals. **Alerts** lists the alerts of this wardrive. **Pan details** shows the shared detailed screen, including the network list. Move to one and press **OK**, or press **K2** to close the list.
 
 | Waveshare 1.44inch LCD HAT | Waveshare 1.3inch LCD HAT |
 | --- | --- |
@@ -328,11 +333,11 @@ These pictures show the main DIY screens on both HATs. The 1.44inch HAT is on th
 | --- | --- |
 | <img src="screens/diy/128/recon.png" width="256" alt="Recon on the 1.44inch HAT in the CardputerZero layout: four flagged devices, a Flock camera, an Axon body camera, a Ring camera and an AirTag"> | <img src="screens/diy/240/recon.png" width="240" alt="Recon on the 1.3inch HAT in the CardputerZero layout: four flagged devices, a Flock camera, an Axon body camera, a Ring camera and an AirTag"> |
 
-**About.** This screen shows version 1.5.9 and **Raspberry Pi DIY**, which tells you that this is the DIY version. On a CardputerZero, this screen says "for the CardputerZero" instead. The screenshots below are rendered examples; physical acceptance of the 1.5.9 DIY images remains open. **K3** offers **Tips**, with a few tips on the controls, wardrives, uploads, Stats and Recon. About is the last setting: open **Settings**, move the joystick up once to go round to it, and press **OK**.
+**About.** This screen shows version 1.5.13 and **Raspberry Pi DIY**, which tells you that this is the DIY version. On a CardputerZero, this screen says "for the CardputerZero" instead. The screenshots below are rendered examples; physical display and long-drive hardware acceptance remain separate from the package and image checks. **K3** offers **Tips**, with a few tips on the controls, wardrives, uploads, Stats and Recon. About is the last setting: open **Settings**, move the joystick up once to go round to it, and press **OK**.
 
 | Waveshare 1.44inch LCD HAT | Waveshare 1.3inch LCD HAT |
 | --- | --- |
-| <img src="screens/diy/128/about.png" width="256" alt="The About screen on the 1.44inch HAT: Quartermaster 1.5.9, Raspberry Pi DIY, Valleytech Solutions and GPL-3.0"> | <img src="screens/diy/240/about.png" width="240" alt="The About screen on the 1.3inch HAT: Quartermaster 1.5.9, Raspberry Pi DIY, Valleytech Solutions and GPL-3.0"> |
+| <img src="screens/diy/128/about.png" width="256" alt="The About screen on the 1.44inch HAT: Quartermaster 1.5.13, Raspberry Pi DIY, Valleytech Solutions and GPL-3.0"> | <img src="screens/diy/240/about.png" width="240" alt="The About screen on the 1.3inch HAT: Quartermaster 1.5.13, Raspberry Pi DIY, Valleytech Solutions and GPL-3.0"> |
 
 ## Using Quartermaster on the HAT
 
@@ -342,9 +347,9 @@ A ready image opens Quartermaster by itself each time the Pi starts. So does a m
 
 ### The menu
 
-The two columns show **Wardrive**, **Recon**, **Logs**, **Radio**, **Hardware**, **Settings**, **Stats** and **Node**. **Uploads**, which was an item of the menu up to 1.4.23, is now part of **Logs**. Move up or down within a column. At the top or bottom the selection wraps within that column. Move left or right to the other item in the same row. Press **OK** to open it. **Keys**, which was an item of the menu before 1.4.17, is now a setting, the one before **About**. **About**, which was the last item before 1.4.0, is now the last setting in **Settings**. **Node**, which was **Biscuit Node** from 1.4.0 to 1.4.8, has your nodes, the node flasher and both node modes.
+The list contains **Wardrive**, **Recon**, **Logs**, **Radio**, **Hardware**, **Settings**, **Stats** and **Node**. Move up or down one item, or left or right one page. The selection stops at either end and stays visible. Press **OK** to open it. **Uploads**, which was an item of the menu up to 1.4.23, is now part of **Logs**. **Keys**, which was an item of the menu before 1.4.17, is now a setting, the one before **About**. **About**, which was the last item before 1.4.0, is now the last setting in **Settings**. **Node**, which was **Biscuit Node** from 1.4.0 to 1.4.8, has your nodes, the node flasher and both node modes.
 
-The line under the grid tells you about the item you are on. On **Wardrive**, it says how many radios will scan, or **BLE only** (Bluetooth only) when there is no Wi-Fi adapter or node. During a wardrive, it says **No fix yet** until the GPS has a fix, and then **REC** and the time. On **Stats**, it says how many of the three sites are linked. On **Hardware**, it says **GPS fix**, **GPS searching** or **No GPS**, or **Check adapter** when an adapter does not start. The small screens have no GPS mark at the top, so this is the quickest way to check the GPS.
+The line under the list tells you about the item you are on. On **Wardrive**, it says how many radios will scan, or **BLE only** (Bluetooth only) when there is no Wi-Fi adapter or node. During a wardrive, it says **No fix yet** until the GPS has a fix, and then **REC** and the time. On **Stats**, it says how many of the three sites are linked. On **Hardware**, it says **GPS fix**, **GPS searching** or **No GPS**, or **Check adapter** when an adapter does not start. The small screens have no GPS mark at the top, so this is the quickest way to check the GPS.
 
 **K2** on the menu asks "Quit Quartermaster?", with **Cancel** chosen. If you move to **Quit** and press **OK**, Quartermaster closes. When started from RaspyJack, it returns to the RaspyJack menu. On a standalone image it stays closed until the Pi starts again.
 
@@ -356,16 +361,22 @@ The line under the grid tells you about the item you are on. On **Wardrive**, it
 
 1. Open **Hardware** first. Check that your GPS has a fix and that your Wi-Fi adapters show the bands you expect. A GPS may need a clear view of the sky.
 2. Go back to the menu with **K2**. Choose **Wardrive** and press **OK**. You can also hold **K3** on the menu and choose **Start wardrive**.
-3. Until the GPS has a fix, the screen says **Waiting for GPS fix**, with what the GPS is doing. Nothing is counted yet. The timer, the counts and the log start at the fix.
-4. Then the screen shows the time since the start and **GPS fix** or **No fix**. Under them are three counts: **Wi-Fi** networks, **Bluetooth** devices and **Rows** written to the log. With an RTL-SDR stick or nodes, a line shows the number of aircraft and nodes. At the bottom are the devices heard last. When something is wrong, a warning shows there instead, such as "GPS fix lost. Logging pauses until it is back."
-5. Move the joystick left or right to choose which devices the list shows: all of them, only Wi-Fi, or only Bluetooth. **Filter** in the **K3** list does the same.
+3. With the default **Record without GPS > Off**, the screen says **Waiting for GPS fix**, with what the GPS is doing. Nothing is counted yet; the timer, counts and positioned log start at the first usable fix. Optional [local recording without GPS](guide/local-recordings.md) starts counts earlier and keeps unlocated observations separate from uploadable files.
+4. Then the screen shows the time since the start and **GPS fix** or **No fix**. Under them are **Wi-Fi** networks, **Bluetooth** devices and their combined **Total found**. Aircraft, mesh and scanner-node status remain separate from that total. Alerts and recording warnings stay visible. To inspect recently heard devices and their band details, hold **K3** and choose **Pan details**. The main screen keeps the totals visible without the recent-network ticker.
+5. Move the joystick left or right to choose which devices the recent list in **Pan details** shows: all of them, only Wi-Fi, or only Bluetooth. **Filter** in the **K3** list does the same. The main totals and collection settings do not change.
 6. **K2** goes back to the menu while the wardrive keeps running. On **Wardrive**, the menu then shows **No fix yet** until the GPS has a fix, and then **REC** and the time. Choose **Wardrive** again to come back to it.
 
 ### Stopping a wardrive
 
+During Wardrive, disconnected USB scanners can temporarily pause saved-network auto-connect. Built-in
+Wi-Fi and already connected adapters keep their normal behavior. The previous automatic-connection
+behavior returns when the recording stops. This uses the app user's existing NetworkManager permission;
+an OS that refuses the request keeps scanning normally. See
+[USB automatic connections](guide/wifi-adapters.md#automatic-connections-during-a-wardrive) for status and recovery.
+
 Press **OK** on the wardrive screen. The question "Stop the wardrive?" shows one choice at a time, and a line under the question says what stopping does. Move the joystick left or right to go through the choices, and press **OK** on the one you want.
 
-- **Stop + save** is chosen first, so **OK** again stops the wardrive and saves it. The log is sent to your upload sites. If the GPS never had a fix, this choice is called **Stop**, because nothing was logged.
+- **Stop + save** is chosen first, so **OK** again stops the wardrive and saves it. Eligible logs with GPS positions are sent to your upload sites according to your upload settings. With **Record without GPS** set to **Off**, if the GPS never had a usable fix, this choice is called **Stop**, because nothing was logged. **Summary only** and **Summary + local rows** still offer **Stop + save** for local observations without coordinates; these local records are never uploaded.
 - **Stop, don't save**, in red, is one step to the right. Quartermaster asks once more, "Throw away this wardrive?", with **Cancel** chosen. Move right to **Throw away** and press **OK**. Nothing of that wardrive is kept or uploaded. If a part of a long wardrive was already uploaded, it stays on the upload site, and the question says so.
 - **Cancel** is one step to the left of **Stop + save**. **K2** cancels too, and the wardrive goes on.
 
@@ -525,8 +536,8 @@ Both versions are Quartermaster, made from the same code, with the same screens 
 | Device | The M5Stack CardputerZero, with its 320×170 screen and its keyboard | A Raspberry Pi Zero W or WH, Zero 2 W or WH, 3B, 3B+ or 4B, with a Waveshare 1.44inch LCD HAT (128×128) or a Waveshare 1.3inch LCD HAT (240×240) |
 | Controls | The keys of the Cardputer | The joystick, **K1**, **K2** and **K3**, or a USB keyboard |
 | How to install | From the CardputerZero AppStore (share code **WARD**), or with the one command in the [README](../README.md) | With a ready SD card image for your HAT, or with the Pi package on Raspberry Pi OS |
-| Package | `quartermaster`, downloaded as `quartermaster.deb` | `quartermaster-pi`, downloaded as `quartermaster-pi_1.5.9_all.deb` |
-| Releases on GitHub | Their tags start with `v`. The newest one has GitHub's **Latest** badge. | Their tags start with `pi-v`, such as [pi-v1.5.9](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.9), and their names end in "for Raspberry Pi". They never have the **Latest** badge. A new Pi release is marked **Pre-release** until it has been tested. |
+| Package | `quartermaster`, downloaded as `quartermaster.deb` | `quartermaster-pi`, downloaded as `quartermaster-pi_1.5.13_all.deb` |
+| Releases on GitHub | Their tags start with `v`. The newest one has GitHub's **Latest** badge. | Their tags start with `pi-v`, such as [pi-v1.5.13](https://github.com/valleytechsolutions/Quartermaster/releases/tag/pi-v1.5.13), and their names end in "for Raspberry Pi". They never have the **Latest** badge. A new Pi release is marked **Pre-release** until it has been tested. |
 | Updates | From the AppStore | From the newest Pi release: its package or its image |
 | GPS | A USB GPS, the Cap LoRa-1262, a Grove GPS or gpsd | A USB GPS or gpsd |
 | LoRa mesh and LoRaWAN | With the Cap LoRa-1262 | None |
@@ -596,7 +607,7 @@ Your login has a link called `quartermaster` in its home folder, so `~/quarterma
 - "No GPS found": plug the GPS into the Pi. On a Zero, use the port marked **USB**. The port marked **PWR IN** is only for power. To plug in a GPS and a Wi-Fi adapter together, use an OTG hub. Check that **Settings > GPS source** is on **Auto**.
 - "Waiting for it to send a position": the GPS is plugged in but has sent no position yet. Wait a minute. If it never sends one, it may not send standard NMEA data.
 - "No fix yet. It needs a view of the sky.": take it outside, with a clear view of the sky, and wait.
-- A wardrive logs nothing without a fix. It says **Waiting for GPS fix** until the first one, and pauses when the fix is lost. When it says "GPS fix is too weak", **Settings > GPS accuracy needed** sets how exact the fix must be.
+- With **Record without GPS** set to **Off** (the default), a wardrive logs nothing without a usable fix. It says **Waiting for GPS fix** until the first one, and logging pauses when the fix is lost. The optional **Summary only** and **Summary + local rows** modes retain local observations without coordinates; WiGLE-format rows still require a usable GPS fix. When it says "GPS fix is too weak", **Settings > GPS accuracy needed** sets how exact the fix must be.
 
 **Wi-Fi misses networks, channels or 6 GHz.** Set the Pi's own Wi-Fi country. Until you do, Wi-Fi keeps to the channels that are allowed everywhere, and each login reminds you. Log in and run `sudo raspi-config nonint do_wifi_country US`, with your own two-letter country code in place of `US`. **Settings > Country** in Quartermaster is a different setting: it does not change the Pi's Wi-Fi country.
 

@@ -15,7 +15,7 @@ These matter more than anything else:
 
 ## How the bands are shared
 
-- **Adapters in the Cardputer** each sweep every band they support. A tri-band adapter covers 2.4, 5 and 6 GHz in one sweep, while the built-in Wi-Fi keeps sweeping 2.4 GHz beside it. Quartermaster gives each adapter a full sweep of its bands.
+- **Ordinary adapters** sweep their supported bands. With two tri-band USB adapters on Auto and Monitor Off, both retain 2.4, 5 and 6 GHz coverage where the driver and country settings allow it. Neither is automatically restricted to the higher bands. The built-in radio keeps its existing 2.4 GHz and internet responsibilities. You can deliberately select a narrower supported band set for an eligible USB adapter. See [Auto and explicit radio choices](wifi-adapters.md#automatic-wi-fi-and-radio-choices).
 - **Nodes** split the channels between them, so with more nodes each channel is heard more often. See [Nodes](nodes.md).
 - **Listening adapters** (Deep scan) also split the channels between them, each on its own share.
 - **Wi-Fi bands kept** only leaves networks out of the log. It never finds more.
@@ -24,16 +24,56 @@ For 6 GHz you need a Wi-Fi 6E adapter (MT7921AU or MT7925U). See [Wi-Fi adapters
 
 ## How fast an adapter scans
 
-A sweep is one pass of an adapter over every channel it has. How long a sweep takes is up to the adapter and its bands, and no setting makes a radio sweep faster. On a CardputerZero, the built-in Wi-Fi sweeps 2.4 GHz in about 0.7 seconds. An MT7921AU adapter sweeps all three bands in about 5 seconds: 0.8 for 2.4 GHz, 1.8 for 5 GHz and 2.6 for 6 GHz. What Quartermaster does is add no wait of its own between sweeps:
+A scan request is limited by the adapter's enabled channels. Its duration depends on the driver,
+firmware, regulatory settings and connection state. From 1.5.12, Channel priority **Auto** gives
+eligible participants exact shares and requests full sweeps of those shares. The built-in radio and
+independent fallback paths retain their ordinary scan requests. With **Pause between sweeps** set to
+**None**, Quartermaster adds no configured pause between successful scans:
 
-- **The next sweep is asked for right away.** Linux tells Quartermaster the moment an adapter has finished a sweep. Quartermaster reads the results right then and asks for the next sweep. NetworkManager takes that request only from 1.5 seconds after the last sweep began, and asked any sooner it can hold the request back for seconds. So after a very short sweep, like the 0.7 seconds of the built-in Wi-Fi on 2.4 GHz, Quartermaster asks 1.6 seconds after the last sweep began.
+- **The next sweep is asked for promptly.** Where kernel scan events are available, Quartermaster reads the results after observing completion and asks for the next sweep. It keeps a 1.6-second minimum request gap, measured from the previous sweep's start, to avoid NetworkManager deferring a request that arrives too soon. A USB sweep that already takes several seconds normally needs no additional wait for this gap.
 - **Long sweeps are read as they go.** A sweep over three bands can take several seconds. Every 2 seconds Quartermaster reads what the adapter has heard so far, so a network reaches the screen and the alerts within about 2 seconds of being heard.
-- **Nothing heard in between is lost.** Everything an adapter heard since its results were last read goes into the log, up to 25 seconds back, each network at the place where it was heard.
+- **Recent results are retained.** Each read considers observations since the previous read, with a recent-history window of up to 25 seconds during normal operation. GPS availability, configured filters, duplicate suppression and the driver's cache still determine which observations can be logged.
 - **It falls back by itself.** Where Quartermaster cannot hear from Linux when a sweep ends, it reads the results once a second until no new ones arrive, as older versions always did.
 
-An adapter that is connected to a network sweeps about every 8 seconds, because NetworkManager allows a connected adapter no more. That is the built-in Wi-Fi while it is on your home network. Away from the networks it knows, it is not connected and sweeps again as soon as NetworkManager allows.
+NetworkManager can schedule a connected adapter differently because it must also maintain its connection.
+The built-in Wi-Fi keeps that responsibility when it provides internet access. Measure its actual scan
+rate rather than assuming the same timing as a disconnected USB adapter.
+
+All three [Channel priority choices](channel-priority.md) use the same shared allocation. Auto scans
+full assigned shares. Popular + full sweeps adds learned-channel revisits within each eligible USB
+share; Full + popular (2 USB) gives one stable USB that visit pattern when at least two can participate.
+A shorter priority sweep is not equivalent to a faster full assigned sweep, and rare-channel networks
+can be delayed or missed while moving. Compare coverage and unique-network yield across the schedules.
 
 **Pause between sweeps** adds a rest after each sweep to save battery. [Power guard](power.md) spaces out the sweeps of an adapter only while USB power runs short. To hear each channel more often, add adapters or [nodes](nodes.md).
+
+The completed-scan rate is a measurement, not a speed limit. For example, one completed scan every five
+seconds is twelve scans per minute on that adapter. Two adapters can work concurrently on different
+shares. Adding their rates does not mean they find twice as many unique networks: shares can differ in
+size and reception, and handoff or independent receivers can overlap. Country settings,
+driver behavior, connected-network traffic and the number of enabled channels can affect the rate.
+
+Wardrive temporarily [pauses saved-network auto-connect](wifi-adapters.md#automatic-connections-during-a-wardrive)
+on eligible disconnected USB scanners. Avoiding a connection attempt can prevent an interruption, but it
+does not shorten a radio's channel dwell or guarantee a faster sweep. Ordinary NetworkManager requests
+retain their empty options on built-in and ordinary fallback paths. Eligible shared USB workers use
+owned requests for their assigned frequencies. An explicit adapter band selection constrains that
+assignment without shortening dwell. Completion notifications remove a polling delay, and a persistent
+D-Bus connection avoids starting a new request process each time. Neither bypasses the driver's scan
+schedule. Compare saved **Performance** reports for sweep counts, mean duration,
+scan errors and GPS gaps under similar conditions; a higher scan count alone is not proof of better coverage.
+
+The sweep counter records completed calls through the scanning backend. A fallback cache read after a
+timeout can complete a call too. The counter does not certify that every physical channel was visited or
+that every nearby network was heard.
+
+The goal is more useful coverage per unit of time, not a larger counter. Reducing the number of scanned
+channels or listening too briefly can increase the apparent rate while missing networks. Auto does not
+supply a popular-channel-only list or restrict a tri-band USB to its higher bands. An explicit subset
+keeps the enabled frequencies in the selected bands, including non-preferred 6 GHz channels, but excludes
+networks on the other bands from that adapter. Comparing network yield requires a comparable route, time,
+antenna setup and GPS availability. No scan-rate number
+is a guaranteed maximum or a guarantee of outperforming another receiver.
 
 To see how fast the adapters of your own device sweep, the repository has a tool. Stop the wardrive, then run it on the device, in a copy of the repository:
 
@@ -61,7 +101,7 @@ USB adapters start their own scans through the radio helper instead of through N
 
 ### Radio tuning
 
-During a wardrive, power saving goes off on USB adapters, and their transmit power goes up to the limit your country allows, as Linux reports it. Both are put back when the wardrive ends. Power saving can make an adapter doze between scans. The install also keeps some devices from going to sleep while they are plugged in: the 7 adapters that can listen, u-blox GPS receivers and nodes on the ESP32's own USB port. See [the radio helper](deep-scan.md#the-radio-helper).
+During a wardrive, eligible USB adapters can have power saving disabled and their transmit-power limit set to what Linux permits. Power saving can make an adapter doze between scans. With shared scans, the same scan owner applies tuning and records the previous power-save state. Cleanup restores that state and returns transmit-power policy to automatic; it cannot reconstruct an unknown previous manual transmit-power policy. Tuning that cannot be applied or safely restored is reported instead of being treated as successful. The install also keeps some devices from going to sleep while they are plugged in: the 7 adapters that can listen, u-blox GPS receivers and nodes on the ESP32's own USB port. See [the radio helper](deep-scan.md#the-radio-helper).
 
 ## Legal limits
 

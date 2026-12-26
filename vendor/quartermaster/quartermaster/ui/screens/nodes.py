@@ -26,6 +26,7 @@ def node_status(value):
     return status_message(value, (
         ui_message('Nodes need python3-serial. Reinstall Quartermaster.'),
         ui_message('Stopped answering. Plug it in again.'),
+        ui_message('Connection interrupted'),
         ui_message('Not plugged in'),
         ui_message('Being updated'),
         ui_message('Identity changed. Settings kept; review in My nodes.'),
@@ -50,9 +51,12 @@ def node_status(value):
         ui_message('The hub is restarting. Try again.'),
         ui_message('Scout experimental transport is not enabled and accepted'),
         ui_message('Scout experimental connection is already open'),
+        ui_message('Scout automatic recovery is still finishing'),
         ui_message('Stop and save the current activity before recovering Scout'),
         ui_message('Scout experimental identity is incomplete'),
         ui_message('Scout connection was cancelled'),
+        ui_message('Finishing the previous Scout check'),
+        ui_message('This node is already connected on USB'),
         ui_message('This node is already connected or the node limit is reached'),
         ui_message('Choose a supported Wi-Fi band'),
         ui_message('5 GHz only needs an ESP32-C5 with 5 GHz support'),
@@ -186,9 +190,24 @@ def saved_name(node):
     return name
 
 
+def companion_firmware(node):
+    """Recognize Companion separately from the bundled Quartermaster node images."""
+    # The compatibility dialect is also used on generic C5 boards and in
+    # upstream builds without our hub extension or Scout's fixed LED policy.
+    # It does not establish that a bundled native image is a valid update.
+    board = node.get("board") or ""
+    caps = set(node.get("capabilities", ()))
+    return node.get("transport") == "scout-gpio-sync2w-v1" or (
+        "compat" in caps and ("noled" in caps or "c5" in board.split("-")))
+
+
 def old_firmware(node):
     """True when the firmware that came with Quartermaster is newer than the node's."""
     if foreign(node):
+        return False
+    if companion_firmware(node):
+        # Companion and Quartermaster Node have independent version families.
+        # A smaller Companion version is not an invitation to overwrite it.
         return False
     if node.get("error") == SCOUT_PLATFORM:
         return False
@@ -282,9 +301,13 @@ def hub_note(app):
     hub = app.nodes.hub()
     if hub is None:
         return None
-    from quartermaster.ui.scout_gpio import recovery_required
-    if recovery_required(app, hub):
-        return ui_message("Scout hub link interrupted. Recovery required."), AMBER
+    if getattr(app, "cardputer", False) is True:
+        from quartermaster.ui.scout_gpio import recovery_required, recovery_view
+        automatic = recovery_view(app, hub)
+        if automatic:
+            return automatic["detail"], automatic["color"]
+        if recovery_required(app, hub):
+            return ui_message("Scout hub link interrupted. Recovery required."), AMBER
     if not hub["connected"]:
         return ui_message("The hub is unplugged. Wireless nodes wait for it."), AMBER
     if hub["error"]:
@@ -375,10 +398,14 @@ class Nodes(Screen, ListMixin):
                 continue
             word, color = node_word(node)
             reconnect = False
+            automatic = None
             if getattr(app, "cardputer", False) is True:
-                from quartermaster.ui.scout_gpio import reconnect_available, recovery_required
+                from quartermaster.ui.scout_gpio import reconnect_available, recovery_required, recovery_view
                 reconnect = reconnect_available(app, node)
-                if recovery_required(app, node):
+                automatic = recovery_view(app, node)
+                if automatic:
+                    word, color = automatic["word"], automatic["color"]
+                elif recovery_required(app, node):
                     word, color = ui_message("Interrupted"), AMBER
                 elif reconnect:
                     word, color = ui_message("Disconnected"), FAINT
@@ -387,22 +414,31 @@ class Nodes(Screen, ListMixin):
             if reconnect:
                 kind_text = ui_message("Top connector")
             c.text((11, y + 2), node["name"], font("ui", 10), TEXT, width=130)
-            c.text((150, y + 3), kind_text, font("mono", 8), MUTED, width=80 if reconnect else 95)
-            c.text_right(W - 14, y + 2, word, font("ui", 9), color)
+            c.text((150, y + 3), kind_text, font("mono", 8), MUTED, width=36 if automatic else 80 if reconnect else 95)
+            if automatic:
+                c.text((190, y + 2), word, font("ui", 9), color, width=W - 204)
+            else:
+                c.text_right(W - 14, y + 2, word, font("ui", 9), color)
         self.scrollbar(c, len(rows), self.VISIBLE, y1=TOP + self.VISIBLE * 17 - 2)
         if rows[self.index][0] == "scout-gpio":
-            from quartermaster.ui.scout_gpio import band_label, recovery_required, scan_word
+            from quartermaster.ui.scout_gpio import band_label, recovery_required, recovery_view, scan_word
             word, color = scan_word(app)
             note = ui_message("%s selected · Scan %s · Open for GPS and link") % (band_label(app), word.lower())
-            if recovery_required(app):
+            automatic = recovery_view(app)
+            if automatic:
+                note, color = automatic["detail"], automatic["color"]
+            elif recovery_required(app):
                 note, color = ui_message("Connection interrupted. Recovery required."), AMBER
         else:
             note, color = (node_status(app.nodes.error), AMBER) if app.nodes.error else hub_note(app) or \
                 (ui_message("Up to %d nodes. Each one scans its share of the channels.") % config.MAX_TOTAL, FAINT)
             selected = rows[self.index][1]
             if selected and getattr(app, "cardputer", False) is True:
-                from quartermaster.ui.scout_gpio import reconnect_available, recovery_required
-                if recovery_required(app, selected):
+                from quartermaster.ui.scout_gpio import reconnect_available, recovery_required, recovery_view
+                automatic = recovery_view(app, selected)
+                if automatic:
+                    note, color = automatic["detail"], automatic["color"]
+                elif recovery_required(app, selected):
                     note, color = ui_message("Connection interrupted. Recovery required."), AMBER
                 elif reconnect_available(app, selected):
                     note, color = ui_message("Disconnected. Open for Connect C5 and saved settings."), MUTED
@@ -525,8 +561,11 @@ class NodeDetail(Screen, ListMixin):
         air = node["wireless"] and not node["port"]
         actions = [("name", ui_message("Name"), node["name"])]
         if app is not None and getattr(app, "cardputer", False) is True:
-            from quartermaster.ui.scout_gpio import reconnect_available, recovery_required, saved_gpio_available
-            if saved_gpio_available(app, node):
+            from quartermaster.ui.scout_gpio import reconnect_available, recovery_required, recovery_view, saved_gpio_available
+            automatic = recovery_view(app, node)
+            if automatic and automatic["state"] in ("waiting", "recovering", "failed", "cancelled"):
+                actions.insert(0, ("connect", ui_message("Connection status"), automatic["word"]))
+            elif saved_gpio_available(app, node):
                 actions.insert(0, ("connect", ui_message("Connection status"), ui_message("Recovery")) if recovery_required(app, node) else
                                   ("connect", ui_message("Connect C5"), ui_message("Top connector")) if reconnect_available(app, node)
                                   else ("scout-check", ui_message("Top connector"), ui_message("Check")))
@@ -539,7 +578,7 @@ class NodeDetail(Screen, ListMixin):
         if not node["hub"] and not foreign(node):
             actions.append(("ble", ui_message("Bluetooth"), ui_message("On") if node["ble"] else ui_message("Off")))
             actions.append(("band", ui_message("Wi-Fi bands"), BAND_NAMES.get(node.get("wifi_band"), ui_message("All supported"))))
-        if not foreign(node) and node.get("board") != "scout-c5":
+        if not foreign(node) and node.get("board") != "scout-c5" and "noled" not in node.get("capabilities", ()):
             actions.append(("light", ui_message("Light"), light_name(node)))
             actions.append(("identify", ui_message("Identify"), ui_message("Blink its light")))
         if old_firmware(node) and not air:
@@ -556,18 +595,26 @@ class NodeDetail(Screen, ListMixin):
         actions = self.actions(node, app)
         self.clamp(len(actions), self.VISIBLE)
         word, color = node_word(node)
-        from quartermaster.ui.scout_gpio import recovery_required
+        from quartermaster.ui.scout_gpio import recovery_required, recovery_view
         interrupted = recovery_required(app, node)
-        if interrupted:
+        automatic = recovery_view(app, node)
+        if automatic:
+            word, color = automatic["word"], automatic["color"]
+        elif interrupted:
             word, color = ui_message("Interrupted"), AMBER
         elif any(key == "connect" for key, _, _ in actions):
             word, color = ui_message("Disconnected"), FAINT
         y0 = TOP - 2
         c.rect((4, y0, W - 4, y0 + 38), fill=SURFACE, radius=5)
-        c.text((10, y0 + 2), node["name"], font("bold", 11), TEXT, width=200)
-        c.text_right(W - 10, y0 + 3, word, font("ui", 9), color)
+        c.text((10, y0 + 2), node["name"], font("bold", 11), TEXT, width=164 if automatic else 200)
+        if automatic:
+            c.text((180, y0 + 3), word, font("ui", 9), color, width=W - 190)
+        else:
+            c.text_right(W - 10, y0 + 3, word, font("ui", 9), color)
         facts, left, tint, right = self.summary(node)
-        if interrupted:
+        if automatic:
+            left, tint = automatic["detail"], automatic["color"]
+        elif interrupted:
             left, tint = ui_message("Recovery required"), AMBER
         c.text((10, y0 + 16), facts, font("mono", 8), MUTED, width=W - 20)
         c.text_right(W - 10, y0 + 27, right, font("mono", 8), MUTED)
@@ -584,7 +631,9 @@ class NodeDetail(Screen, ListMixin):
         self.scrollbar(c, len(actions), self.VISIBLE, y0=y0 + 42, y1=y0 + 41 + self.VISIBLE * 15)
         stranded = node["error"] == NOT_ON_HUB and actions[self.index][0] == "forget"
         words = self.HELP[actions[self.index][0]]
-        if interrupted and actions[self.index][0] == "connect":
+        if automatic and actions[self.index][0] in ("connect", "transport"):
+            words = automatic["detail"]
+        elif interrupted and actions[self.index][0] == "connect":
             words = ui_message("Recovery is required before reconnecting.")
         if foreign(node) and actions[self.index][0] == "forget":
             words = ui_message("The hub forgets it. ") + self.AGAIN
@@ -991,6 +1040,10 @@ def flash_targets(app):
         if not node["connected"] or not node["port"] or node.get("top_port"):
             continue
         port = ports.pop(os.path.realpath(node["port"]), None)
+        if companion_firmware(node):
+            # No bundled Companion image exists. Do not describe a different
+            # firmware family as an update, or rediscover its USB port as blank.
+            continue
         if node.get("board") == "scout-c5" and getattr(app, "cardputer", False) is not True:
             continue
         targets.append({"node": node["id"], "path": node["port"],

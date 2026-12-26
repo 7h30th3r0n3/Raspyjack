@@ -17,6 +17,8 @@ import subprocess
 import threading
 import time
 
+from quartermaster.system import wifi_regulatory
+
 SYS_NET = Path("/sys/class/net")
 # Biscuit node mode's second monitor, not an adapter.
 ANSWERER = re.compile(r"qmack[0-9]")
@@ -264,6 +266,7 @@ def forget_radios():
 
 def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
     """Every Wi-Fi interface with what the scanner and the UI need to know about it."""
+    from quartermaster.system import wifi_health
     adapters = []
     try:
         names = sorted(p.name for p in Path(sys_net).iterdir()
@@ -283,6 +286,7 @@ def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
             usb_id = "%s:%s" % (_read(usb / "idVendor").lower(), _read(usb / "idProduct").lower())
             product = " ".join(x for x in (_read(usb / "manufacturer"), _read(usb / "product")) if x)
         info = {"bands": [], "monitor": False, "freqs": []}
+        availability = wifi_regulatory.unknown_bands()
         # The Hardware watch asks every few seconds, so what iw said is kept a minute: the bands still follow a Wi-Fi
         # country set meanwhile, and stay while iw cannot answer. A radio plugged in again gets a new phy name, so it
         # is asked again.
@@ -290,24 +294,35 @@ def wifi_adapters(sys_net=SYS_NET, runner=subprocess.run):
         cached = _phy_info.get(key) if runner is subprocess.run else None
         if cached is not None:
             info = cached[1]
+            availability = info.get("band_availability", availability)
         if (cached is None or time.monotonic() - cached[0] >= PHY_INFO_SECONDS) and phy and shutil.which("iw"):
             try:
                 result = runner(["iw", "phy", phy, "info"], capture_output=True, text=True, errors="replace", timeout=5,
                                 check=False)
                 if result.returncode == 0:
                     info = parse_iw_phy(result.stdout)
+                    availability = wifi_regulatory.parse_band_availability(result.stdout)
+                    info["band_availability"] = availability
                     if runner is subprocess.run:
                         if len(_phy_info) >= 16:
                             _phy_info.clear()
                         _phy_info[key] = (time.monotonic(), info)
+                else:
+                    availability = wifi_regulatory.unknown_bands()
             except (OSError, subprocess.SubprocessError):
-                pass
+                availability = wifi_regulatory.unknown_bands()
+        elif not phy or not shutil.which("iw"):
+            availability = wifi_regulatory.unknown_bands()
         label = USB_ADAPTERS.get(usb_id) or DRIVER_CHIPSETS.get(driver) or product or driver or "Wi-Fi adapter"
         adapters.append({
+            "wifi_health": wifi_health.read(name, phy, sys_net=sys_net),
             "interface": name, "phy": phy, "driver": driver, "external": usb is not None, "usb_id": usb_id,
             "product": product, "chipset": DRIVER_CHIPSETS.get(driver, ""), "label": label,
             "bands": list(info["bands"]), "band_label": band_label(info["bands"]), "monitor": info["monitor"],
             "freqs": list(info.get("freqs") or ()),
+            "band_availability": dict(availability, enabled_counts=dict(availability["enabled_counts"]),
+                                      disabled_counts=dict(availability["disabled_counts"])),
+            "wifi_regulatory": wifi_regulatory.snapshot(phy),
             "radio_id": radio_identity("wifi", base / "device", usb, _read(base / "phy80211" / "macaddress")),
             "_identity_port": str((base / "device").resolve()),
             "mac": _read(base / "address").upper(), "type": _read(base / "type"),
@@ -463,11 +478,14 @@ DISC_PRODUCT = re.compile(r"802\.11|wlan|wi-?fi|wireless|driver|\bdisk\b", re.I)
 
 # Why a Wi-Fi adapter on USB has no network interface.
 SETUP, NO_DRIVER, TOO_NEW, FIRMWARE, POWER, STALLED = "setup", "no driver", "too new", "firmware", "power", "stalled"
+USB_ERROR = "USB error"
 NO_USB_ID, UNKNOWN_DRIVER = "no USB ID", "unknown driver"
 
-# Kernel log lines that mean the adapter or the port did not get enough power.
+# Failure evidence also used by Power guard. These transport errors can have
+# causes other than power; startup diagnostics distinguish explicit alarms.
 POWER_LOG = re.compile(r"failed:-(110|71|108)\b|failed with -110|fail, status: -71|write port txch \d+ failed|"
                        r"descriptor read/\d+, error -(71|110)|not accepting address|over-current|Undervoltage")
+POWER_ALARM_LOG = re.compile(r"over-current|Undervoltage")
 NOT_DRIVERS = ("btusb", "usb_storage", "uas")
 
 
@@ -574,10 +592,20 @@ def has_firmware(prefix, firmware=Path("/lib/firmware")):
     return False
 
 
-def _since_plugged(lines, port, plugged):
+def _since_plugged(lines, port, plugged, *, require_marker=False):
     """The log lines since the adapter on this port was plugged in, so an older adapter's trouble is not counted."""
+    disconnected = re.compile(r"usb %s: USB disconnect" % re.escape(port))
+    if require_marker:
+        attached = re.compile(r"usb %s: new .*device number (\d+)\b" % re.escape(port))
+        for index in range(len(lines) - 1, -1, -1):
+            match = attached.search(lines[index])
+            if match:
+                return lines[index + 1:] if not plugged or match[1] == plugged else []
+            if disconnected.search(lines[index]):
+                return []
+        return []
     marks = [re.compile(r"usb %s: new .*device number %s\b" % (re.escape(port), re.escape(plugged)))] if plugged else []
-    marks.append(re.compile(r"usb %s: USB disconnect" % re.escape(port)))
+    marks.append(disconnected)
     for mark in marks:
         for index in range(len(lines) - 1, -1, -1):
             if mark.search(lines[index]):
@@ -585,17 +613,21 @@ def _since_plugged(lines, port, plugged):
     return lines
 
 
-def power_trouble(port, runner=subprocess.run, hwmon=Path("/sys/class/hwmon"), plugged=""):
-    """True when the Pi says its supply is too low or the kernel log shows this port failing for want of power
-    since the adapter was plugged in. None when neither can be read, so nothing is guessed."""
+def startup_trouble(port, runner=subprocess.run, hwmon=Path("/sys/class/hwmon"), plugged=""):
+    """Explicit power alarms or this port's USB errors since it was plugged in.
+
+    A transport timeout alone cannot establish its cause. None means the state
+    could not be read; an empty string means no matching evidence was found.
+    """
     try:
         sensors = list(Path(hwmon).iterdir())
     except OSError:
         sensors = []
     for sensor in sensors:
         if _read(sensor / "in0_lcrit_alarm") == "1":
-            return True
+            return POWER
     own = re.compile(r"(?<![\w.-])%s[:\s]" % re.escape(port))
+    init_failed = re.compile(r"(?<![\w.-])mt7921u %s:\d+\.\d+: hardware init failed(?:\s|$)" % re.escape(port))
     for command in (["dmesg"], ["journalctl", "-k", "-b", "-q", "--no-pager", "-o", "cat", "-n", "500"]):
         try:
             result = runner(command, capture_output=True, text=True, errors="replace", timeout=5, check=False)
@@ -603,10 +635,23 @@ def power_trouble(port, runner=subprocess.run, hwmon=Path("/sys/class/hwmon"), p
             continue
         if result.returncode != 0 or not result.stdout.strip():
             continue
-        lines = _since_plugged(result.stdout.splitlines(), port, plugged)
-        return any(POWER_LOG.search(line) and (own.search(line) or "over-current" in line or "Undervoltage" in line)
-                   for line in lines)
+        available = result.stdout.splitlines()
+        lines = _since_plugged(available, port, plugged)
+        if any(POWER_ALARM_LOG.search(line) for line in lines):
+            return POWER
+        if any(POWER_LOG.search(line) and own.search(line) for line in lines):
+            return USB_ERROR
+        # This startup hint is separate from Power guard's transport predicate.
+        # Without a retained attachment boundary it might belong to an older device.
+        current = _since_plugged(available, port, plugged, require_marker=True)
+        return USB_ERROR if any(init_failed.search(line) for line in current) else ""
     return None
+
+
+def power_trouble(port, runner=subprocess.run, hwmon=Path("/sys/class/hwmon"), plugged=""):
+    """Compatibility boolean for the existing power-or-transport trouble check."""
+    reason = startup_trouble(port, runner, hwmon, plugged)
+    return None if reason is None else bool(reason)
 
 
 def package_installed(package, dpkg_info=Path("/var/lib/dpkg/info")):
@@ -645,8 +690,9 @@ def explain(item, modules=Path("/lib/modules"), firmware=Path("/lib/firmware"), 
     firmware_applies = not native or any(name in rtw89_drivers for name in (item.get("bound") or [driver]))
     if firmware_applies and chip is not None and chip[2] and not has_firmware(chip[2], firmware):
         return dict(item, why=FIRMWARE, package="" if package_installed(chip[3], dpkg_info) else chip[3])
-    if power_trouble(item["port"], runner, hwmon, item.get("plugged", "")):
-        return dict(item, why=POWER)
+    trouble = startup_trouble(item["port"], runner, hwmon, item.get("plugged", ""))
+    if trouble:
+        return dict(item, why=trouble)
     return dict(item, why=STALLED)
 
 
@@ -673,6 +719,9 @@ def stall_words(item):
         return item["label"], "Firmware missing. This system needs newer firmware."
     if why == POWER:
         return item["label"], "Needs more power. Use a powered hub."
+    if why == USB_ERROR:
+        from quartermaster.system.language import message as ui_message
+        return item["label"], ui_message("USB initialization error. Save, replug, and check kernel logs.")
     return item["label"], "On USB but not starting. Replug it or use a powered hub."
 
 

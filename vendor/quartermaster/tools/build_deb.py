@@ -34,14 +34,16 @@ COPYRIGHT = ("Quartermaster\nCopyright (c) 2026 Valleytech Custom Solutions (You
 UNITS = ("quartermaster-radio.socket", "quartermaster-radio.service")
 CARDPUTER_ONLY = frozenset(("nodes/scout_status.py", "nodes/scout_usb.py", "nodes/scout_gpio.py",
                             "nodes/scout_poll.py", "nodes/scout_port.py", "nodes/scout_managed.py", "nodes/scout_profile.py",
+                            "nodes/scout_companion.py", "nodes/scout_companion_profile.py", "nodes/scout_companion_transport.py",
                             "ui/scout_usb.py", "ui/scout_gpio.py", "ui/scout_link.py"))
 # The AppStore installs with plain dpkg when Depends are met, so anything left in Recommends would never arrive.
 # rtl-sdr brings rtl_adsb for aircraft, the stick's udev rules and the TV driver blacklist, and starts no service.
 # usb-modeswitch turns adapters that first show a driver disc into Wi-Fi adapters. The firmware packages are the ones
 # the CardputerZero image already has. firmware-misc-nonfree is left out: the image lacks it, and the AppStore
 # never runs apt-get update, so asking for it could stop the whole install. The Hardware screen names it instead.
-DEPENDS = ("python3 (>= 3.9), python3-pil, python3-numpy, python3-serial, python3-dbus, iw, iproute2, "
-           "ca-certificates, network-manager, bluez, alsa-utils, rtl-sdr, python3-spidev, "
+# Both targets create the helper's dedicated nonlogin account with adduser.
+DEPENDS = ("python3 (>= 3.11), python3-pil, python3-numpy, python3-serial, python3-dbus, iw, iproute2, "
+           "ca-certificates, network-manager, adduser, bluez, alsa-utils, rtl-sdr, python3-spidev, "
            "python3-smbus | python3-smbus2, python3-libgpiod, python3-cryptography, usb-modeswitch")
 WIFI_FIRMWARE = ("firmware-realtek", "firmware-mediatek", "firmware-atheros")
 
@@ -112,6 +114,8 @@ def app_ignore(pi):
             relative = Path(folder).relative_to(HERE / "quartermaster")
             if relative.as_posix() == "assets/node":
                 ignored.add("scout")
+            if relative.as_posix() == "vendor":
+                ignored.add("pingequa_sync2w")
             ignored.update(name for name in names if (relative / name).as_posix() in CARDPUTER_ONLY)
         return ignored
 
@@ -133,7 +137,8 @@ def build(out, target="cardputer"):
             # Setup is an explicit administrator action; installation never changes boot files.
             support = app_dir / "tools"
             support.mkdir()
-            for name in ("scout_gpio_setup.py", "scout_gpio_trial.py"):
+            for name in ("scout_gpio_setup.py", "scout_gpio_trial.py", "scout_companion_setup.py",
+                         "scout_companion_migrate.py"):
                 copy_linux_text(HERE / "tools" / name, support / name)
             shutil.copytree(HERE / "tools/scout_gpio_trial", support / "scout_gpio_trial")
         if not pi and not compileall.compile_dir(str(app_dir), quiet=1,
@@ -169,6 +174,9 @@ def build(out, target="cardputer"):
             shutil.copy2(HERE / "docs/screens/waveshare-preview.png", doc / "screens")
             shutil.copytree(HERE / "docs/screens/diy", doc / "screens/diy")
             write_linux_text(control / "conffiles", "/etc/quartermaster/display\n")
+        else:
+            copy_linux_text(HERE / "docs/Scout-Companion.md", doc / "Scout-Companion.md")
+            copy_linux_text(HERE / "docs/Scout-Companion-Migration.md", doc / "Scout-Companion-Migration.md")
         size = sum(f.stat().st_size for f in stage.rglob("*") if f.is_file()) // 1024
         # Gh0st OS supplies firmware for a subset of USB adapters in its own package.
         depends = DEPENDS + ", " + ", ".join(pkg if pi else pkg + " | gh0st-wifi" for pkg in WIFI_FIRMWARE)

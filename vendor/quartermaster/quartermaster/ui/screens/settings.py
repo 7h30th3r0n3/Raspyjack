@@ -9,6 +9,7 @@ from quartermaster.alerts import recon
 from quartermaster.online import accounts
 from quartermaster.system import config, hardware
 from quartermaster.ui.gfx import (AMBER, CONTENT_BOTTOM, FAINT, GOLD, LINE, MUTED, TEXT, W, font)
+from quartermaster.ui.channel_priority import mode_help
 from quartermaster.ui.screens.about import About, Updates
 from quartermaster.ui.screens.base import TOP, ListMixin, Screen, empty_state, plural
 from quartermaster.ui.screens.dialogs import Picker, TextInput
@@ -26,7 +27,7 @@ class Settings(Screen, ListMixin):
                       if section in ("SCANNING", "DEEP SCAN", "LOGGING", "GPS")
                       for key, _, _, _ in entries} - {"ignore", "top_board_status"} | {"pi_hat", "scout_scan_band"}
     WHILE_RECON = {key for section, entries in config.SECTIONS if section == "DEEP SCAN"
-                   for key, _, _, _ in entries} | {"pi_hat", "scout_scan_band", "radio_assignments"}
+                   for key, _, _, _ in entries} | {"pi_hat", "scout_scan_band", "radio_assignments", "wifi_channel_priority"}
     HELPER_EVERY = 5.0
     DEBUG_OVERRIDES = {"deep_scan_all": ui_message("All USB (debug)"), "deep_scan_adapter": ui_message("Auto (debug)"),
                        "deep_scan_plan": ui_message("All bands (debug)")}
@@ -81,6 +82,8 @@ class Settings(Screen, ListMixin):
 
     @staticmethod
     def value(app, key):
+        if getattr(app, "companion_top_reserved", False) and key in ("top_usb", "top_board", "top_module"):
+            return ui_message("Paused")
         if app.cfg.get("deep_scan") == "debug" and key in Settings.DEBUG_OVERRIDES:
             return Settings.DEBUG_OVERRIDES[key]
         if key == "adsb_hackrf_serial":
@@ -163,6 +166,11 @@ class Settings(Screen, ListMixin):
 
     def locked(self, app, key):
         """The mode that holds this setting until it stops, or ""."""
+        if key == "wifi_channel_priority":
+            if app._drive_waits or getattr(app.drive, "state", "") == "stopping":
+                return ui_message("the wardrive")
+            if getattr(app.recon, "state", "") == "stopping":
+                return ui_message("Recon")
         if key in ("adsb_source", "adsb_hackrf_serial") and app.sky is not None:
             return ui_message("the aircraft viewer")
         if app.wardriving and key in self.WHILE_SCANNING:
@@ -195,6 +203,11 @@ class Settings(Screen, ListMixin):
             help_text, color = ui_message("Stop %s to change this setting.") % self.locked(app, key), AMBER
         elif helper:
             help_text, color = ui_message("Helper: ") + helper, AMBER
+        elif key == "wifi_channel_priority" and any(
+                app.cfg.get(option) for option in ("deep_scan", "direct_scan", "radio_tuning")):
+            help_text, color = ui_message("Monitor, Direct scans or Radio tuning is enabled"), AMBER
+        elif key == "wifi_channel_priority":
+            help_text, color = mode_help(app.cfg.get(key)), MUTED
         else:
             color = MUTED
         for i, line in enumerate(c.wrap(help_text, W - 20, font("ui", 9))[:2]):

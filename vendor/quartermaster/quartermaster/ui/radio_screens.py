@@ -15,6 +15,7 @@ ENTRIES = (
     ("listen", ui_message("Listen"), "speaker", ui_message("A frequency, heard through the speaker")),
     ("stick", ui_message("Stick"), "chip", ui_message("The RTL-SDR stick itself, and a check of it")),
     ("spectrum", ui_message("Spectrum"), "tower", ui_message("A short band check with RTL-SDR or HackRF")),
+    ("hackrf", "HackRF", "chip", ui_message("Host tools only. No receiver is opened.")),
 )
 HELP = {
     "aircraft": ui_message("Every aircraft heard, its details and route, and captures."),
@@ -22,6 +23,7 @@ HELP = {
     "listen": ui_message("Receive only. What you may listen to differs by country."),
     "stick": ui_message("Which stick it is, who uses it, a health check and its clock."),
     "spectrum": ui_message("Receive only. Stops for collection; no raw recording."),
+    "hackrf": ui_message("Host tools only. No receiver is opened."),
 }
 ROW = 27
 
@@ -70,7 +72,7 @@ def stick(app):
 
 def value(app, key):
     """What an entry says on the right, and its color."""
-    if key == "spectrum":
+    if key in ("spectrum", "hackrf"):
         return ui_message("On demand"), MUTED
     if key == "stick":
         return stick_screens.value(app)
@@ -90,6 +92,9 @@ def tile(app):
 
 
 def open_entry(app, key):
+    if key == "hackrf":
+        from quartermaster.ui.hackrf_screens import HackRFCheck
+        return app.push(HackRFCheck())
     if key == "spectrum":
         from quartermaster.ui.spectrum_screens import Spectrum
         return app.push(Spectrum())

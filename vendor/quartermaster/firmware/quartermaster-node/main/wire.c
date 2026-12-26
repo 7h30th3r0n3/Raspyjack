@@ -6,7 +6,7 @@
 
 #define CHUNK_MS 600u
 
-static const char *const remote_cmds[] = {"HELLO", "PLAN", "IDENT", "LED", "REBOOT"};
+static const char *const remote_cmds[] = {"HELLO", "PLAN", "IDENT", "LED", "REBOOT", "COORD", "CLOCK"};
 
 static void put32(uint8_t *p, uint32_t v)
 {

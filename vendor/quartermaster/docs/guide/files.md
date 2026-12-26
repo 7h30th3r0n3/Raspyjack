@@ -20,6 +20,7 @@ Everything Quartermaster writes is in the `quartermaster` folder in your home fo
 | `recon/recon_<date>-<time>.jsonl` | What Recon flagged. |
 | `recon/drive_<date>-<time>.jsonl` | What Drive Alerts found during a wardrive, alerted or not. Never uploaded. |
 | `uploads.json` | Which site already has which file. |
+| `wifi-names.json` | Private local history of names actually observed for exact Wi-Fi access-point addresses. Used only for historical display hints; never uploaded. |
 | `errors.log` | The reason, when something goes wrong. Attach it when you report a problem. |
 
 Files whose name starts with a dot in `logs` are wardrives still being written. After a crash or a power cut, Quartermaster finishes that log the next time it opens and says "Finished the log of your last wardrive."
@@ -27,6 +28,16 @@ Files whose name starts with a dot in `logs` are wardrives still being written. 
 On a very long drive, Quartermaster keeps at most 25,000 devices in memory, or 35,000 with **Full track**. Then a device that has not been heard for 2 minutes is let go. It stays in the log and the summary. If it is heard again later, it counts as a new device, so the counters and the summary can list it twice.
 
 A log is split into parts at 8 MB, so that every site accepts it. Each new part is a new file, named after the time of its first row. A `-1`, `-2` and so on is only added when that name is already taken, for example when two files start in the same second.
+
+## Remembered Wi-Fi names
+
+`wifi-names.json` keeps up to 20,000 names for exact access-point addresses. A name stops being offered as a hint after 90 days without another named observation. Expired entries are removed when the cache is loaded and rewritten; this is not a scheduled deletion while the app is closed. An entry contains the address, the name and when that name was heard; it contains no GPS coordinates, passwords or upload keys. On Linux the file is created with owner-only permissions. It is not included in uploads or phone log downloads.
+
+The screen marks an unconfirmed historical name as **Previously:**. Only an actual named observation refreshes the history; repeated hidden sightings do not prove the old name is still in use. Names learned by Wardrive and Recon share this cache. Ignored or filtered Wardrive observations do not add entries. Existing recording files are not read to populate it.
+
+File loading and saving run on a background worker. Scan callbacks use bounded memory lookups and updates; there is no per-observation disk write. Saves are grouped at roughly one-minute intervals and on normal app exit. A power loss can lose the most recent cache updates without changing the recording's recovery behavior. A missing, unreadable or malformed history file leaves the app able to record normally.
+
+The cache is independent of recordings. Deleting or discarding a drive does not erase remembered names. To clear it, close Quartermaster completely and remove only `~/quartermaster/wifi-names.json`. On a ready DIY image, use the app's data folder described below. The next session learns names again. Keep this file private if sharing diagnostic files; access-point addresses and names may identify places even though this cache stores no coordinates.
 
 ## How rows are chosen
 

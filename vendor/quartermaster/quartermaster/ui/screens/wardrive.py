@@ -13,6 +13,7 @@ STARTING = ui_message("Bluetooth discovery is starting")   # never sent by the s
 from quartermaster.ui.gfx import (AMBER, BAND_COLOR, BG, CONTENT_BOTTOM, CYAN, FAINT, GOLD, GREEN, MUTED,
                                   RED, SURFACE, TEXT, W, clock, font, rssi_color)
 from quartermaster.ui.screens.base import TOP, Screen, fmt_rssi, plural
+from quartermaster.ui.wifi_text import network_title
 
 
 SECURITY_COLOR = {"OPEN": RED, "WEP": RED, "WPA": AMBER, "OWE": CYAN}
@@ -122,6 +123,8 @@ class Wardrive(Screen):
         if s["error"]:
             return s["error"], RED
         waiting = s.get("waiting_for_fix")
+        if s.get("log_without_fix", "off") != "off" and not s.get("gps_usable", fix.get("valid")):
+            return ui_message("No usable GPS fix. Keeping local records only."), AMBER
         if not waiting and not fix.get("valid"):
             if fix.get("source", "none") == "none":
                 return ui_message("No GPS found. Logging pauses until one has a fix."), AMBER
@@ -282,7 +285,8 @@ class Wardrive(Screen):
             wifi = device.kind == WIFI
             c.tag(4, y + 1, (device.band or "?") if wifi else "BT", BAND_COLOR.get(device.band, GOLD) if wifi else CYAN,
                   21)
-            name = device.name or ("(hidden)" if wifi else device.mac)
+            name = network_title(device.name, getattr(device, "previous_name", ""), device.mac) if wifi else \
+                device.name or device.mac
             c.text((29, y), name, font("ui", 10), FAINT if device.ignored else TEXT if device.name else MUTED,
                    width=150)
             if device.ignored:
@@ -382,18 +386,20 @@ class Wardrive(Screen):
 class Summary(Screen):
     def __init__(self, status):
         self.s = status
-        saved = status["log"] or status.get("aircraft_log") or status.get("mesh_log")
+        saved = status["log"] or status.get("aircraft_log") or status.get("mesh_log") or status.get("local_log")
         self.title = ui_message("WARDRIVE SAVED") if saved and not status["failed"] else ui_message("WARDRIVE ENDED")
 
     def hints(self, app):
         again = ui_message("New LoRa drive") if self.s.get("lora_only") else ui_message("New wardrive")
-        return [("Esc", ui_message("Menu")), ("L", ui_message("Logs")), ("U", ui_message("Upload now")), ("W", again)]
+        send = [("U", ui_message("Upload now"))] if not self.s.get("local_log") or self.s["log"] or \
+            self.s.get("aircraft_log") or self.s.get("mesh_log") else []
+        return [("Esc", ui_message("Menu")), ("L", ui_message("Logs"))] + send + [("W", again)]
 
     @property
     def saved(self):
         """The log the wardrive saved, or ""."""
         s = self.s
-        return s["log"] or s.get("aircraft_log") or s.get("mesh_log") or ""
+        return s["log"] or s.get("aircraft_log") or s.get("mesh_log") or s.get("local_log") or ""
 
     def rows(self):
         """What the wardrive found and where it is saved, as (label, value)."""
@@ -409,6 +415,7 @@ class Summary(Screen):
                     (ui_message("Saved as"), saved.rsplit("/", 1)[-1][14:29] if saved else nothing)]
         rows = [(ui_message("Wi-Fi networks"), "{:,}".format(s["wifi"])), (ui_message("Bluetooth devices"), "{:,}".format(s["ble"])),
                 ("2.4 / 5 / 6 GHz", "%d / %d / %d" % tuple(s["bands"].get(b, 0) for b in ("2.4", "5", "6"))),
+                (ui_message("WiGLE / local rows"), "{:,} / {:,}".format(s["rows"], s["local_rows"])) if s.get("local_rows") else
                 (ui_message("WiGLE rows"), "{:,}".format(s["rows"])),
                 (ui_message("Time"), ui_message("No fix") if s.get("waiting_for_fix") else clock(s["elapsed"])),
                 (ui_message("Saved as"), (saved.rsplit("/", 1)[-1][14:29] + (ui_message("  +%d more") % (files - 1) if files > 1 else ""))
@@ -445,7 +452,9 @@ class Summary(Screen):
         status = app.upload_status()
         sites = [info["name"] for service, info in status["services"].items()
                  if info["configured"] and service in uploads.sites(saved)]
-        if s.get("waiting_for_fix"):
+        if s.get("local_log") and not (s["log"] or s.get("aircraft_log") or s.get("mesh_log")):
+            text, color = ui_message("Local recording saved. Unlocated data is never uploaded."), AMBER
+        elif s.get("waiting_for_fix"):
             text, color = ui_message("Start again once the GPS has a fix."), AMBER
         elif not saved and s.get("lora_only"):
             text, color = ui_message("No mesh node was heard, so nothing was saved."), MUTED

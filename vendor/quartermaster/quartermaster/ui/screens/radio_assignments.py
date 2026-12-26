@@ -13,10 +13,12 @@ def assignment_words(value):
     """Translate only fixed assignment labels and validation guidance."""
     return status_message(value, (
         ui_message("Auto"), ui_message("Disabled"), ui_message("Use this radio"),
-        ui_message("Scan supported bands automatically"), ui_message("Skip this adapter"),
+        ui_message("Use automatic radio allocation"), ui_message("Skip this adapter"),
+        ui_message("All supported bands"), ui_message("Scan every supported band"),
+        ui_message("Scan only these bands"), ui_message("%s GHz only"),
         ui_message("This radio has no stable identity yet"),
         ui_message("Two radios share this identity. Unplug the duplicate before assigning."),
-        ui_message("Choose Auto or Disabled for Wi-Fi"),
+        ui_message("Choose bands supported by this adapter"),
         ui_message("Choose a supported Bluetooth role"),
         ui_message("Remove an unplugged radio preference first"),
     ))
@@ -24,6 +26,28 @@ def assignment_words(value):
 
 def locked(app):
     return app.wardriving or app.recon_running
+
+
+def scan_error_words(value):
+    """Translate controlled setup guidance; leave arbitrary driver errors as data."""
+    return status_message(value, (
+        ui_message("Wi-Fi hardware-blocked; check the radio switch"),
+        ui_message("Wi-Fi soft-blocked; enable Wi-Fi in OS settings"),
+        ui_message("Wi-Fi off in NetworkManager; enable Wi-Fi in OS settings"),
+        ui_message("Wi-Fi interface is down; check OS network settings"),
+        ui_message("NetworkManager scan request unavailable"),
+        ui_message("NetworkManager rejected Wi-Fi scan: %s"),
+        ui_message("NetworkManager rejected Wi-Fi scan (exit %d)"),
+        ui_message("Selected bands need the updated radio helper"),
+        ui_message("Adapter is connected or routed; selected bands are paused"),
+        ui_message("Selected bands have no enabled channels on this adapter"),
+        ui_message("Selected bands are unavailable on this adapter"),
+        ui_message("Selected band subsets require a disconnected USB adapter"),
+        ui_message("Selected bands unavailable; stop and retry"),
+        ui_message("Waiting for USB automatic connection protection"),
+        ui_message("Popular-channel scan failed (%s; %s)"),
+        ui_message("Selected-band scan failed (%s; %s)"),
+    ))
 
 
 def choose_radio(app, radio):
@@ -37,7 +61,11 @@ def choose_radio(app, radio):
     if radio.get("unplugged"):
         choices = [("auto", ui_message("Auto"), ui_message("Remove this saved assignment"))]
     elif identity.startswith("wifi:"):
-        choices = [(value, assignment_words(label), assignment_words(detail))
+        # Band labels get the full row width: a repeated description used to
+        # truncate different combinations into indistinguishable choices.
+        choices = [(value, assignment_words(label),
+                    " + ".join(radio_choices.supported_bands(radio)) + " GHz" if value == "all" else
+                    assignment_words(detail) if value in ("auto", "off") else "")
                    for value, label, detail in radio_choices.wifi_options(radio)]
     else:
         choices = [("auto", ui_message("Auto"), ui_message("Keep the existing Bluetooth radio setting")),
@@ -91,7 +119,7 @@ class RadioAssignments(Screen, ListMixin):
         if radio.get("identity_ambiguous"):
             return ui_message("Two physical radios share this identity. Unplug the duplicate before assigning.")
         if "interface" in radio:
-            return ui_message("Auto scans supported bands. Disabled skips this adapter without disconnecting it. USB monitor mode is a separate setting.")
+            return ui_message("Auto keeps automatic allocation. USB band limits require a free adapter. Monitor mode stays separate.")
         return ui_message("Wardrive / Recon: Auto keeps the Bluetooth radio setting. Use this radio selects one controller; nodes stay independent.")
 
     def render(self, c, app):

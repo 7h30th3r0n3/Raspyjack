@@ -59,13 +59,14 @@ class BleScanner:
 
     name = "BLE"
 
-    def __init__(self, recovery=None, source="auto", adapters=None, assignments=None):
+    def __init__(self, recovery=None, source="auto", adapters=None, assignments=None, prefer_internal=False):
         self.bus = self.adapter = self.manager = None
         self.adapter_path = None
         self.started = False
         self._restarted = None
         self.recovery = recovery
         self.source = source
+        self.prefer_internal = prefer_internal
         self.assignments = dict(assignments or {})
         self.adapters = hardware.bluetooth_adapters if adapters is None else adapters
 
@@ -74,7 +75,7 @@ class BleScanner:
         if self.started:
             return self
         calls = {}
-        private = self.recovery is not None or bool(self.assignments)
+        private = self.recovery is not None or bool(self.assignments) or self.prefer_internal
         if private:
             calls["timeout"] = 4
         if self.recovery is not None:
@@ -107,7 +108,15 @@ class BleScanner:
     def _start_discovery(self, bus, manager, objects, calls):
         dbus = self.dbus
         available = [p for p, ifaces in objects.items() if "org.bluez.Adapter1" in ifaces]
-        if self.source == "auto" and not self.assignments:
+        if self.source == "auto" and self.prefer_internal and not any(
+                mode == "selected" for mode in self.assignments.values()):
+            radios = self.adapters()
+            eligible = radio_choices.bluetooth_names(radios, self.source, self.assignments)
+            internal = {r["name"] for r in radios if r.get("external") is False and r["name"] in eligible}
+            path = next((p for p in available if str(p).rsplit("/", 1)[-1] in internal), None)
+            if path is None:
+                path = next((p for p in available if str(p).rsplit("/", 1)[-1] in eligible), None)
+        elif self.source == "auto" and not self.assignments:
             path = next(iter(available), None)
         else:
             eligible = radio_choices.bluetooth_names(self.adapters(), self.source, self.assignments)
@@ -156,7 +165,7 @@ class BleScanner:
                 self.adapter_path = None
                 raise ScanUnavailable("Selected Bluetooth radio changed. Waiting for its assignment.")
         try:
-            calls = {"timeout": 4} if self.recovery is not None or self.assignments else {}
+            calls = {"timeout": 4} if self.recovery is not None or self.assignments or self.prefer_internal else {}
             objects = self.manager.GetManagedObjects(byte_arrays=True, **calls)
         except self.dbus.exceptions.DBusException as exc:
             self._close_discovery()
@@ -222,10 +231,10 @@ class BleScanner:
         self.bus = self.adapter = self.manager = None
         if stop and started and adapter is not None:
             with suppress(Exception):
-                if self.recovery is not None or self.assignments:
+                if self.recovery is not None or self.assignments or self.prefer_internal:
                     adapter.StopDiscovery(timeout=3)
                 else:
                     adapter.StopDiscovery()
-        if (self.recovery is not None or self.assignments) and bus is not None:
+        if (self.recovery is not None or self.assignments or self.prefer_internal) and bus is not None:
             with suppress(Exception):
                 bus.close()

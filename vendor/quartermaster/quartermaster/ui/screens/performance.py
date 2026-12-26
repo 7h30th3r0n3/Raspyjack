@@ -13,7 +13,56 @@ def seconds(value):
     return "%.2f s" % value if isinstance(value, (int, float)) else ui_message("Unknown")
 
 
-def drive_rows(found, *, include_monitor=True):
+def priority_rows(found):
+    priority = performance.channel_priority_snapshot(found)
+    if priority is None:
+        return []
+    from quartermaster.ui.channel_priority import full_age, mode_words, phase_words, recovery_reason
+    rows = [("", ui_message("Channel priority"), GOLD),
+            (ui_message("Status"), phase_words(priority)),
+            (ui_message("Learned channels"), str(priority.get("history_channels", 0))),
+            (ui_message("Last full sweep"), full_age(priority)),
+            (ui_message("Priority passes"), str(priority.get("priority_passes", 0))),
+            (ui_message("Full sweeps"), str(priority.get("full_sweeps", 0))),
+            (ui_message("Priority sweeps"), str(priority.get("priority_sweeps", 0)))]
+    if priority.get("policy") == "shared":
+        rows = [("", ui_message("Channel priority"), GOLD),
+                (ui_message("Mode"), mode_words(priority["visit_mode"]) if "visit_mode" in priority else ui_message("Share channels")),
+                (ui_message("Status"), phase_words(priority))]
+        reason = recovery_reason(priority)
+        if reason:
+            rows.append((ui_message("Last cause"), reason))
+        if "recovery_attempts" in priority:
+            rows.append((ui_message("Retries"), "%d / %d" %
+                         (priority["recovery_attempts"], priority["recovery_max_attempts"])))
+        for key, label in (("priority_usb_participant_count", ui_message("USB revisits")),
+                           ("full_usb_participant_count", ui_message("USB full shares"))):
+            if key in priority:
+                rows.append((label, str(priority[key])))
+        internal_key = "internal_scan_independent_count" if "internal_scan_independent_count" in priority else \
+                       "fixed_participant_count"  # Older saved reports used internal radios as fixed coverage.
+        for key, label in (("participant_count", ui_message("Shared radios")),
+                           (internal_key, ui_message("Internal radios")),
+                           ("independent_participant_count", ui_message("Independent radios")),
+                           ("uncovered_channels", ui_message("Unassigned channels")),
+                           ("generation", ui_message("Plan generation"))):
+            rows.append((label, str(priority[key]) if key in priority else ui_message("Not reported")))
+        for key, label in (("recovering_participant_count", ui_message("Radios retrying")),
+                           ("quarantined_participant_count", ui_message("Radios paused")),
+                           ("popular_channel_count", ui_message("Learned channels"))):
+            if key in priority:
+                rows.append((label, str(priority[key])))
+    if priority.get("policy") == "coordinated":
+        rows.insert(1, (ui_message("Mode"), ui_message("Full + popular (2 USB)")))
+        rows.append((ui_message("Full USB scan age"), full_age({"full_age_seconds": priority.get("anchor_age_seconds")})))
+    if "failure_phase" in priority:
+        template = ("Independent scans restored: %s / %s" if priority.get("policy") == "shared" else
+                    "Auto restored: %s / %s") if priority.get("ordinary_restored") else "Failure: %s / %s"
+        rows.append(("", ui_message(template) % (priority["failure_phase"], priority["failure_category"]), AMBER))
+    return rows
+
+
+def drive_rows(found, *, include_monitor=True, include_priority=True):
     if not found:
         return [("", ui_message("No performance report for this drive."), MUTED)]
     rows = [(ui_message("Measured"), seconds(found.get("seconds"))),
@@ -37,12 +86,22 @@ def drive_rows(found, *, include_monitor=True):
                  (ui_message("Filtered"), str(radio.get("filtered", 0))),
                  (ui_message("Before fix"), str(radio.get("late", 0))),
                  (ui_message("Read errors"), str(radio.get("errors", 0))),
-                 (ui_message("Sweeps"), str(sweeps)),
-                 (ui_message("Sweep mean"), seconds(radio.get("sweep_seconds", 0) / sweeps) if sweeps else ui_message("No sweep yet")),
+                 (ui_message("Scan returns"), str(sweeps)),
+                 (ui_message("Mean scan wait"), seconds(radio.get("sweep_seconds", 0) / sweeps) if sweeps else ui_message("No sweep yet")),
                  (ui_message("Scan errors"), str(radio.get("scan_errors", 0))),
                  (ui_message("Processing"), seconds(radio.get("processing_seconds", 0)))]
+        outcomes = radio.get("scan_outcomes")
+        if isinstance(outcomes, dict):
+            rows += [(label, str(outcomes.get(key, 0))) for key, label in (
+                ("completed", ui_message("Confirmed finishes")), ("aborted", ui_message("Scan aborts")),
+                ("deadline", ui_message("Wait limits")), ("polled", ui_message("Cache settled")),
+                ("unverified", ui_message("Unverified returns")), ("cancelled", ui_message("Stopped waits")))]
+        else:
+            rows.append((ui_message("Scan outcomes"), ui_message("Not measured")))
     if include_monitor:
         rows += monitor_rows(found.get("monitor") or {})
+    if include_priority:
+        rows += priority_rows(found.get("channel_priority"))
     rows += [("", ui_message("Whole drive totals, including every rotated log part. GPS gaps include the first fix wait."), MUTED),
              ("", ui_message("New entries count the first adapter to add a tracked network. A very long drive can forget "
               "and rediscover entries. With fix counts observations, not saved rows."), MUTED)]
@@ -110,9 +169,38 @@ class Diagnostics(Details):
                      (ui_message("Recent failures"), str(audio.get("failures", 0))),
                      ("", ui_message("Queue full counts extra tone requests. Their detections remain logged."), MUTED)]
         if "drive" in found:
-            rows += drive_rows(found["drive"], include_monitor="usb_monitor_debug" not in found)
+            rows += drive_rows(found["drive"], include_monitor="usb_monitor_debug" not in found,
+                               include_priority="channel_priority" not in found)
+        if "usb_autoconnect" in found:
+            counts = found["usb_autoconnect"]
+            rows += [("", ui_message("USB auto-connect"), GOLD),
+                     (ui_message("Paused"), str(counts["held"] + counts["already-blocked"])),
+                     (ui_message("Connected"), str(counts["connected"])),
+                     (ui_message("Waiting"), str(counts["pending"])),
+                     (ui_message("Unavailable"), str(counts["unmanaged"] + counts["unavailable"] + counts["error"])),
+                     (ui_message("Recovery"), str(counts["restore-pending"])),
+                     (ui_message("Restored"), str(counts["restored"])),
+                     (ui_message("Automatic"), str(counts["user-override"]))]
         if "usb_monitor_debug" in found:
             rows += monitor_rows(found["usb_monitor_debug"])
+        if "wifi_allocation" in found:
+            state = found["wifi_allocation"]["state"]
+            text = {"5+6": "5 + 6 GHz", "pending": ui_message("Waiting"),
+                    "waiting-for-reservation": ui_message("Waiting"), "restore-pending": ui_message("Recovery"),
+                    "restored": ui_message("Restored"), "helper-unavailable": ui_message("Unavailable")}.get(
+                        state, ui_message("All"))
+            title = ui_message("Automatic allocation") if "wifi_selections" in found else ui_message("Radio assignments")
+            rows += [(title, text)]
+        if "wifi_selections" in found:
+            counts = found["wifi_selections"]
+            rows += [("", ui_message("Selected Wi-Fi adapters"), GOLD),
+                     (ui_message("Ready"), str(counts["active"])),
+                     (ui_message("Waiting"), str(counts["pending"])),
+                     (ui_message("Unavailable"), str(counts["failed"])),
+                     (ui_message("Stopped"), str(counts["stopped"]))]
+        from quartermaster.ui.wifi_availability import rows as availability_rows
+        rows += availability_rows(found.get("radios", []))
+        rows += priority_rows(found.get("channel_priority"))
         return rows
 
     def handle(self, key, app):

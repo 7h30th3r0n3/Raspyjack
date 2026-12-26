@@ -1,7 +1,7 @@
 # Scout Cap implementation and maintainer guide
 
 This explains the CardputerZero Scout integration submitted with Quartermaster
-1.5.9: the hardware route, transport choices, application ownership, fixes and
+1.5.13: the hardware route, transport choices, application ownership, fixes and
 acceptance evidence. Start with the [user guide](scout-cap.md) for installation
 and daily use. The [pinned source and notices](../vendor/quartermaster/PROVENANCE.md)
 identify the application and firmware being described.
@@ -115,18 +115,28 @@ link blocked; they do not replay the original ambiguous request, reset the cap,
 change pin routing or cut a GPS-owned supply. A firmware-side transmit failure
 can still require the documented physical restart.
 
-Slow read-only host clock queries receive a bounded retry before the serial
-request. Partial UART writes use the remaining original 500 ms exchange budget,
-not a new timeout for every burst. A clean requested stop is distinct from a
-failed exchange; failed or partial closes retain fault information and release
-the owned host resources. Accepted Scout batches are delivered before a failed
-source is removed, with recording-generation checks still in force.
+In 1.5.11, slow read-only host clock queries may be retried up to six times
+within a three-second decision budget before serial transmission. Late results
+are rejected; this does not extend the original 500 ms exchange deadline.
+Paced UART requests use the already verified nonblocking descriptor. A complete
+burst needs no serial reconfiguration or extra readiness wait; a partial or
+uncertain write ends the exchange without replaying bytes. Recovery shows the
+supervised lease-wait countdown separately from verification. Cancelling keeps
+the recovery requirement and does not claim a transport failure unless cleanup
+fails. A clean requested stop remains distinct from a failed exchange; failed
+or partial closes retain fault information and release the owned host resources.
+Accepted Scout batches are delivered before a failed source is removed, with
+recording-generation checks still in force.
 
 The current protocol has a **65,535-native-record session limit**, including
 status/control records as well as observations, and a separate command sequence
-limit. Exhaustion remains visible and requires saving and explicit recovery;
-automatic session renewal is not implemented. These changes do not update the
-Scout firmware or qualify uninterrupted operation under every load.
+limit. The host stops without wrapping or replaying and reports the limit.
+Eligible recording-owned connections can use the same bounded automatic
+recovery, with two attempts per activity. If the budget is exhausted or manual
+action is required, save before using **Recover C5**. The host does not
+proactively renew before the limit, so a recovery gap remains possible. These
+changes do not update Scout firmware or qualify uninterrupted operation under
+every load.
 
 The portable core has 16 bounded queue slots, reserved control capacity and
 bounded fairness. Full queues apply backpressure; a refusal is not automatically
@@ -211,7 +221,7 @@ this work does not enable Scout GPIO or Scout flashing there.
 | Identity check mistaken for scanner support | Separate factory checks, USB profile and managed GPIO image | Factory PING/PONG is not native FLOW2 scanning |
 | Link faults under the earlier experimental setup | Bounded polling, paced requests, fixed replies, leased TX and the reviewed 38400-baud profile | Later cold-start and USB replug runs passed; no single cause is claimed for every earlier failure |
 | Ambiguous interrupted session | Explicit lease-expiry recovery and a newly verified link, without replaying the interrupted request | Recovery can fail; firmware transmit faults and physical contact faults can still require a cold restart |
-| Native record sequence exhausted | Report the existing session limit and require save/recovery | Automatic renewal is not included |
+| Native record sequence exhausted | Report the hard limit without wrapping; allow bounded automatic recovery for an eligible recording-owned connection, otherwise save before manual recovery | No proactive renewal before the limit; a recovery gap remains possible |
 | Display/pin or power ownership conflicts | Reserve the reviewed C5 pins at boot, retain display CS0, check the running environment and share rail ownership inside Quartermaster | A failing preflight stops connection instead of reconfiguring working hardware |
 | Duplicate or misleading Scout rows | Retain the identified Scout entry and separate saved identity/preferences from live connection | A generic C5 is not renamed solely because its chip matches; distinct identities remain distinct |
 | A held exit key affects the resumed menu | Reclaim evdev input and clear menu caches on return | Repeated success, error and start-failure regressions pass |
@@ -239,12 +249,21 @@ An [engineering note](https://github.com/valleytechsolutions/scout-cap-firmware/
 
 ## Verification and acceptance
 
-The Quartermaster 1.5.9 integration was exercised on Debian 12 / Python 3.11
-(Pillow 9.4.0, NumPy 1.24.2) and Debian 13 / Python 3.13 (Pillow 11.1.0,
-NumPy 2.2.4): **47 tests passed on each, with no skips**. These are 29 launcher
+The 1.5.13 bundle is pinned in the [source record](../vendor/quartermaster/PROVENANCE.md). Its **73 integration tests passed with no skips** on Debian 13 and Python 3.13.5: 55 launcher, Waveshare and installer handoff checks, 12 Scout readiness checks and six shared input-return checks. The real extracted Pi renderer was exercised on both HAT sizes and flip settings. Both package targets matched independent builds from the pinned upstream source in installed bytes and Unix metadata, including CardputerZero bytecode; compression and timestamps were excluded. All 649 imported source blobs and modes match the release commit. These software results are separate from the historical hardware checks below.
+
+The installer handoff tests cover a helper appearing during APT, conservative boot/process start-time checks, persisted cleanup across equal-version retries, explicit repair after interrupted installation, and protected bounded receipt files. They do not stop helper clients or change radio settings. The launcher and passive FLOW2 status helper retain their existing hardware ownership paths. Companion 0.4.1 / SYNC-2W v4 is a separate explicitly approved application profile; its Python worker and optional native worker source do not turn the RaspyJack readiness page into a live C5 or GPS owner. [Companion guide](../vendor/quartermaster/docs/Scout-Companion.md).
+
+The previous 1.5.12 integration passed 47 tests and matched its own official release packages. Those results remain historical and do not replace validation of the current source.
+
+The Quartermaster 1.5.11 integration was exercised on Debian 13 / Python 3.13.5
+(Pillow 11.1.0, NumPy 2.2.4): **47 tests passed, with no skips**. These are 29 launcher
 and Waveshare checks, 12 readiness-helper checks and 6 shared input-return
 checks. Both platform packages were built. The Waveshare tests used the extracted
 Pi package with both display sizes, both flip settings and repeated launch/quit.
+The CardputerZero and Pi package payloads and control files also matched
+independent builds of the pinned upstream source and both official 1.5.11 release
+packages, including bytecode, permissions and ownership; archive compression and
+timestamps were excluded from that comparison.
 Reproduce the suites from the RaspyJack checkout:
 
 ```sh

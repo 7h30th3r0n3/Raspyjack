@@ -1,8 +1,10 @@
-"""Shares the Wi-Fi channels of a country between the nodes in use, so that together they finish a sweep soonest.
+"""Build ordinary node channel plans using estimated per-channel scan time.
 
-Each node scans only its share. The channels a country allows are those of ESP-IDF 5.5 for the ESP32-C5, so a
-node is never given a channel it would skip. Adapters in the Cardputer keep sweeping every channel: Linux does not
-let Quartermaster limit them.
+These plans are the node-only fallback and the starting point for staged handoffs. The global host coordinator
+uses exact shares across eligible USB adapters and verified native nodes in every channel-priority mode,
+including Auto; SharedChannels applies its accepted overrides without changing Bluetooth work. Unsupported
+wireless protocols keep ordinary reporting and remain independent. Country channels use the ESP-IDF 5.5
+ESP32-C5 table, intersected with each node's verified capabilities and saved band choices before allocation.
 
 A wireless node scans with the same times on each channel, but after every 0.6 s or so of scanning it goes back to
 the hub's channel to hand over what it heard, which takes up to 150 ms. Its channels take it longer, so the split

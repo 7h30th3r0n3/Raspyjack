@@ -411,8 +411,12 @@ def check(paths, folder):
 
 
 def enable(paths, folder):
+    require(not lexists(paths.at("/etc/quartermaster/scout-companion.json")),
+            "Companion approval is present; revoke it before enabling the separate FLOW2 setup")
     check(paths, folder)
     with locked(paths):
+        require(not lexists(paths.at("/etc/quartermaster/scout-companion.json")),
+                "Companion approval is present; no FLOW2 setup changes made")
         current = check(paths, folder)
         if current["configured_for_next_boot"]:
             return result("already-enabled", configured=True, pending=current["reboot_required"])
