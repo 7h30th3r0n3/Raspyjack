@@ -256,6 +256,7 @@ def _save_log():
 
 
 def main():
+    global CHAT_FREQ
     radio = CC1101()
 
     img = Image.new("RGB", (W, H), C_BG)
@@ -269,18 +270,22 @@ def main():
     LCD.LCD_ShowImage(img, 0, 0)
 
     if not radio.open():
+        hint = getattr(radio, "last_error_hint", "") or "Check Cap connection"
         img = Image.new("RGB", (W, H), C_BG)
         d = _draw_ctx(img)
         if IS_WIDE:
             d.text((W // 2, H // 2 - 10), "CC1101 HAT not found", font=font, fill=C_RED, anchor="mm")
-            d.text((W // 2, H // 2 + 10), "Check Cap connection", font=font_sm, fill=C_DIM, anchor="mm")
+            d.text((W // 2, H // 2 + 10), hint[:38], font=font_sm, fill=C_DIM, anchor="mm")
         else:
             d.text((64, 50), "No CC1101", font=font, fill=C_RED)
+            d.text((64, 68), hint[:20], font=font_sm, fill=C_DIM)
         LCD.LCD_ShowImage(img, 0, 0)
         time.sleep(3)
         GPIO.cleanup()
         return 1
 
+    if str(getattr(radio, "hat_profile", "")).startswith("hydra_"):
+        CHAT_FREQ = float(getattr(radio, "default_mhz", CHAT_FREQ))
     radio.set_frequency(CHAT_FREQ)
     radio.set_profile("2fsk_mid")
 

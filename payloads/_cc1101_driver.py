@@ -1,22 +1,25 @@
 """
-CC1101 Sub-GHz transceiver driver for CardputerZero Cap HAT.
+CC1101 Sub-GHz transceiver driver for CardputerZero Cap HAT & PINGEQUA Hydra RF.
 
-Hardware: TI CC1101 on SPI0.1, ST25R3916 NFC on SPI0.2 (separate driver).
-Power:    ext_5v_out LED class + GPIO26 output HIGH.
-Pins:     GDO0=GPIO15 (packet ready), RF_SW0=GPIO14 (antenna band select).
+Hardware: TI CC1101 on SPI0.1 (auto-detected via Device Tree spi0 cs-gpios).
+  - M5 Cap (default DT, CS1=BCM7):  GDO0=BCM15, RF_SW0=BCM14, power=BCM26
+  - Hydra RF (overlay DT, CS1=BCM14): GDO0=BCM7, RF_SW0=BCM15, power=ext_5v_out
+Power:    ext_usb_gpio_fun=0 + ext_5v_out=1 (never written 0 on close).
+Safety:   BCM23 (EXT #3) is never driven by this driver (C-01: kept INPUT).
 
 Usage:
     from payloads._cc1101_driver import CC1101
 
     radio = CC1101()
     if not radio.open():
-        print("CC1101 not found")
-    radio.set_frequency(433.92)
+        print("CC1101 not found:", radio.last_error_hint)
+    radio.set_frequency(radio.default_mhz)
     radio.start_rx()
     pkt = radio.read_packet(timeout=2.0)
     radio.close()
 """
 
+import json
 import os
 import time
 import struct
@@ -31,13 +34,19 @@ except ImportError:
 
 try:
     import gpiod
-    # These drivers use the libgpiod v2 API (LineSettings / request_lines).
-    # Raspberry Pi OS Bookworm ships python3-libgpiod 1.x: treat it as absent.
-    if not hasattr(gpiod, "LineSettings"):
-        raise ImportError("libgpiod v2 API required")
-    GPIOD_OK = True
+    if hasattr(gpiod, "LineSettings"):
+        GPIOD_API = 2
+        GPIOD_OK = True
+    elif hasattr(gpiod, "Chip") and hasattr(gpiod, "LINE_REQ_DIR_OUT"):
+        GPIOD_API = 1
+        GPIOD_OK = True
+    else:
+        gpiod = None
+        GPIOD_API = 0
+        GPIOD_OK = False
 except ImportError:
     gpiod = None
+    GPIOD_API = 0
     GPIOD_OK = False
 
 
@@ -154,6 +163,7 @@ PROFILES = {
 # Default register config (after reset, then patched for packet mode)
 _DEFAULT_CONFIG = {
     REG_IOCFG2: 0x29,
+    REG_IOCFG1: 0x2E,   # GDO1/MISO high-impedance when CSn is deasserted (shared SPI0)
     REG_IOCFG0: 0x06,   # GDO0 = asserts on sync word, deasserts end of packet
     REG_FIFOTHR: 0x47,
     REG_SYNC1: 0xD3, REG_SYNC0: 0x91,
@@ -188,22 +198,22 @@ _PA_TABLE_BY_BAND = {
     915: [0xC0],
 }
 
-# Antenna-path RF switch control. The Cap CC1101 has TWO SP3T switch lines:
-#   RF_SW0 -> host GPIO14
-#   RF_SW1 -> the CC1101's GDO2 pin (set via the IOCFG2 register, NOT a host GPIO)
-# Datasheet truth table (RF_SW0, RF_SW1) -> band:
-#   (0,1)=315MHz  (1,0)=433MHz  (1,1)=868/915MHz
-# Driving GDO2 as a static level: IOCFG2=0x6F -> constant 1 (RF_SW1=1),
-#                                 IOCFG2=0x2F -> constant 0 (RF_SW1=0).
-# Without RF_SW1 control the antenna only reaches the 433 path, so 315 and
-# 868/915 RX/TX are dead (verified on CardputerZero).
-_RF_SW_BY_BAND = {       # RF_SW0 (GPIO14)
+# Antenna-path RF switch control. Both M5 Cap and PINGEQUA Hydra RF share an
+# isomorphic SP3T BGS13SN8 switch topology:
+#   RF_SW0 -> host GPIO (BCM14 on M5 Cap, BCM15 on Hydra RF)
+#   RF_SW1 -> CC1101 GDO2 pin (driven via IOCFG2, NOT a host GPIO)
+# Continuous truth table (RF_SW0, IOCFG2) across 300-928 MHz (eliminates the
+# BGS13SN8 (0,0) All-OFF dead zones during wideband sweeps):
+#   < 360.0 MHz        -> (SW0=0, IOCFG2=0x6F)  315 MHz path
+#   360.0 .. 600.0 MHz -> (SW0=1, IOCFG2=0x2F)  433 MHz path
+#   > 600.0 MHz        -> (SW0=1, IOCFG2=0x6F)  868/915 MHz path
+_RF_SW_BY_BAND = {       # Kept for backwards compatibility
     315: 0,
     433: 1,
     868: 1,
     915: 1,
 }
-_RF_SW1_BY_BAND = {      # RF_SW1 (CC1101 GDO2 via IOCFG2)
+_RF_SW1_BY_BAND = {      # Kept for backwards compatibility
     315: 1,
     433: 0,
     868: 1,
@@ -211,25 +221,400 @@ _RF_SW1_BY_BAND = {      # RF_SW1 (CC1101 GDO2 via IOCFG2)
 }
 _IOCFG2_SW1_HIGH = 0x6F  # GDO2 constant 1 -> RF_SW1 = 1
 _IOCFG2_SW1_LOW = 0x2F   # GDO2 constant 0 -> RF_SW1 = 0
+_IOCFG1_HIZ = 0x2E       # GDO1 high-impedance 3-state (release shared SPI0 MISO)
+
+_EXT_5V_PATH = "/sys/class/leds/ext_5v_out/brightness"
+_EXT_USB_FUN_PATH = "/sys/class/leds/ext_usb_gpio_fun/brightness"
+_DEFAULT_CONF_PATHS = (
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "gui_conf.json"),
+    "/root/Raspyjack/gui_conf.json",
+)
+_C01_FORBIDDEN_OUTPUT_PIN = 23  # EXT #3 (BCM23): C-01 safety — never drive from CC1101
+_UNSET = object()
+
+HYDRA_BAND_PROFILES = {
+    "hydra_424": {
+        "band": 424,
+        "default_mhz": 433.92,
+        "scan_window": (430.0, 440.0),
+        "label": "Hydra RF 424",
+    },
+    "hydra_824": {
+        "band": 824,
+        "default_mhz": 868.35,
+        "scan_window": (863.0, 870.0),
+        "label": "Hydra RF 824",
+    },
+    "hydra_924": {
+        "band": 924,
+        "default_mhz": 915.0,
+        "scan_window": (902.0, 928.0),
+        "label": "Hydra RF 924",
+    },
+    "m5_cap": {
+        "band": 433,
+        "default_mhz": 433.92,
+        "scan_window": (300.0, 928.0),
+        "label": "M5 Cap",
+    },
+}
+
+
+def rf_switch_state_for_freq(freq_mhz):
+    """Return continuous (rf_sw0, iocfg2) control pair for *freq_mhz*."""
+    freq = float(freq_mhz)
+    if freq < 360.0:
+        return (0, _IOCFG2_SW1_HIGH)
+    if freq <= 600.0:
+        return (1, _IOCFG2_SW1_LOW)
+    return (1, _IOCFG2_SW1_HIGH)
+
+
+def read_spi0_cs1_gpio(dt_root="/proc/device-tree"):
+    """Read SPI0 CS1 BCM GPIO from Device Tree cs-gpios (<0.2 ms, read-only).
+
+    Resolves /proc/device-tree/__symbols__/spi0 first, falling back to
+    soc/spi@7e204000/cs-gpios and spi@7e204000/cs-gpios. Validates that CS1
+    shares the same GPIO controller phandle as CS0 (ph1 == ph0).
+    Returns the BCM pin number (e.g. 14 for Hydra RF, 7 for M5 Cap) or None.
+    """
+    candidates = []
+    sym_path = os.path.join(dt_root, "__symbols__", "spi0")
+    try:
+        with open(sym_path, "rb") as fh:
+            raw_sym = fh.read().split(b"\x00", 1)[0].decode("ascii", errors="ignore").strip()
+        if raw_sym:
+            rel = raw_sym.lstrip("/")
+            if rel and ".." not in rel.split("/"):
+                candidates.append(os.path.join(dt_root, rel, "cs-gpios"))
+    except OSError:
+        pass
+    candidates.append(os.path.join(dt_root, "soc", "spi@7e204000", "cs-gpios"))
+    candidates.append(os.path.join(dt_root, "spi@7e204000", "cs-gpios"))
+
+    for path in candidates:
+        try:
+            with open(path, "rb") as fh:
+                raw = fh.read(24)
+        except OSError:
+            continue
+        if len(raw) < 24:
+            continue
+        ph0, _pin0, _flags0, ph1, pin1, _flags1 = struct.unpack(">IIIIII", raw[:24])
+        if ph0 != 0 and ph1 == ph0 and 0 <= pin1 <= 53:
+            return int(pin1)
+    return None
+
+
+def read_rf_hat_config(conf_paths=None):
+    """Read optional RF_HAT section from gui_conf.json (returns dict)."""
+    paths = _DEFAULT_CONF_PATHS if conf_paths is None else conf_paths
+    for p in paths:
+        if not p or not os.path.isfile(p):
+            continue
+        try:
+            with open(p, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+            if isinstance(data, dict) and isinstance(data.get("RF_HAT"), dict):
+                return dict(data["RF_HAT"])
+        except Exception:
+            continue
+    return {}
+
+
+def resolve_hat_hardware(dt_root="/proc/device-tree", conf_paths=None):
+    """Resolve active SPI0 CC1101 topology, pins, and default band profile."""
+    cs1 = read_spi0_cs1_gpio(dt_root=dt_root)
+    cfg = read_rf_hat_config(conf_paths=conf_paths)
+    cfg_profile = str(cfg.get("profile", "") or "").strip().lower()
+
+    if cs1 == 14:
+        profile = cfg_profile if cfg_profile in ("hydra_424", "hydra_824", "hydra_924") else "hydra_424"
+        meta = HYDRA_BAND_PROFILES[profile]
+        return {
+            "topology": "hydra_rf",
+            "cs1_gpio": cs1,
+            "gdo0_line": 7,
+            "rf_sw0_line": 15,
+            "power_line": None,
+            "profile": profile,
+            "default_mhz": meta["default_mhz"],
+            "scan_window": meta["scan_window"],
+            "overlay_mismatch": False,
+        }
+
+    meta = HYDRA_BAND_PROFILES["m5_cap"]
+    return {
+        "topology": "default",
+        "cs1_gpio": cs1,
+        "gdo0_line": 15,
+        "rf_sw0_line": 14,
+        "power_line": 26,
+        "profile": "m5_cap",
+        "default_mhz": meta["default_mhz"],
+        "scan_window": meta["scan_window"],
+        "overlay_mismatch": cfg_profile.startswith("hydra_"),
+    }
+
+
+def _enable_ext_5v_rail(ext5v_path=None, ext_usb_path=None):
+    """Ensure ext_usb_gpio_fun=0 and ext_5v_out=1 (never writes 0 on exit).
+
+    Returns True if ext_5v_out transitioned from off to on (cold power-up).
+    """
+    if ext5v_path is None:
+        ext5v_path = _EXT_5V_PATH
+    if ext_usb_path is None:
+        ext_usb_path = _EXT_USB_FUN_PATH
+    if ext_usb_path and os.path.exists(ext_usb_path):
+        try:
+            with open(ext_usb_path, "w", encoding="utf-8") as fh:
+                fh.write("0")
+        except OSError:
+            pass
+    if not ext5v_path or not os.path.exists(ext5v_path):
+        return False
+    was_on = False
+    try:
+        with open(ext5v_path, "r", encoding="utf-8") as fh:
+            cur = fh.read().strip()
+        was_on = cur not in ("", "0")
+    except OSError:
+        was_on = False
+    try:
+        with open(ext5v_path, "w", encoding="utf-8") as fh:
+            fh.write("1")
+    except OSError:
+        pass
+    return not was_on
+
+
+class _GpioOutputHandle:
+    """Unified output handle for libgpiod v1 and v2."""
+
+    def __init__(self, api, chip, req_or_lines):
+        self._api = api
+        self._chip = chip
+        self._req = req_or_lines if api == 2 else None
+        self._lines = req_or_lines if api == 1 else {}
+
+    def set_value(self, line, high):
+        if self._api == 2:
+            lv = gpiod.line.Value.ACTIVE if high else gpiod.line.Value.INACTIVE
+            self._req.set_value(line, lv)
+        elif self._api == 1:
+            self._lines[line].set_value(1 if high else 0)
+
+    def release(self):
+        if self._api == 2 and self._req is not None:
+            try:
+                self._req.release()
+            except Exception:
+                pass
+            self._req = None
+        elif self._api == 1 and self._lines:
+            for ln in self._lines.values():
+                try:
+                    ln.release()
+                except Exception:
+                    pass
+            self._lines = {}
+        if self._chip is not None:
+            try:
+                self._chip.close()
+            except Exception:
+                pass
+            self._chip = None
+
+
+class _GpioEdgeHandle:
+    """Unified both-edge input handle for libgpiod v1 and v2."""
+
+    def __init__(self, api, chip, req_or_line):
+        self._api = api
+        self._chip = chip
+        self._req = req_or_line if api == 2 else None
+        self._line = req_or_line if api == 1 else None
+
+    def read_edges(self, timeout_s=0.05):
+        """Wait up to *timeout_s* and return list of (timestamp_ns, is_rising)."""
+        events = []
+        if self._api == 2:
+            if self._req.wait_edge_events(timeout=timeout_s):
+                for ev in self._req.read_edge_events():
+                    is_rise = ev.event_type == gpiod.EdgeEvent.Type.RISING_EDGE
+                    events.append((ev.timestamp_ns, is_rise))
+        elif self._api == 1:
+            sec = int(timeout_s)
+            nsec = int((timeout_s - sec) * 1_000_000_000)
+            if self._line.event_wait(sec=sec, nsec=nsec):
+                ev = self._line.event_read()
+                ts_ns = getattr(ev, "timestamp_ns", None)
+                if ts_ns is None:
+                    ts_ns = int(ev.sec) * 1_000_000_000 + int(ev.nsec)
+                ev_type = getattr(ev, "type", getattr(ev, "event_type", None))
+                rising_const = getattr(gpiod, "LineEvent", None)
+                rising_val = getattr(rising_const, "RISING_EDGE", 1) if rising_const else 1
+                events.append((ts_ns, ev_type == rising_val))
+        return events
+
+    def release(self):
+        if self._api == 2 and self._req is not None:
+            try:
+                self._req.release()
+            except Exception:
+                pass
+            self._req = None
+        elif self._api == 1 and self._line is not None:
+            try:
+                self._line.release()
+            except Exception:
+                pass
+            self._line = None
+        if self._chip is not None:
+            try:
+                self._chip.close()
+            except Exception:
+                pass
+            self._chip = None
+
+
+class _GpioAdapter:
+    """Compatibility wrapper over libgpiod v1 (Bookworm) and v2 (Trixie)."""
+
+    @staticmethod
+    def _detect_api():
+        if gpiod is None:
+            return 0
+        if hasattr(gpiod, "LineSettings"):
+            return 2
+        if hasattr(gpiod, "Chip") and hasattr(gpiod, "LINE_REQ_DIR_OUT"):
+            return 1
+        return 0
+
+    @classmethod
+    def available(cls):
+        return bool(GPIOD_OK and cls._detect_api() in (1, 2))
+
+    @classmethod
+    def request_outputs(cls, chip_path, lines_initial, consumer):
+        """Request output lines: lines_initial = {bcm_pin: bool_high}."""
+        if _C01_FORBIDDEN_OUTPUT_PIN in lines_initial:
+            raise ValueError("BCM23 is forbidden as CC1101 output (C-01 safety)")
+        api = cls._detect_api()
+        if api == 0 or not lines_initial:
+            return None
+        chip = gpiod.Chip(chip_path)
+        if api == 2:
+            cfg = {}
+            for pin, high in lines_initial.items():
+                cfg[pin] = gpiod.LineSettings(
+                    direction=gpiod.line.Direction.OUTPUT,
+                    output_value=(gpiod.line.Value.ACTIVE if high else gpiod.line.Value.INACTIVE),
+                )
+            try:
+                req = chip.request_lines(config=cfg, consumer=consumer)
+            except Exception:
+                try:
+                    chip.close()
+                except Exception:
+                    pass
+                raise
+            return _GpioOutputHandle(2, chip, req)
+
+        # libgpiod v1 (Bookworm: single-line request uses default_val=int)
+        acquired = {}
+        try:
+            for pin, high in lines_initial.items():
+                ln = chip.get_line(pin)
+                iv = 1 if high else 0
+                try:
+                    ln.request(
+                        consumer=consumer,
+                        type=gpiod.LINE_REQ_DIR_OUT,
+                        default_val=iv,
+                    )
+                except TypeError:
+                    ln.request(
+                        consumer=consumer,
+                        type=gpiod.LINE_REQ_DIR_OUT,
+                        default_vals=[iv],
+                    )
+                acquired[pin] = ln
+        except Exception:
+            for ln in acquired.values():
+                try:
+                    ln.release()
+                except Exception:
+                    pass
+            try:
+                chip.close()
+            except Exception:
+                pass
+            raise
+        return _GpioOutputHandle(1, chip, acquired)
+
+    @classmethod
+    def request_edge_input(cls, chip_path, pin, consumer):
+        """Request a single input line with both-edge detection."""
+        api = cls._detect_api()
+        if api == 0:
+            return None
+        chip = gpiod.Chip(chip_path)
+        if api == 2:
+            cfg = gpiod.LineSettings(
+                direction=gpiod.line.Direction.INPUT,
+                edge_detection=gpiod.line.Edge.BOTH,
+            )
+            try:
+                req = chip.request_lines(config={pin: cfg}, consumer=consumer)
+            except Exception:
+                try:
+                    chip.close()
+                except Exception:
+                    pass
+                raise
+            return _GpioEdgeHandle(2, chip, req)
+
+        # libgpiod v1
+        try:
+            ln = chip.get_line(pin)
+            ln.request(consumer=consumer, type=gpiod.LINE_REQ_EV_BOTH_EDGES)
+        except Exception:
+            try:
+                chip.close()
+            except Exception:
+                pass
+            raise
+        return _GpioEdgeHandle(1, chip, ln)
 
 
 class CC1101:
-    """CC1101 transceiver driver for CardputerZero Cap HAT."""
+    """CC1101 transceiver driver for CardputerZero Cap HAT & PINGEQUA Hydra RF."""
 
     def __init__(self, spi_bus=0, spi_cs=1, speed_hz=500000,
-                 gpio_chip="/dev/gpiochip0", gdo0_line=15,
-                 rf_sw0_line=14, power_line=26):
+                 gpio_chip="/dev/gpiochip0", gdo0_line=None,
+                 rf_sw0_line=None, power_line=_UNSET,
+                 dt_root="/proc/device-tree", conf_paths=None):
+        hw = resolve_hat_hardware(dt_root=dt_root, conf_paths=conf_paths)
+        self._hw = hw
+        self.hat_topology = hw["topology"]
+        self.hat_profile = hw["profile"]
+        self.default_mhz = hw["default_mhz"]
+        self.scan_window = hw["scan_window"]
+        self.last_error_hint = ""
+
         self._spi_bus = spi_bus
         self._spi_cs = spi_cs
         self._speed = speed_hz
         self._gpio_chip_path = gpio_chip
-        self._gdo0_line = gdo0_line
-        self._rf_sw0_line = rf_sw0_line
-        self._power_line = power_line
+        self._gdo0_line = hw["gdo0_line"] if gdo0_line is None else gdo0_line
+        self._rf_sw0_line = hw["rf_sw0_line"] if rf_sw0_line is None else rf_sw0_line
+        self._power_line = hw["power_line"] if power_line is _UNSET else power_line
 
         self._spi = None
         self._gpio_req = None
-        self._freq_mhz = 433.92
+        self._freq_mhz = self.default_mhz
         self._profile = "2fsk_mid"
         self._opened = False
         self._lock = threading.Lock()
@@ -237,37 +622,68 @@ class CC1101:
         self._transport = None
         self.is_usb = False
 
+    def _verify_chip_id(self):
+        """Double-read PARTNUM (0x00) and VERSION (stable, not 0x00/0xFF)."""
+        part1 = self._read_status(REG_PARTNUM)
+        ver1 = self._read_status(REG_VERSION)
+        part2 = self._read_status(REG_PARTNUM)
+        ver2 = self._read_status(REG_VERSION)
+        return (
+            part1 == 0x00
+            and part2 == 0x00
+            and ver1 == ver2
+            and ver1 not in (0x00, 0xFF)
+        )
+
+    def _failure_hint(self):
+        if self._hw.get("overlay_mismatch"):
+            return "Hydra overlay inactive: run RF_Hat_Selector & reboot"
+        if self.hat_topology == "hydra_rf":
+            return "Hydra RF not responding on SPI0.1 (CS=BCM14)"
+        return "Check Cap or run Hardware > RF_Hat_Selector"
+
     def open(self):
         if self._opened:
             return True
+        self.last_error_hint = ""
         # Transport selection: RJ_CC1101_TRANSPORT = auto (default) | usb | spi
         mode = os.environ.get("RJ_CC1101_TRANSPORT", "auto").lower()
         if mode in ("auto", "usb"):
             if self._try_open_usb():
                 return True
             if mode == "usb":
+                self.last_error_hint = "USB CC1101 bridge not found"
                 return False
-        # --- SPI HAT path (CardputerZero Cap HAT) ---
-        if not SPIDEV_OK or not GPIOD_OK:
+        # --- SPI HAT path (CardputerZero Cap HAT / PINGEQUA Hydra RF) ---
+        if not SPIDEV_OK:
+            self.last_error_hint = "python3-spidev missing"
+            return False
+        if not _GpioAdapter.available():
+            self.last_error_hint = "python3-libgpiod missing"
             return False
         try:
-            self._power_on()
-            time.sleep(0.3)
+            cold_boot = self._power_on()
+            time.sleep(0.3 if cold_boot else 0.02)
             self._spi = spidev.SpiDev()
             self._spi.open(self._spi_bus, self._spi_cs)
             self._spi.max_speed_hz = self._speed
             self._spi.mode = 0
             self._reset()
             time.sleep(0.05)
-            ver = self._read_status(REG_VERSION)
-            if ver == 0x00 or ver == 0xFF:
+            if not self._verify_chip_id():
+                self.last_error_hint = self._failure_hint()
                 self.close()
                 return False
+            # Release MISO to Hi-Z immediately when CSn is deasserted (shared SPI0).
+            self._write_reg(REG_IOCFG1, _IOCFG1_HIZ)
             self._apply_config()
             self.set_frequency(self._freq_mhz)
             self._opened = True
+            self.last_error_hint = ""
             return True
         except Exception:
+            if not self.last_error_hint:
+                self.last_error_hint = self._failure_hint()
             self.close()
             return False
 
@@ -297,12 +713,13 @@ class CC1101:
         try:
             self._reset()
             time.sleep(0.05)
-            ver = self._read_status(REG_VERSION)
-            if ver in (0x00, 0xFF):
+            if not self._verify_chip_id():
                 self.close()
                 return False
+            self._write_reg(REG_IOCFG1, _IOCFG1_HIZ)
             self._apply_config()
             self.set_frequency(self._freq_mhz)
+            self.hat_profile = "usb"
             self._opened = True
             return True
         except Exception:
@@ -342,28 +759,28 @@ class CC1101:
         self._power_off()
 
     def _power_on(self):
-        ext5v = "/sys/class/leds/ext_5v_out/brightness"
-        if not os.path.exists(ext5v):
-            return
-        try:
-            with open(ext5v, "w") as f:
-                f.write("1")
-        except Exception:
-            pass
-        try:
-            chip = gpiod.Chip(self._gpio_chip_path)
-            config = gpiod.LineSettings(
-                direction=gpiod.line.Direction.OUTPUT,
-                output_value=gpiod.line.Value.ACTIVE,
-            )
-            self._gpio_req = chip.request_lines(
-                config={self._power_line: config, self._rf_sw0_line: config},
-                consumer="raspyjack-cc1101",
-            )
-        except Exception:
-            pass
+        cold_boot = _enable_ext_5v_rail()
+        lines = {}
+        if self._power_line is not None:
+            lines[self._power_line] = True
+        if self._rf_sw0_line is not None:
+            sw0, _ = rf_switch_state_for_freq(self._freq_mhz)
+            lines[self._rf_sw0_line] = bool(sw0)
+        if lines and _GpioAdapter.available():
+            try:
+                self._gpio_req = _GpioAdapter.request_outputs(
+                    self._gpio_chip_path, lines, consumer="raspyjack-cc1101",
+                )
+            except Exception as exc:
+                self._gpio_req = None
+                pin_list = ",".join(f"BCM{p}" for p in sorted(lines))
+                self.last_error_hint = f"GPIO busy ({pin_list}): {exc}"
+                raise
+        return cold_boot
 
     def _power_off(self):
+        # Never write 0 to ext_5v_out on close: the rail is shared with the
+        # top-port LNA GNSS and ST7789 LCD header on CardputerZero.
         if self._gpio_req:
             try:
                 self._gpio_req.release()
@@ -372,22 +789,11 @@ class CC1101:
             self._gpio_req = None
 
     def _set_rf_switch(self, band_mhz):
-        band = int(band_mhz)
-        for b in (315, 433, 868, 915):
-            if abs(band - b) < 50:
-                val = _RF_SW_BY_BAND[b]
-                sw1 = _RF_SW1_BY_BAND[b]
-                break
-        else:
-            val = 0
-            sw1 = 0
+        val, iocfg2 = rf_switch_state_for_freq(band_mhz)
         # RF_SW1 is wired to the CC1101 GDO2 pin -> set it via IOCFG2 so the
-        # antenna reaches the correct band filter. Done via _write_reg so it
-        # applies to both the native-SPI and USB-bridge transports. Without this
-        # only the 433 path is selectable and 315 / 868 / 915 are isolated.
+        # antenna reaches the correct band filter on both native SPI and USB.
         try:
-            self._write_reg(REG_IOCFG2,
-                            _IOCFG2_SW1_HIGH if sw1 else _IOCFG2_SW1_LOW)
+            self._write_reg(REG_IOCFG2, iocfg2)
         except Exception:
             pass
         if self.is_usb:
@@ -396,10 +802,9 @@ class CC1101:
             except Exception:
                 pass
             return
-        if self._gpio_req:
+        if self._gpio_req and self._rf_sw0_line is not None:
             try:
-                lv = gpiod.line.Value.ACTIVE if val else gpiod.line.Value.INACTIVE
-                self._gpio_req.set_value(self._rf_sw0_line, lv)
+                self._gpio_req.set_value(self._rf_sw0_line, bool(val))
             except Exception:
                 pass
 
@@ -444,13 +849,15 @@ class CC1101:
                 self._write_reg(reg, val)
 
     def _set_pa_table(self, band_mhz):
-        band = int(band_mhz)
-        for b in (315, 433, 868, 915):
-            if abs(band - b) < 50:
-                pa = _PA_TABLE_BY_BAND[b]
-                break
+        freq = float(band_mhz)
+        if freq < 360.0:
+            pa = _PA_TABLE_BY_BAND[315]
+        elif freq <= 600.0:
+            pa = _PA_TABLE_BY_BAND[433]
+        elif freq < 890.0:
+            pa = _PA_TABLE_BY_BAND[868]
         else:
-            pa = [0xC0]
+            pa = _PA_TABLE_BY_BAND[915]
         self._write_burst(PA_TABLE, pa)
 
     # -- Public API --
@@ -602,18 +1009,16 @@ class CC1101:
             except Exception:
                 return []
 
-        # --- SPI HAT path: timestamp GDO0 edges via gpiod ---
-        if not GPIOD_OK:
+        # --- SPI HAT path: timestamp GDO0 edges via libgpiod v1/v2 ---
+        if not _GpioAdapter.available():
             return []
         pulses = []
         try:
-            chip = gpiod.Chip(self._gpio_chip_path)
-            cfg = gpiod.LineSettings(
-                direction=gpiod.line.Direction.INPUT,
-                edge_detection=gpiod.line.Edge.BOTH,
+            req = _GpioAdapter.request_edge_input(
+                self._gpio_chip_path, self._gdo0_line, consumer="cc1101-raw",
             )
-            req = chip.request_lines(
-                config={self._gdo0_line: cfg}, consumer="cc1101-raw")
+            if req is None:
+                return pulses
         except Exception:
             return pulses
         last_time = time.monotonic_ns()
@@ -622,15 +1027,13 @@ class CC1101:
         deadline = time.time() + duration_s
         try:
             while time.time() < deadline:
-                if req.wait_edge_events(timeout=0.05):
-                    for ev in req.read_edge_events():
-                        now_ns = ev.timestamp_ns
-                        dur_us = (now_ns - last_time) / 1000
-                        if 50 < dur_us < 200000:
-                            pulses.append(int(dur_us) if last_level else -int(dur_us))
-                            last_edge = time.time()
-                        last_level = ev.event_type == gpiod.EdgeEvent.Type.RISING_EDGE
-                        last_time = now_ns
+                for now_ns, is_rising in req.read_edges(timeout_s=0.05):
+                    dur_us = (now_ns - last_time) / 1000
+                    if 50 < dur_us < 200000:
+                        pulses.append(int(dur_us) if last_level else -int(dur_us))
+                        last_edge = time.time()
+                    last_level = bool(is_rising)
+                    last_time = now_ns
                 if time.time() - last_edge > silence_s:
                     break
         except Exception:
@@ -809,7 +1212,7 @@ class CC1101:
             time.sleep(0.001)
             pulse_str = "\n".join(str(p) for p in pulses) + "\n---\n"
             proc = subprocess.run(
-                [tx_bin, str(repeat)],
+                [tx_bin, str(repeat), str(self._gdo0_line)],
                 input=pulse_str, capture_output=True, text=True, timeout=30,
             )
             return proc.returncode == 0
@@ -840,33 +1243,34 @@ class CC1101:
         try:
             self._strobe(STX)
             time.sleep(0.001)
-            chip = gpiod.Chip(self._gpio_chip_path)
-            cfg = gpiod.LineSettings(
-                direction=gpiod.line.Direction.OUTPUT,
-                output_value=gpiod.line.Value.INACTIVE,
+            gdo0_req = _GpioAdapter.request_outputs(
+                self._gpio_chip_path,
+                {self._gdo0_line: False},
+                consumer="cc1101-tx",
             )
-            gdo0_req = chip.request_lines(
-                config={self._gdo0_line: cfg}, consumer="cc1101-tx",
-            )
+            if gdo0_req is None:
+                return False
             for _ in range(repeat):
                 for pulse in pulses:
                     dur_us = abs(pulse)
-                    val = gpiod.line.Value.ACTIVE if pulse > 0 else gpiod.line.Value.INACTIVE
-                    gdo0_req.set_value(self._gdo0_line, val)
+                    gdo0_req.set_value(self._gdo0_line, pulse > 0)
                     if dur_us >= 1000:
                         time.sleep(dur_us / 1_000_000)
                     else:
                         end = time.monotonic_ns() + dur_us * 1000
                         while time.monotonic_ns() < end:
                             pass
-                gdo0_req.set_value(self._gdo0_line, gpiod.line.Value.INACTIVE)
+                gdo0_req.set_value(self._gdo0_line, False)
                 time.sleep(0.001)
             return True
         except Exception:
             return False
         finally:
             if gdo0_req:
-                gdo0_req.set_value(self._gdo0_line, gpiod.line.Value.INACTIVE)
+                try:
+                    gdo0_req.set_value(self._gdo0_line, False)
+                except Exception:
+                    pass
                 gdo0_req.release()
             self._strobe(SIDLE)
             self._write_reg(REG_IOCFG0, saved_iocfg0)
@@ -881,27 +1285,25 @@ class CC1101:
         self._strobe(SFRX)
         self._strobe(SRX)
 
-    def detect_hat():
+    def detect_hat(dt_root="/proc/device-tree", conf_paths=None):
         if not SPIDEV_OK:
             return False
         if not os.path.exists("/dev/spidev0.1"):
             return False
-        ext5v = "/sys/class/leds/ext_5v_out/brightness"
-        if not os.path.exists(ext5v):
+        if not os.path.exists(_EXT_5V_PATH):
             return False
+        hw = resolve_hat_hardware(dt_root=dt_root, conf_paths=conf_paths)
         req = None
         spi = None
         try:
-            with open(ext5v, "w") as f:
-                f.write("1")
-            time.sleep(0.1)
-            if GPIOD_OK:
-                chip = gpiod.Chip("/dev/gpiochip0")
-                config = gpiod.LineSettings(
-                    direction=gpiod.line.Direction.OUTPUT,
-                    output_value=gpiod.line.Value.ACTIVE,
+            cold_boot = _enable_ext_5v_rail()
+            time.sleep(0.15 if cold_boot else 0.02)
+            if hw["power_line"] is not None and _GpioAdapter.available():
+                req = _GpioAdapter.request_outputs(
+                    "/dev/gpiochip0",
+                    {hw["power_line"]: True},
+                    consumer="cc1101-detect",
                 )
-                req = chip.request_lines(config={26: config}, consumer="cc1101-detect")
                 time.sleep(0.15)
             spi = spidev.SpiDev()
             spi.open(0, 1)
@@ -909,8 +1311,19 @@ class CC1101:
             spi.mode = 0
             spi.xfer2([SRES])
             time.sleep(0.01)
-            r = spi.xfer2([REG_VERSION | 0xC0, 0x00])
-            return r[1] not in (0x00, 0xFF)
+            part1 = spi.xfer2([REG_PARTNUM | 0xC0, 0x00])[1]
+            ver1 = spi.xfer2([REG_VERSION | 0xC0, 0x00])[1]
+            part2 = spi.xfer2([REG_PARTNUM | 0xC0, 0x00])[1]
+            ver2 = spi.xfer2([REG_VERSION | 0xC0, 0x00])[1]
+            ok = (
+                part1 == 0x00
+                and part2 == 0x00
+                and ver1 == ver2
+                and ver1 not in (0x00, 0xFF)
+            )
+            if ok:
+                spi.xfer2([REG_IOCFG1, _IOCFG1_HIZ])
+            return ok
         except Exception:
             return False
         finally:
