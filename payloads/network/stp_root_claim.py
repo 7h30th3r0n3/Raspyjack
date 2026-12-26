@@ -54,6 +54,7 @@ PINS = {
 WIDTH, HEIGHT = LCD_1in44.LCD_WIDTH, LCD_1in44.LCD_HEIGHT
 
 STP_MULTICAST = "01:80:c2:00:00:00"
+ROW_H = 12   # list row height (7 rows fit from y=28)
 
 # ---------------------------------------------------------------------------
 # Shared state

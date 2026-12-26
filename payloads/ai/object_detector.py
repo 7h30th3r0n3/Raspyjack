@@ -21,6 +21,7 @@ import signal
 import subprocess
 import threading
 import mmap
+from datetime import datetime
 
 sys.path.append(os.path.abspath(os.path.join(__file__, "..", "..", "..")))
 
@@ -238,6 +239,15 @@ def _detect_thread():
                 _detections = dets
 
             if fb_map:
+                # Pack the RGB frame into little-endian RGB565 for the LCD
+                # framebuffer (FB_SIZE == W*H*2). 'rgb565' was never computed
+                # before, so this preview write always raised NameError and
+                # killed the capture thread.
+                rgb565 = (
+                    ((rgb_frame[:, :, 0].astype(np.uint16) & 0xF8) << 8)
+                    | ((rgb_frame[:, :, 1].astype(np.uint16) & 0xFC) << 3)
+                    | (rgb_frame[:, :, 2].astype(np.uint16) >> 3)
+                ).astype("<u2")
                 fb_map.seek(0)
                 fb_map.write(rgb565.tobytes())
 
@@ -369,8 +379,6 @@ def main():
         if btn == "KEY1" and now - last_btn > DEBOUNCE:
             last_btn = now
             os.makedirs(LOOT_DIR, exist_ok=True)
-            ts = datetime.now().strftime("%Y%m%d_%H%M%S") if True else ""
-            from datetime import datetime
             ts = datetime.now().strftime("%Y%m%d_%H%M%S")
             path = os.path.join(LOOT_DIR, f"detect_{ts}.jpg")
             subprocess.run(

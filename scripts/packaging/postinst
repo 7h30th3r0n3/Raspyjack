@@ -189,14 +189,18 @@ set -e
 CERT_DIR=/etc/caddy/certs
 CERT=$CERT_DIR/raspyjack.crt
 KEY=$CERT_DIR/raspyjack.key
-if [ ! -f "$CERT" ] || [ ! -f "$KEY" ] || [ "$(find "$CERT" -mtime +365 2>/dev/null)" ]; then
+# Regenerate if missing, due for rotation (>365d old), or over-long: iOS/Safari
+# reject server certs valid for more than 398 days (ERR_CERT_VALIDITY_TOO_LONG),
+# so an existing long cert must be replaced, not kept, on upgrade.
+if [ ! -f "$CERT" ] || [ ! -f "$KEY" ] || [ "$(find "$CERT" -mtime +365 2>/dev/null)" ] \
+   || openssl x509 -in "$CERT" -checkend 36288000 -noout >/dev/null 2>&1; then
   mkdir -p "$CERT_DIR"
   SAN="IP:127.0.0.1,DNS:raspyjack,DNS:raspyjack.local,DNS:localhost"
   for iface in $(ls /sys/class/net 2>/dev/null | grep -v '^lo$'); do
     IP=$(ip -4 -o addr show "$iface" 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1)
     [ -n "$IP" ] && SAN="$SAN,IP:$IP"
   done
-  openssl req -x509 -nodes -days 3650 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
+  openssl req -x509 -nodes -days 398 -newkey ec -pkeyopt ec_paramgen_curve:prime256v1 \
     -keyout "$KEY" -out "$CERT" -subj "/CN=raspyjack" -addext "subjectAltName=$SAN" 2>/dev/null
   chown caddy:caddy "$KEY" "$CERT" 2>/dev/null || true
 fi
@@ -257,7 +261,7 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 ExecStart=$PROV
-TimeoutStartSec=3600
+TimeoutStartSec=5400
 Nice=10
 
 [Install]

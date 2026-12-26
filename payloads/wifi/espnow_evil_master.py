@@ -772,13 +772,24 @@ def draw_ward_5g(lcd, sniffer):
 # SNIFF Dashboards
 # ---------------------------------------------------------------------------
 
+def _safe_dict(d):
+    """Snapshot a mapping another thread may be mutating (avoids 'dictionary
+    changed size during iteration' RuntimeError in the SNIFF-view draws)."""
+    for _ in range(8):
+        try:
+            return dict(d)
+        except RuntimeError:
+            continue
+    return {}
+
+
 def draw_sniff_chanmap(lcd, sniffer):
     """Sniff dashboard 1: Channel grid map -- all channels visible, lights up on capture."""
     w, h = lcd.width, lcd.height
     img = Image.new("RGB", (w, h), "black")
     d = ScaledDraw(img)
 
-    ch_frames = dict(sniffer.assembler.ch_frames)
+    ch_frames = _safe_dict(sniffer.assembler.ch_frames)
     fc = sniffer.assembler.frames_complete
     last_ssid = sniffer.assembler.last_ssid
 
@@ -896,7 +907,7 @@ def draw_sniff_stats(lcd, sniffer):
 
     fc = sniffer.assembler.frames_complete
     pc = sniffer.pcap.count
-    ch_frames = dict(sniffer.assembler.ch_frames)
+    ch_frames = _safe_dict(sniffer.assembler.ch_frames)
 
     y = 17
     d.text((2, y), f"Complete frames: {fc}", font=FONT, fill="#00FF00")

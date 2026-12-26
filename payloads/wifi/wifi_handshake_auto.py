@@ -498,7 +498,7 @@ def _draw_screen():
 def main():
     global scroll_pos, deauth_enabled, status_msg, _selected_iface
 
-    _selected_iface = select_interface(LCD, font, PINS, GPIO, iface_type="wifi")
+    _selected_iface = select_interface(LCD, font, PINS, GPIO, iface_type="wifi", require_monitor=True)
     if not _selected_iface:
         GPIO.cleanup()
         return 1

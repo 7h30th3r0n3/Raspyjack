@@ -611,6 +611,10 @@ def keyboard_input(initial: str) -> str:
                 wait_release(btn)
                 continue
             elif btn == "OK":
+                # KEY2 can switch to a smaller keyboard page without re-clamping
+                # the cursor, so guard the grid access against a stale gx/gy.
+                gy = min(gy, len(grid) - 1)
+                gx = min(gx, len(grid[gy]) - 1)
                 key = grid[gy][gx]
                 if key == "←":
                     if buf:

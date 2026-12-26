@@ -337,7 +337,17 @@ def _dhcp_server_loop():
         if not pkt.haslayer(DHCP):
             return
 
-        dhcp_opts = dict(pkt[DHCP].options)
+        # scapy's DHCP options list ends with a bare "end" (and may contain
+        # "pad") sentinel; dict() on it raises ValueError, which the sniff
+        # thread swallowed -> the DHCP vector silently never responded.
+        dhcp_opts = {}
+        for _opt in pkt[DHCP].options:
+            if isinstance(_opt, str):
+                if _opt == "end":
+                    break
+                continue
+            if isinstance(_opt, (tuple, list)) and len(_opt) >= 2:
+                dhcp_opts[_opt[0]] = _opt[1]
         msg_type = dhcp_opts.get("message-type")
 
         if msg_type not in (1, 3):  # Discover=1, Request=3

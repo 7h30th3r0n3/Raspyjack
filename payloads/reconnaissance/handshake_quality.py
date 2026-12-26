@@ -170,7 +170,6 @@ def _count_packets(filepath):
         result = subprocess.run(
             ["tcpdump", "-r", filepath, "-c", "100"],
             capture_output=True, text=True, timeout=10,
-            stderr=subprocess.DEVNULL,
         )
         count = len(result.stdout.splitlines())
         return count

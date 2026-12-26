@@ -127,6 +127,11 @@ Check the WIKI for more ! https://github.com/7h30th3r0n3/Raspyjack/wiki
   </tr>
 </table>
 
+### Connecting a sub-GHz radio or NFC reader
+
+- CardputerZero: Attach the compatible Cap HAT to the module connector. The Cap has two separate devices, a CC1101 sub-GHz radio on `SPI0.1` and an ST25R3916 NFC reader on `SPI0.2`. RaspyJack currently skips the ST25R3916 during NFC detection because activating its field can overload the power supply. Use an external reader for automatic detection.
+- Raspberry Pi (sub-GHz): Connect a CC1101 to `SPI0.1` (chip select `CE1`). Check your display HAT's pinout for conflicts first. If the pins are in use, connect the radio over USB with an ESP32-C3 or ESP32-S3. The [USB bridge guide](EXTENSIONS/cc1101_usb/README.md) covers wiring, firmware and Pi setup.
+- External NFC readers: Set a PN532 to match your connection. For UART, use a USB-to-serial adapter (`/dev/ttyUSB0` or `/dev/ttyUSB1`) or the onboard UART (`/dev/ttyAMA0`). For I2C, connect SDA and SCL to bus 1. The driver probes `0x24` and `0x48`. Alternatively, plug in an nfcpy-compatible USB reader such as the ACR122U or SCL3711. See the [NFC driver](payloads/nfc_rfid/_nfc_driver.py) for detection details.
 
 ---
 

@@ -627,7 +627,7 @@ class ChameleonUltraDriver:
             if result is None:
                 return None
             status, resp = result
-            if status != _CU_SUCCESS or len(resp) < 4:
+            if status not in _CU_SUCCESS_CODES or len(resp) < 4:
                 return None
             pages_data += resp[:4]
         return pages_data if len(pages_data) == 16 else None
@@ -807,7 +807,10 @@ class PM3Driver:
             self._master_fd = master_fd
             flags = fcntl.fcntl(master_fd, fcntl.F_GETFL)
             fcntl.fcntl(master_fd, fcntl.F_SETFL, flags | os.O_NONBLOCK)
-            self._read_until_prompt(timeout=5.0)
+            # PM3-Easy cold start (bootloader + flash check + USB-CDC handshake)
+            # routinely takes >5s on a Pi; too short a wait leaves the session
+            # un-synced so every later read returns nothing ("card not found", #95).
+            self._read_until_prompt(timeout=20.0)
         except Exception:
             self._proc = None
             self._master_fd = None
@@ -884,7 +887,7 @@ class PM3Driver:
         return self._send(cmd, timeout=timeout)
 
     def get_firmware(self) -> Optional[Tuple[int, int, int, int]]:
-        out = self._send("hw version", timeout=5.0)
+        out = self._send("hw version", timeout=12.0)
         if out and ("Proxmark3" in out or "proxmark3" in out or "RRG" in out or "iceman" in out):
             return (3, 0, 0, 0)
         return None
@@ -1028,7 +1031,7 @@ class PM3Driver:
             try:
                 result = subprocess.run(
                     [client, port, "-c", "hw version"],
-                    capture_output=True, text=True, timeout=8,
+                    capture_output=True, text=True, timeout=30,
                 )
                 out = result.stdout + result.stderr
                 if "Proxmark3" in out or "proxmark3" in out or "RRG" in out or "iceman" in out:

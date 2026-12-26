@@ -170,6 +170,18 @@ def _draw_morse_output(text_str, morse_str, scroll):
     LCD.LCD_ShowImage(img, 0, 0)
 
 
+def _draw_encode_home():
+    """Idle encode screen: the keyboard only opens on OK, so other buttons
+    (KEY2 decode, KEY3 exit) stay reachable."""
+    img = Image.new("RGB", (WIDTH, HEIGHT), "black")
+    d = ScaledDraw(img)
+    _draw_header(d, "MORSE: ENCODE")
+    d.text((2, 38), "OK: type text", font=font, fill="#00ff00")
+    d.text((2, 58), "KEY2: decode mode", font=font, fill="#ffaa00")
+    _draw_footer(d, "K3:exit")
+    LCD.LCD_ShowImage(img, 0, 0)
+
+
 def _draw_decode_mode(current_symbol, decoded_text, buffer_display):
     """Draw the decode mode input screen."""
     img = Image.new("RGB", (WIDTH, HEIGHT), "black")
@@ -249,16 +261,19 @@ def main():
 
             # --- Encode input mode ---
             if mode == "encode":
-                text = lcd_keyboard(LCD, font, PINS, GPIO,
-                                    title="MORSE: ENCODE",
-                                    charset="full")
-                if text is None:
-                    break
-                enc_text = text
-                enc_morse = _encode_text(text)
-                enc_scroll = 0
-                mode = "encode_output"
-                continue
+                if btn == "OK":
+                    text = lcd_keyboard(LCD, font, PINS, GPIO,
+                                        title="MORSE: ENCODE",
+                                        charset="full")
+                    # Cancelling the keyboard returns here, it must not exit
+                    # the payload.
+                    if text:
+                        enc_text = text
+                        enc_morse = _encode_text(text)
+                        enc_scroll = 0
+                        mode = "encode_output"
+                    continue
+                _draw_encode_home()
 
             # --- Encode output mode ---
             elif mode == "encode_output":

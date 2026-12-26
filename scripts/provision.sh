@@ -51,7 +51,8 @@ TOOLS=(
 APTEXTRAS_PKGS="python3-scapy firmware-realtek firmware-atheros firmware-misc-nonfree \
 rtl-sdr rtl-433 gpsd python3-gps mpv ffmpeg yt-dlp bluez-alsa-utils \
 chocolate-doom freedoom john john-data reaver autossh ettercap-text-only \
-dsniff tshark php-cli xvfb xdotool libglib2.0-dev wifite"
+dsniff tshark php-cli xvfb xdotool libglib2.0-dev wifite mdk3 mdk4 \
+ gobuster smbclient ldap-utils multimon-ng direwolf python3-impacket"
 
 # Keep the device usable during source builds: low CPU/IO priority and pin to
 # 2 cores (taskset also caps nproc, so `make -j$(nproc)` builds stay at 2 jobs).
@@ -61,6 +62,33 @@ command -v ionice  >/dev/null 2>&1 && LOWPRIO="$LOWPRIO ionice -c3"
 command -v taskset >/dev/null 2>&1 && [ "$(nproc 2>/dev/null || echo 1)" -gt 2 ] && LOWPRIO="$LOWPRIO taskset -c 0,1"
 
 py() { python3 - "$@"; }
+
+# Hard wall-clock cap on any single command, so a stalled download/build/apt-lock
+# can never hang provisioning forever (the "waited all night, never 100%" bug):
+# provision.sh must always reach finalize() so the first-boot gate releases.
+# TERM first, SIGKILL 20s later if it ignores it.
+run_to() { local t="$1"; shift; timeout --signal=TERM --kill-after=20 "$t" "$@"; }
+# run_to is a shell function: it must come BEFORE $LOWPRIO. nice/ionice exec a
+# real binary, so "$LOWPRIO run_to ..." fails with 127 without running anything.
+
+# A timeout can kill apt in the middle of dpkg; finish the interrupted
+# configuration so the next apt call is not refused.
+apt_repair() { DEBIAN_FRONTEND=noninteractive run_to 300 dpkg --configure -a; }
+
+# Failures while offline say nothing about the tool and must not count as attempts.
+online() { run_to 20 wget -q --spider --timeout=8 --tries=2 https://deb.debian.org/; }
+
+# A tool that keeps failing must not retry on every boot forever. After
+# MAX_ATTEMPTS passes it is marked "skipped" (terminal) so provisioning can
+# complete instead of blocking the gate indefinitely.
+MAX_ATTEMPTS="${RJ_PROVISION_MAX_ATTEMPTS:-3}"
+# Soft cap for a whole provisioning pass; past it we stop starting new tools and
+# finalize, leaving the rest for the next boot.
+RUN_DEADLINE="${RJ_PROVISION_RUN_DEADLINE:-2400}"
+_attempts_file() { echo "/var/lib/raspyjack/$1.attempts"; }
+_gaveup_file()   { echo "/var/lib/raspyjack/$1.gaveup"; }
+_attempts_get()  { cat "$(_attempts_file "$1")" 2>/dev/null || echo 0; }
+_attempts_bump() { local n; n=$(( $(_attempts_get "$1") + 1 )); echo "$n" > "$(_attempts_file "$1")"; echo "$n"; }
 
 status_init() {
   py "$STATUS" "${TOOLS[@]}" <<'PY'
@@ -142,13 +170,15 @@ do_aptextras() {
     echo "aptextras: skipping packages with no candidate in the enabled apt sources:$skipped"
     done_detail="skipped:$skipped"
   fi
-  if DEBIAN_FRONTEND=noninteractive $LOWPRIO $APT $available 2>/dev/null; then
+  if DEBIAN_FRONTEND=noninteractive run_to 1800 $LOWPRIO $APT $available; then
     touch "$marker"; set_step aptextras done "$done_detail"; return 0
   fi
+  apt_repair
   # Retry once package-by-package so one failing package can't fail them all.
   local ok=1
   for p in $available; do
-    DEBIAN_FRONTEND=noninteractive $LOWPRIO $APT "$p" 2>/dev/null || ok=0
+    if [ "$SECONDS" -ge "$RUN_DEADLINE" ]; then ok=0; break; fi
+    DEBIAN_FRONTEND=noninteractive run_to 600 $LOWPRIO $APT "$p" || { ok=0; apt_repair; }
   done
   if [ "$ok" -eq 1 ]; then touch "$marker"; set_step aptextras done "$done_detail"; return 0; fi
   set_step aptextras failed "some packages failed (will retry)"; return 1
@@ -160,13 +190,13 @@ do_kismet() {
   local cn
   cn=$(. /etc/os-release 2>/dev/null; echo "${VERSION_CODENAME:-trixie}")
   case "$cn" in bookworm|trixie) ;; *) cn=trixie ;; esac
-  wget -qO - https://www.kismetwireless.net/repos/kismet-release.gpg.key 2>/dev/null \
+  run_to 60 wget -qO - https://www.kismetwireless.net/repos/kismet-release.gpg.key 2>/dev/null \
     | gpg --dearmor > /usr/share/keyrings/kismet-archive-keyring.gpg 2>/dev/null
   echo "deb [signed-by=/usr/share/keyrings/kismet-archive-keyring.gpg] https://www.kismetwireless.net/repos/apt/release/$cn $cn main" \
     > /etc/apt/sources.list.d/kismet.list
-  apt-get update -qq 2>/dev/null
+  run_to 180 apt-get update -qq 2>/dev/null
   set_step kismet installing "apt install"
-  if apt-get install -y --no-install-recommends kismet 2>/dev/null; then
+  if run_to 900 apt-get install -y --no-install-recommends kismet 2>/dev/null; then
     systemctl disable kismet 2>/dev/null; systemctl stop kismet 2>/dev/null
     if [ ! -f /etc/kismet/kismet_raspyjack.conf ]; then
       mkdir -p /etc/kismet
@@ -181,11 +211,11 @@ do_kismet() {
 do_dump1090() {
   command -v dump1090 >/dev/null 2>&1 && { set_step dump1090 done "already installed"; return 0; }
   set_step dump1090 installing "build deps"
-  apt-get install -y --no-install-recommends librtlsdr-dev libncurses-dev pkg-config build-essential 2>/dev/null
+  run_to 600 apt-get install -y --no-install-recommends librtlsdr-dev libncurses-dev pkg-config build-essential 2>/dev/null
   set_step dump1090 installing "compiling"
   local b="$TMPDIR/dump1090-build"
-  rm -rf "$b"; git clone --depth 1 https://github.com/flightaware/dump1090 "$b" 2>/dev/null
-  if ( cd "$b" && $LOWPRIO make BLADERF=no HACKRF=no LIMESDR=no -j"$(nproc)" 2>/dev/null && cp dump1090 /usr/local/bin/ ); then
+  rm -rf "$b"; run_to 180 git clone --depth 1 https://github.com/flightaware/dump1090 "$b" 2>/dev/null
+  if ( cd "$b" && run_to 900 $LOWPRIO make BLADERF=no HACKRF=no LIMESDR=no -j"$(nproc)" 2>/dev/null && cp dump1090 /usr/local/bin/ ); then
     rm -rf "$b"; set_step dump1090 done ""; return 0
   fi
   rm -rf "$b"; set_step dump1090 failed "build failed (will retry)"; return 1
@@ -194,7 +224,7 @@ do_dump1090() {
 do_pyboy() {
   python3 -c 'import pyboy' >/dev/null 2>&1 && { set_step pyboy done "already installed"; return 0; }
   set_step pyboy installing "sdl2 + pip"
-  if $LOWPRIO bash "$APP_DIR/scripts/install_pyboy.sh" 2>/dev/null && python3 -c 'import pyboy' >/dev/null 2>&1; then
+  if run_to 900 $LOWPRIO bash "$APP_DIR/scripts/install_pyboy.sh" 2>/dev/null && python3 -c 'import pyboy' >/dev/null 2>&1; then
     set_step pyboy done ""; return 0
   fi
   set_step pyboy failed "install failed (will retry)"; return 1
@@ -207,7 +237,7 @@ do_ragnar() {
   local marker=/var/lib/raspyjack/ragnar.done
   [ -f "$marker" ] && { set_step ragnar done "already installed"; return 0; }
   set_step ragnar installing "apt + pip deps"
-  if $LOWPRIO bash "$APP_DIR/scripts/install_ragnar_port.sh" 2>/dev/null \
+  if run_to 1200 $LOWPRIO bash "$APP_DIR/scripts/install_ragnar_port.sh" 2>/dev/null \
      && python3 -c 'import flask_socketio, sqlalchemy, paramiko' >/dev/null 2>&1; then
     touch "$marker"; set_step ragnar done ""; return 0
   fi
@@ -235,15 +265,46 @@ do_proxmark3() {
 # ---------------------------------------------------------------- run
 
 status_init
-apt-get update -qq 2>/dev/null || true
+run_to 180 apt-get update -qq 2>/dev/null || true
 
-all_ok=1
+START=$SECONDS
+blocking=0   # 1 => at least one tool still wants a retry on the next boot
 for entry in "${TOOLS[@]}"; do
   name="${entry%%|*}"
-  "do_${name}" || all_ok=0
+  # Gave up on an earlier boot: keep it terminal, never re-run.
+  if [ -f "$(_gaveup_file "$name")" ]; then
+    set_step "$name" skipped "skipped (gave up after $MAX_ATTEMPTS tries)"
+    continue
+  fi
+  # Soft per-pass deadline: stop starting new tools, finish them next boot,
+  # so one slow tool can't make a single pass run unbounded.
+  if [ $(( SECONDS - START )) -ge "$RUN_DEADLINE" ]; then
+    echo "run deadline reached; deferring $name to next boot"
+    blocking=1
+    continue
+  fi
+  if "do_${name}"; then
+    rm -f "$(_attempts_file "$name")" 2>/dev/null || true
+  elif ! online; then
+    echo "$name failed while offline; not counted as an attempt"
+    blocking=1
+  else
+    apt_repair
+    n=$(_attempts_bump "$name")
+    if [ "$n" -ge "$MAX_ATTEMPTS" ]; then
+      : > "$(_gaveup_file "$name")"
+      set_step "$name" skipped "skipped (gave up after $MAX_ATTEMPTS tries)"
+    else
+      blocking=1   # transient failure, retry next boot
+    fi
+  fi
 done
 
-if [ "$all_ok" -eq 1 ]; then
+# Provisioning is "complete" once every tool is either installed or permanently
+# skipped. Only a tool that still wants a retry keeps it partial. This guarantees
+# DONE_MARKER is set within MAX_ATTEMPTS boots, so the first-boot gate always
+# releases instead of waiting forever on an endless retry.
+if [ "$blocking" -eq 0 ]; then
   finalize done
   touch "$DONE_MARKER"
   systemctl disable raspyjack-provision.service 2>/dev/null || true

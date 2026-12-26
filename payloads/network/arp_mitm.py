@@ -521,6 +521,7 @@ def _do_scan():
 def main():
     global running, scroll_pos, selected_idx, view_mode, dns_intercept
     global target_ip, target_mac, status_msg
+    global my_iface, my_mac
 
     try:
         # Select interface via shared helper

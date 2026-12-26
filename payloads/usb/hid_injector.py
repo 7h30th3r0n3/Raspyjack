@@ -678,4 +678,14 @@ def main():
 
 
 if __name__ == "__main__":
+    # Headless batch mode: `hid_injector.py <script>` runs a DuckyScript
+    # non-interactively (this is how ducky_library drives it). Without an
+    # argument, fall back to the interactive on-device menu.
+    if len(sys.argv) > 1 and os.path.isfile(sys.argv[1]):
+        _setup_gadget()
+        try:
+            _execute_script(sys.argv[1])
+        finally:
+            _teardown_gadget()
+        raise SystemExit(0)
     raise SystemExit(main())
