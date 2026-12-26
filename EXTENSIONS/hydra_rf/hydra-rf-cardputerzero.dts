@@ -1,0 +1,76 @@
+/*
+ * Device Tree Overlay for PINGEQUA Hydra RF (424 / 824 / 924) on CardputerZero
+ *
+ * CardputerZero 14-pin EXT header <-> Hydra RF mapping:
+ *   EXT #11 (BCM11) : SPI0 SCLK  (shared LCD + CC1101 + nRF24)
+ *   EXT #9  (BCM10) : SPI0 MOSI
+ *   EXT #7  (BCM9)  : SPI0 MISO
+ *   EXT #12 (BCM14) : CC1101 CSn  -> SPI0 CS1 (/dev/spidev0.1)
+ *   EXT #13 (BCM7)  : CC1101 GDO0 -> unbound from spi0_cs_pins
+ *   EXT #14 (BCM15) : CC1101 RF_SW0 (requires uart1 disabled)
+ *   EXT #5  (BCM22) : nRF24 CSN   -> SPI0 CS2 (/dev/spidev0.2)
+ *   EXT #3  (BCM23) : nRF24 CE    -> kept INPUT by default (C-01 safety)
+ *   EXT #6  (5VOUT) : LDO1 5V->3.3V (powered via ext_5v_out=1; never touch BCM26)
+ *
+ * Notes:
+ * - Unbinds BCM7 from &spi0_cs_pins so CC1101 GDO0 can be requested via libgpiod.
+ * - Moves SPI0 CS1 to BCM14 (/dev/spidev0.1) and binds SPI0 CS2 to BCM22
+ *   (/dev/spidev0.2). If a custom CardputerZero BSP exports __symbols__/gpiospi
+ *   for CS2, setup_hydra_rf.sh supports switching CS2 via --cs2-gpiospi.
+ * - Disables &uart1 so BCM14/BCM15 are free for CC1101 CS1 and RF_SW0.
+ *
+ * Compile:
+ *   dtc -@ -I dts -O dtb -o hydra-rf-cardputerzero.dtbo hydra-rf-cardputerzero.dts
+ */
+
+/dts-v1/;
+/plugin/;
+
+/ {
+	compatible = "brcm,bcm2835";
+
+	fragment@0 {
+		target = <&spi0_cs_pins>;
+		__overlay__ {
+			/* CS0 = BCM8 (LCD), CS1 = BCM14 (Hydra CC1101); BCM7 released for GDO0 */
+			brcm,pins = <8 14>;
+			brcm,function = <1>; /* GPIO output */
+		};
+	};
+
+	fragment@1 {
+		target = <&spi0>;
+		__overlay__ {
+			status = "okay";
+			#address-cells = <1>;
+			#size-cells = <0>;
+			/* CS0=BCM8 (LCD), CS1=BCM14 (CC1101), CS2=BCM22 (nRF24) */
+			cs-gpios = <&gpio 8 1>, <&gpio 14 1>, <&gpio 22 1>;
+
+			spidev@1 {
+				compatible = "rohm,dh2228fv";
+				reg = <1>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				spi-max-frequency = <10000000>;
+				status = "okay";
+			};
+
+			spidev@2 {
+				compatible = "rohm,dh2228fv";
+				reg = <2>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+				spi-max-frequency = <10000000>;
+				status = "okay";
+			};
+		};
+	};
+
+	fragment@2 {
+		target = <&uart1>;
+		__overlay__ {
+			status = "disabled";
+		};
+	};
+};

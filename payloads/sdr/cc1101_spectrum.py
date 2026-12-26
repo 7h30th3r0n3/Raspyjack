@@ -133,6 +133,26 @@ def _rssi_sweep(radio, center, span, num_bins):
     return rssi_data
 
 
+def _default_band_idx(radio):
+    if not str(getattr(radio, "hat_profile", "")).startswith("hydra_"):
+        return 0
+    target = float(getattr(radio, "default_mhz", 433.92))
+    ism_candidates = [
+        (abs(band["center"] - target), i)
+        for i, band in enumerate(BANDS)
+        if "ISM" in band["name"]
+    ]
+    if ism_candidates:
+        return min(ism_candidates)[1]
+    best_i, best_diff = 0, 1e9
+    for i, band in enumerate(BANDS):
+        if band.get("span", 999.0) <= 10.0:
+            diff = abs(band["center"] - target)
+            if diff < best_diff:
+                best_i, best_diff = i, diff
+    return best_i
+
+
 def main():
     from payloads._cc1101_driver import CC1101
 
@@ -144,10 +164,12 @@ def main():
 
     radio = CC1101()
     if not radio.open():
+        hint = getattr(radio, "last_error_hint", "") or "Run RF_Hat_Selector"
         d.rectangle((0, 0, W, H), fill="#000")
-        d.text((W // 2, H // 2), "CC1101 not found", font=FONT, fill="#FF4444", anchor="mm")
+        d.text((W // 2, H // 2 - 8), "CC1101 not found", font=FONT, fill="#FF4444", anchor="mm")
+        d.text((W // 2, H // 2 + 10), hint[:34], font=FONT_XS, fill="#FFAA00", anchor="mm")
         LCD.LCD_ShowImage(img, 0, 0)
-        time.sleep(2)
+        time.sleep(2.5)
         GPIO.cleanup()
         return 1
 
@@ -156,7 +178,7 @@ def main():
     radio._write_reg(0x08, 0x42)  # PKTCTRL0: async serial (RSSI always valid)
     radio._write_reg(0x18, 0x18)  # MCSM0: auto-cal IDLE->RX
 
-    band_idx = 0
+    band_idx = _default_band_idx(radio)
     show_waterfall = True
     peak_hold = True
     last_btn = 0

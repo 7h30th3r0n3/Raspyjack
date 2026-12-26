@@ -155,6 +155,11 @@ def _freq_str(freq_hz):
     return f"{freq_hz / 1_000_000:.3f}"
 
 
+def _default_freq_idx(radio):
+    target_hz = int(round(float(getattr(radio, "default_mhz", 433.92)) * 1_000_000))
+    return min(range(len(FREQUENCIES)), key=lambda i: abs(FREQUENCIES[i] - target_hz))
+
+
 def _show(img):
     LCD.LCD_ShowImage(img, 0, 0)
 
@@ -248,13 +253,15 @@ def _apply_preset(radio, preset_name):
 
 # ── Raw capture via GDO0 edge timing ─────────────────────────────────────
 
-def _capture_raw(radio, duration_s=5.0, gdo0_pin=15):
+def _capture_raw(radio, duration_s=5.0, gdo0_pin=None):
     """Capture raw OOK edges — only when RSSI above threshold (signal present).
 
     Delegates to the driver's transport-agnostic capture_raw() when available
     (works over both the USB bridge and the SPI HAT); falls back to the inline
     gpiod path for older drivers.
     """
+    if gdo0_pin is None:
+        gdo0_pin = getattr(radio, "_gdo0_line", 15)
     cap = getattr(radio, "capture_raw", None)
     if cap is not None:
         try:
@@ -365,7 +372,7 @@ def _draw_menu(sel):
 # ── Read mode ─────────────────────────────────────────────────────────────
 
 def _mode_read(radio):
-    freq_idx = DEFAULT_FREQ_IDX
+    freq_idx = _default_freq_idx(radio)
     preset_idx = DEFAULT_PRESET_IDX
     signals = []
     cursor = 0
@@ -531,7 +538,7 @@ def _mode_read(radio):
 # ── Read RAW mode ─────────────────────────────────────────────────────────
 
 def _mode_read_raw(radio):
-    freq_idx = DEFAULT_FREQ_IDX
+    freq_idx = _default_freq_idx(radio)
     preset_idx = DEFAULT_PRESET_IDX
     recording = False
     raw_pulses = []
@@ -757,6 +764,12 @@ def _mode_freq_analyzer(radio):
         300000000, 315000000, 390000000, 433920000,
         868350000, 868950000, 915000000,
     ]
+    win = getattr(radio, "scan_window", None)
+    if win and len(win) == 2 and (win[1] - win[0]) < 200.0:
+        lo_hz, hi_hz = int(win[0] * 1_000_000), int(win[1] * 1_000_000)
+        narrowed = [f for f in FREQUENCIES if lo_hz <= f <= hi_hz]
+        if narrowed:
+            scan_freqs = narrowed
     best_freq = 0
     best_rssi = -130
     rssi_values = [(-130, f) for f in scan_freqs]
@@ -970,7 +983,7 @@ def _mode_add_manually(radio):
             except ValueError:
                 bit_count = 12
 
-            freq_idx_local = DEFAULT_FREQ_IDX
+            freq_idx_local = _default_freq_idx(radio)
             _draw_msg("Freq", f"{_freq_str(FREQUENCIES[freq_idx_local])} MHz", C_ORANGE)
             time.sleep(0.5)
 
@@ -1014,7 +1027,7 @@ def _mode_bruteforce(radio):
     last_btn = 0
     step = "proto"
     bit_count = 12
-    freq_idx_local = DEFAULT_FREQ_IDX
+    freq_idx_local = _default_freq_idx(radio)
     preset_idx_local = DEFAULT_PRESET_IDX
     delay_ms = 20
     repeat_count = 1
@@ -1217,7 +1230,7 @@ def _mode_radio_settings(radio):
     settings = [
         ("TX Power", ["Low", "Medium", "High", "Max"], 3),
         ("Default Preset", ["AM270", "AM650", "FM238", "FM476"], 1),
-        ("Default Freq", [_freq_str(f) for f in FREQUENCIES], DEFAULT_FREQ_IDX),
+        ("Default Freq", [_freq_str(f) for f in FREQUENCIES], _default_freq_idx(radio)),
     ]
     sel = 0
     last_btn = 0
@@ -1697,7 +1710,8 @@ def main():
 
     _radio = CC1101()
     if not _radio.open():
-        _draw_msg("CC1101 HAT", "not found", C_RED)
+        hint = getattr(_radio, "last_error_hint", "") or "not found"
+        _draw_msg("CC1101 HAT", hint[:36], C_RED)
         time.sleep(3)
         GPIO.cleanup()
         return 1
